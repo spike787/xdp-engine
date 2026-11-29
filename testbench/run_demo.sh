@@ -67,10 +67,19 @@ start() {
     rm -f engine.db engine.db-wal engine.db-shm
 
     echo "[demo] cleaning up any previous run on $IFACE..."
-    ./bouncer-xdp cleanup "$IFACE" >/dev/null 2>&1 || true
+    # Kill stray processes from a previous attempt FIRST: bouncer-xdp's
+    # bpf_link-based attach survives the process that created it on
+    # purpose (see its own shutdown message), which means a lingering
+    # process from a crashed earlier run can hold the link open even
+    # after its bpffs pin is removed - 'ip link set ... xdp off' and
+    # 'bouncer-xdp cleanup' both then fail with "Can't replace active BPF
+    # XDP link" (hit this for real testing this script - killing the
+    # actual process is what releases it, not the cleanup call itself).
+    pkill -9 -f './bouncer-xdp' 2>/dev/null || true
+    pkill -9 -f './local-api' 2>/dev/null || true
     pkill -f 'dashboard/app.py' 2>/dev/null || true
-    pkill -f './local-api' 2>/dev/null || true
     sleep 1
+    ./bouncer-xdp cleanup "$IFACE" >/dev/null 2>&1 || true
 
     echo "[demo] starting dashboard (http://127.0.0.1:5000/?showcase=1)..."
     (cd dashboard && python3 app.py) >"$RUN_DIR/dashboard.log" 2>&1 &
@@ -82,13 +91,24 @@ start() {
     sleep 1
 
     echo "[demo] starting bouncer-xdp on $IFACE..."
-    LOCAL_API_TOKEN="$TOKEN" ./bouncer-xdp "$IFACE" --lapi-url "$LAPI_URL" --poll-interval 1 \
+    LOCAL_API_TOKEN="$TOKEN" stdbuf -oL -eL ./bouncer-xdp "$IFACE" --lapi-url "$LAPI_URL" --poll-interval 1 \
         >"$RUN_DIR/bouncer-xdp.log" 2>&1 &
     echo $! > "$RUN_DIR/bouncer-xdp.pid"
-    sleep 2
 
-    if ! grep -q "attached xdp_firewall" "$RUN_DIR/bouncer-xdp.log" 2>/dev/null; then
-        echo "error: bouncer-xdp didn't report a successful attach - check $RUN_DIR/bouncer-xdp.log" >&2
+    # Check the kernel's own authoritative state (the bpffs pin - same
+    # check engine.cpp's own preflight uses) instead of grepping
+    # bouncer-xdp's stdout: that log is only flushed when the file
+    # buffer fills or the process exits unless forced line-buffered
+    # (stdbuf above does that too, but polling the pin avoids any
+    # remaining race instead of just narrowing it).
+    pin="/sys/fs/bpf/xdp_engine/link_xdp_firewall"
+    attached=0
+    for i in $(seq 1 10); do
+        [ -e "$pin" ] && { attached=1; break; }
+        sleep 0.5
+    done
+    if [ "$attached" -ne 1 ]; then
+        echo "error: bouncer-xdp didn't pin $pin within 5s - check $RUN_DIR/bouncer-xdp.log" >&2
         exit 1
     fi
 
@@ -185,9 +205,13 @@ check() {
 
 stop() {
     echo "[demo] stopping everything..."
-    pkill -f './engine ' 2>/dev/null || true
-    pkill -f './bouncer-xdp' 2>/dev/null || true
-    pkill -f './local-api' 2>/dev/null || true
+    # -9: a lingering bouncer-xdp/engine process holds the bpf_link open
+    # independent of its bpffs pin (same reasoning as start()'s cleanup) -
+    # a plain SIGTERM it might not act on fast enough still leaves the
+    # link attached when 'cleanup' runs right after.
+    pkill -9 -f './engine ' 2>/dev/null || true
+    pkill -9 -f './bouncer-xdp' 2>/dev/null || true
+    pkill -9 -f './local-api' 2>/dev/null || true
     pkill -f 'dashboard/app.py' 2>/dev/null || true
     sleep 1
     ./bouncer-xdp cleanup "$IFACE" >/dev/null 2>&1 || true
