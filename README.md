@@ -152,7 +152,10 @@ IPv6 address too (`bouncer-proxy` can enforce it; `bouncer-xdp`/
 
 ## Console commands
 
-While `./engine` is running, type commands directly into its terminal:
+While `./engine` is running, type commands directly into its terminal —
+or, from any other terminal, run the identical command as `./engine-cli
+<command>` (e.g. `./engine-cli export`), which sends it over the same
+UNIX socket (`/run/xdp_engine.sock`) and prints the reply:
 
 | Command | Action |
 |---|---|
@@ -165,6 +168,7 @@ While `./engine` is running, type commands directly into its terminal:
 | `list` | Show every active decision and its enforcement status |
 | `stats` | Packet counters: dropped, passed, TCP/UDP/ICMP |
 | `alerts` | The 10 most recent security alerts |
+| `export [events\|alerts\|all] [prefix]` | Write a CSV straight to disk — `events` (every parsed event, default), `alerts` (rule matches with MITRE IDs), or `all` (both); `engine` wipes its own database on every startup, so this is always just this run's history, never older runs' |
 | `quit` | Exit the console — enforcement is unaffected, the bouncer keeps running independently |
 
 ## Configuration files

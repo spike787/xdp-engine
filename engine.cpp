@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include <algorithm>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -799,7 +800,7 @@ int main(int argc, char** argv) {
             }
         }};
 
-        log_info("XDP attached to " + iface + ". Commands: mode [detect|enforce|show] | allow <ip> | unallow <ip> | block <ip> | unblock <ip> | list | stats | alerts | approve <id> | deny <id> | quit");
+        log_info("XDP attached to " + iface + ". Commands: mode [detect|enforce|show] | allow <ip> | unallow <ip> | block <ip> | unblock <ip> | list | stats | alerts | export [events|alerts|all] | approve <id> | deny <id> | quit");
 
         auto process_command = [&](const std::string& line, std::function<void(const std::string&)> out) {
             std::istringstream iss{line};
@@ -864,6 +865,51 @@ int main(int argc, char** argv) {
             }
             else if (cmd == "alerts") {
                 storage.print_last_alerts(10, out);
+            }
+            else if (cmd == "export") {
+                // engine-cli convenience wrapper around local-api's GET
+                // /export (docs/local-api.md) - writes the CSV straight to
+                // disk instead of making the caller pipe curl's output
+                // themselves. No --since/--until here on purpose: this
+                // engine wipes its own history on every startup (see
+                // storage.wipe_history() above, in main()), so "the whole
+                // database" and "everything since this engine started" are
+                // already the same thing - there's no older run's data left
+                // to filter out.
+                std::string type = arg.empty() ? "events" : arg;
+                if (type != "events" && type != "alerts" && type != "all") {
+                    out("Usage: export [events|alerts|all] [output-prefix]");
+                } else {
+                    struct timespec ts;
+                    clock_gettime(CLOCK_REALTIME, &ts);
+                    char tag[32];
+                    strftime(tag, sizeof(tag), "%Y%m%d_%H%M%S", gmtime(&ts.tv_sec));
+                    std::string prefix = arg2.empty() ? (std::string("export_") + tag) : arg2;
+
+                    auto write_one = [&](const std::string& kind) -> std::string {
+                        std::string csv = (kind == "alerts") ? storage.export_alerts("csv", "", "")
+                                                               : storage.export_events("csv", "", "");
+                        std::string filename = prefix + "_" + kind + ".csv";
+                        std::ofstream f(filename, std::ios::binary | std::ios::trunc);
+                        if (!f) return "FAILED to write " + filename;
+                        f << csv;
+                        f.close();
+                        long rows = std::count(csv.begin(), csv.end(), '\n');
+                        if (rows > 0) rows -= 1; // header line
+                        return filename + " (" + std::to_string(rows) + " rows)";
+                    };
+
+                    std::vector<std::string> written;
+                    if (type == "events" || type == "all") written.push_back(write_one("events"));
+                    if (type == "alerts" || type == "all") written.push_back(write_one("alerts"));
+
+                    std::string msg = "exported ";
+                    for (size_t i = 0; i < written.size(); ++i) {
+                        if (i) msg += ", ";
+                        msg += written[i];
+                    }
+                    out(msg);
+                }
             }
             else if (cmd == "list")  blocklist.print_blocked(out);
             else if (cmd == "stats") blocklist.print_stats(out);
