@@ -143,7 +143,7 @@ inline bool chain_has_rule_comment(const std::string& nft_json, const std::strin
 // Returns an empty string if there's nothing to do, so the caller can
 // skip the subprocess entirely on a no-op poll.
 inline std::string build_diff_script(const std::string& table, const std::string& set_name,
-                                      const DecisionDiff& diff) {
+                                      const DecisionDiff<std::uint32_t>& diff) {
     if (diff.to_add.empty() && diff.to_remove.empty()) return "";
 
     std::ostringstream script;

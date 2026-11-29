@@ -226,6 +226,44 @@ public:
         }
     }
 
+    // Manual IPv6 decisions (docs/adr/0013-ipv6-proxy-blocking.md). Storage-
+    // only, same as block()/unblock() above once ADR-0002 stopped engine
+    // touching blocked_ips directly - but with no equivalent of
+    // is_allowed() to consult first: allowed_fd_ is a kernel BPF map keyed
+    // by a 32-bit IPv4 address (ADR-0008's Known gap - "allowed_ips...
+    // remain IPv4-only"), so there's no way to check an IPv6 address
+    // against it at all. This skips that safety rail entirely rather than
+    // silently treating "can't check" as either answer - a real, stated
+    // limitation of a manual IPv6 block, not an oversight. ip must already
+    // be a canonical IPv6 string (utils.h's canonicalize_ip()) - this
+    // class doesn't parse, the caller already had to in order to route
+    // here instead of to block()/unblock() above.
+    bool block_ipv6(const std::string& ip, std::string_view reason,
+                    std::chrono::seconds duration = std::chrono::seconds(600)) {
+        if (!storage_) {
+            log_warn("no storage attached - cannot persist block decision for " + ip);
+            return false;
+        }
+        print_log("[BLOCKED]", ip + " ttl=" + std::to_string(duration.count()) +
+                   "s manual (IPv6 - decision recorded; bouncer-proxy can enforce it, "
+                   "bouncer-xdp/bouncer-nft cannot, and it was not checked against the "
+                   "IPv4-only allowlist - see docs/adr/0013-ipv6-proxy-blocking.md)",
+                   "\x1b[31m");
+        long long expires_unix = (duration.count() > 0)
+            ? static_cast<long long>(std::time(nullptr)) + duration.count()
+            : 0;
+        storage_->insert_decision({ip, "block", std::string(reason), std::string(reason),
+                                    expires_unix, static_cast<int>(duration.count()), host_});
+        return true;
+    }
+
+    void unblock_ipv6(const std::string& ip) {
+        print_log("[RELEASE]", ip + " (manual unblock, decision recorded)");
+        if (storage_) {
+            storage_->insert_decision({ip, "unblock", "manual unblock", "", 0, 0, host_});
+        }
+    }
+
     // ADR-0002: the authoritative "should this IP be blocked" answer now
     // lives in storage's decisions, not the kernel map (bouncer-xdp owns
     // that and only mirrors it there). This reads the decisions and, for
@@ -248,6 +286,13 @@ public:
             if (auto ip = parse_ipv4_local(d.ip)) {
                 struct block_record rec;
                 if (bpf_map_lookup_elem(blocked_fd_, &*ip, &rec) == 0) enforced = "[enforced]";
+            } else if (d.ip.find(':') != std::string::npos) {
+                // An IPv6 decision (docs/adr/0013-ipv6-proxy-blocking.md):
+                // "[pending]" would wrongly imply bouncer-xdp will catch up
+                // to it eventually - it never will, blocked_ips is a
+                // 32-bit-keyed BPF map (ADR-0008's Known gap). Only
+                // bouncer-proxy can enforce this one.
+                enforced = "[IPv6 - bouncer-proxy only, not bouncer-xdp/bouncer-nft]";
             }
             out("  " + d.ip + " (" + exp + ", " + d.reason + ") " + enforced);
         }
@@ -834,7 +879,22 @@ int main(int argc, char** argv) {
                         }
                     }
                     else if (cmd == "unblock") { blocklist.unblock(*ip); out("ok"); }
-                } else out("invalid IPv4 address");
+                } else if (auto canon = canonicalize_ip(arg); canon && is_canonical_ipv6(*canon)) {
+                    // docs/adr/0013-ipv6-proxy-blocking.md: parse_ipv4_local
+                    // above already ruled out IPv4 - this is the IPv6 path,
+                    // storage-only (see block_ipv6()'s own comment for why
+                    // it skips the kernel allowlist check entirely).
+                    if (cmd == "block") {
+                        try {
+                            int seconds = arg2.empty() ? 600 : std::stoi(arg2);
+                            blocklist.block_ipv6(*canon, "manual", std::chrono::seconds(seconds));
+                            out("ok");
+                        } catch (...) {
+                            out("error: invalid ttl");
+                        }
+                    }
+                    else { blocklist.unblock_ipv6(*canon); out("ok"); }
+                } else out("invalid IPv4/IPv6 address");
             }
             else if (cmd == "approve" || cmd == "deny") {
                 try {

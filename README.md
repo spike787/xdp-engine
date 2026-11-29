@@ -143,7 +143,12 @@ running on that interface yet — go back to step 2.
 A block decided by the rule engine, or typed via `block <IP>`, takes
 effect once the bouncer applies it on its next poll (default every 2s),
 not instantly — `list` shows `[pending]` vs `[enforced]` so you can see
-exactly where a given IP is in that pipeline.
+exactly where a given IP is in that pipeline. `block`/`unblock` accept an
+IPv6 address too (`bouncer-proxy` can enforce it; `bouncer-xdp`/
+`bouncer-nft` can't — `list` labels those entries accordingly; see
+[docs/adr/0013-ipv6-proxy-blocking.md](docs/adr/0013-ipv6-proxy-blocking.md)).
+`allow`/`unallow` stay IPv4-only — the kernel allowlist they manage is a
+32-bit-keyed BPF map (see [ADR-0008](docs/adr/0008-ipv6-header-parsing.md)).
 
 ## Console commands
 

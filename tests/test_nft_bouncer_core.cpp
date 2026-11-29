@@ -118,11 +118,11 @@ TEST(NftBouncerCoreTest, DifferentCommentDoesNotMatch) {
 // --- build_diff_script -----------------------------------------------------
 
 TEST(NftBouncerCoreTest, EmptyDiffProducesEmptyScript) {
-    EXPECT_EQ(build_diff_script("xdp_engine", "blocked_ips", DecisionDiff{}), "");
+    EXPECT_EQ(build_diff_script("xdp_engine", "blocked_ips", DecisionDiff<std::uint32_t>{}), "");
 }
 
 TEST(NftBouncerCoreTest, AddsUseAddElementAndRemovesUseDestroyElement) {
-    DecisionDiff diff;
+    DecisionDiff<std::uint32_t> diff;
     diff.to_add = {ip("203.0.113.9")};
     diff.to_remove = {ip("198.51.100.1")};
 

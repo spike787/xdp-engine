@@ -39,13 +39,6 @@ namespace {
 
 volatile sig_atomic_t g_running = 1;
 
-std::string ip_to_string(std::uint32_t ip_net) {
-    char buf[INET_ADDRSTRLEN]{};
-    in_addr addr{.s_addr = ip_net};
-    inet_ntop(AF_INET, &addr, buf, sizeof buf);
-    return buf;
-}
-
 std::string getenv_or(const char* name, const std::string& fallback) {
     const char* v = std::getenv(name);
     return v ? std::string(v) : fallback;
@@ -84,7 +77,7 @@ void apply_tls_options(CURL* curl, const LapiTlsConfig& tls) {
 
 bool fetch_decisions(const std::string& lapi_url, const std::string& token,
                      const LapiTlsConfig& tls,
-                     std::unordered_set<std::uint32_t>& out_ips) {
+                     std::unordered_set<std::string>& out_ips) {
     CURL* curl = curl_easy_init();
     if (!curl) return false;
 
@@ -121,7 +114,13 @@ bool fetch_decisions(const std::string& lapi_url, const std::string& token,
         out_ips.clear();
         for (const auto& d : arr) {
             std::string ip_str = d.value("ip", "");
-            if (auto ip = parse_ipv4(ip_str)) out_ips.insert(*ip);
+            // canonicalize_ip() (utils.h), not parse_ipv4(): bouncer-proxy
+            // has no kernel map/nftables-set key-type constraint tying it
+            // to IPv4 only (unlike bouncer-xdp/bouncer-nft - see ADR-0008's
+            // Known gap and docs/adr/0013-ipv6-proxy-blocking.md), so an
+            // IPv6 decision is enforced here instead of being silently
+            // dropped for failing an IPv4-only parse.
+            if (auto ip = canonicalize_ip(ip_str)) out_ips.insert(*ip);
         }
         return true;
     } catch (const std::exception& e) {
@@ -133,26 +132,29 @@ bool fetch_decisions(const std::string& lapi_url, const std::string& token,
 // --- shared enforcement state ---------------------------------------------
 // No kernel object to reconcile here - "enforcement" is just this set, read
 // by every request-handling thread and replaced wholesale by the poll
-// thread. diff_decisions() is still used (unmodified, same as bouncer-nft)
+// thread. diff_decisions() is still used (now instantiated at
+// std::string, not std::uint32_t - docs/adr/0013-ipv6-proxy-blocking.md)
 // purely to log what changed; applying the result is simply swapping the
 // set in under the lock, since there's no subprocess or syscall "apply"
-// step the way there is for bouncer-xdp/bouncer-nft.
+// step the way there is for bouncer-xdp/bouncer-nft. Keys are always
+// canonicalize_ip()'s output (utils.h), so the same address compares
+// equal regardless of which textual form it arrived in - either family.
 std::mutex g_mutex;
-std::unordered_set<std::uint32_t> g_blocked;
+std::unordered_set<std::string> g_blocked;
 
-bool is_blocked(std::uint32_t ip) {
+bool is_blocked(const std::string& ip) {
     std::lock_guard<std::mutex> lock(g_mutex);
     return g_blocked.count(ip) != 0;
 }
 
-void apply_decisions(const std::unordered_set<std::uint32_t>& desired) {
+void apply_decisions(const std::unordered_set<std::string>& desired) {
     std::lock_guard<std::mutex> lock(g_mutex);
-    DecisionDiff diff = diff_decisions(g_blocked, desired);
-    for (std::uint32_t ip : diff.to_add) {
-        std::cout << "[bouncer-proxy] [ENFORCE] blocking " << ip_to_string(ip) << "\n";
+    auto diff = diff_decisions(g_blocked, desired);
+    for (const std::string& ip : diff.to_add) {
+        std::cout << "[bouncer-proxy] [ENFORCE] blocking " << ip << "\n";
     }
-    for (std::uint32_t ip : diff.to_remove) {
-        std::cout << "[bouncer-proxy] [RELEASE] unblocking " << ip_to_string(ip) << "\n";
+    for (const std::string& ip : diff.to_remove) {
+        std::cout << "[bouncer-proxy] [RELEASE] unblocking " << ip << "\n";
     }
     g_blocked = desired;
 }
@@ -198,6 +200,16 @@ int main(int argc, char** argv) {
     std::string lapi_token = getenv_or("LOCAL_API_TOKEN", "");
     std::string backend_url = "http://127.0.0.1:5000"; // the showcase dashboard, by default
     int listen_port = 8080;
+    // "0.0.0.0" by default, unchanged: binding "::" instead (most Linux
+    // stacks dual-stack it, accepting both IPv4 and IPv6 on one socket)
+    // is what actually lets a real IPv6 client reach this listener at
+    // all, rather than just fixing what happens once one does - but it's
+    // opt-in, not a new default, since it depends on IPv6 being enabled
+    // in the kernel/container this runs in at all, which this project's
+    // own agent sandbox does not have (confirmed: no /proc/net/if_inet6)
+    // and so could not verify end-to-end - see
+    // docs/adr/0013-ipv6-proxy-blocking.md.
+    std::string listen_addr = getenv_or("BOUNCER_PROXY_LISTEN_ADDR", "0.0.0.0");
     int poll_interval_s = 2;
     LapiTlsConfig tls;
     tls.ca_cert = getenv_or("LAPI_CA_CERT", "");
@@ -209,6 +221,7 @@ int main(int argc, char** argv) {
         std::string arg = argv[i];
         if (arg == "--backend" && i + 1 < argc) backend_url = argv[++i];
         else if (arg == "--listen-port" && i + 1 < argc) listen_port = std::atoi(argv[++i]);
+        else if (arg == "--listen-addr" && i + 1 < argc) listen_addr = argv[++i];
         else if (arg == "--lapi-url" && i + 1 < argc) lapi_url = argv[++i];
         else if (arg == "--lapi-token" && i + 1 < argc) lapi_token = argv[++i];
         else if (arg == "--poll-interval" && i + 1 < argc) poll_interval_s = std::atoi(argv[++i]);
@@ -218,8 +231,8 @@ int main(int argc, char** argv) {
         else if (arg == "--lapi-insecure-skip-verify") tls.insecure_skip_verify = true;
         else {
             std::cerr << "Usage: " << argv[0]
-                      << " [--backend URL] [--listen-port PORT] [--lapi-url URL] "
-                         "[--lapi-token TOKEN] [--poll-interval SEC]\n"
+                      << " [--backend URL] [--listen-port PORT] [--listen-addr ADDR] "
+                         "[--lapi-url URL] [--lapi-token TOKEN] [--poll-interval SEC]\n"
                          "       [--lapi-ca-cert FILE] [--lapi-client-cert FILE] "
                          "[--lapi-client-key FILE] [--lapi-insecure-skip-verify]\n";
             return 1;
@@ -268,7 +281,7 @@ int main(int argc, char** argv) {
     // start" are the same thing: fetch once, synchronously, before
     // accepting any connection.
     {
-        std::unordered_set<std::uint32_t> initial;
+        std::unordered_set<std::string> initial;
         if (!fetch_decisions(lapi_url, lapi_token, tls, initial)) {
             std::cerr << "[bouncer-proxy] could not reach Local API for an initial decision "
                          "fetch - refusing to start serving with an unknown baseline (every "
@@ -290,7 +303,7 @@ int main(int argc, char** argv) {
             }
             if (!g_running || st.stop_requested()) break;
 
-            std::unordered_set<std::uint32_t> desired;
+            std::unordered_set<std::string> desired;
             if (fetch_decisions(lapi_url, lapi_token, tls, desired)) {
                 apply_decisions(desired);
             }
@@ -306,8 +319,23 @@ int main(int argc, char** argv) {
 
     httplib::Server svr;
     svr.set_pre_routing_handler([&](const httplib::Request& req, httplib::Response& res) {
-        auto client_ip = parse_ipv4(req.remote_addr);
-        if (client_ip && is_blocked(*client_ip)) {
+        // canonicalize_ip(), not parse_ipv4(): req.remote_addr is whatever
+        // the OS's getpeername() + inet_ntop() produced for the real TCP
+        // peer, which is an IPv6 literal whenever this listener accepts an
+        // IPv6 connection (see --listen-addr below) - parse_ipv4() would
+        // silently fail on that and fall through to proxy_to_backend()
+        // with no block check at all, the actual bug this closes (see
+        // docs/adr/0013-ipv6-proxy-blocking.md). A parse failure here
+        // would mean remote_addr wasn't a valid address of either family
+        // at all, which a real TCP accept() shouldn't produce - logged
+        // and allowed through rather than blocking everyone on a
+        // should-never-happen path.
+        auto client_ip = canonicalize_ip(req.remote_addr);
+        if (!client_ip) {
+            std::cerr << "[bouncer-proxy] [warn] could not parse remote_addr '"
+                      << req.remote_addr << "' as an IPv4 or IPv6 address - allowing through "
+                         "(it cannot be matched against any block)\n";
+        } else if (is_blocked(*client_ip)) {
             res.status = 403;
             res.set_content("Blocked by xdp-engine (bouncer-proxy)\n", "text/plain");
             return httplib::Server::HandlerResponse::Handled;
@@ -316,12 +344,12 @@ int main(int argc, char** argv) {
         return httplib::Server::HandlerResponse::Handled;
     });
 
-    std::cout << "[bouncer-proxy] listening on :" << listen_port << ", forwarding to "
-              << backend_url << "\n";
+    std::cout << "[bouncer-proxy] listening on " << listen_addr << ":" << listen_port
+              << ", forwarding to " << backend_url << "\n";
     std::cout << "[bouncer-proxy] polling " << lapi_url << "/decisions every "
               << poll_interval_s << "s\n";
 
-    std::jthread listen_thread([&] { svr.listen("0.0.0.0", listen_port); });
+    std::jthread listen_thread([&] { svr.listen(listen_addr, listen_port); });
     while (g_running) std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
     std::cout << "\n[bouncer-proxy] shutting down\n";

@@ -328,7 +328,7 @@ int main(int argc, char** argv) {
     while (g_running) {
         std::unordered_set<std::uint32_t> desired;
         if (fetch_decisions(lapi_url, lapi_token, tls, desired)) {
-            DecisionDiff diff = diff_decisions(currently_enforced, desired);
+            auto diff = diff_decisions(currently_enforced, desired);
             std::string script = build_diff_script(NFT_TABLE, NFT_SET, diff);
 
             if (run_nft_script(script)) {
