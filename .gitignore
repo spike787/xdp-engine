@@ -24,3 +24,4 @@ crash-*
 leak-*
 timeout-*
 fuzz/corpus/*/[0-9a-f]*
+testbench/logs/*.log
