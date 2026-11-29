@@ -67,7 +67,15 @@ Attacker traffic dropped network-wide
   one is expected to partially evade detection — that's intentional and
   should be reported honestly, not hidden). Scenarios 7/9/10 (floods,
   spoofing) run only inside an isolated lab network, never against a
-  real public IP.
+  real public IP. **Built** — see
+  [docs/testbench.md](docs/testbench.md). Scenarios 1/2/3/4/8 (log
+  replay) verified directly, with results; 5/6/7/9/10 (real packets, same
+  real-hardware-only pattern as the rest of this project's kernel-facing
+  claims) written and scripted, pending a real-hardware run. Building this
+  also surfaced and closed two real detection gaps that predate it:
+  `http_scanner` was a valid rule-engine match type with no rule ever
+  using it, and `port_scan` only ever fired as part of
+  `SCAN_THEN_BRUTE`, never standalone.
 
 ## Honest scope boundary
 
