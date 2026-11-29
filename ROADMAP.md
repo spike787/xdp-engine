@@ -67,15 +67,17 @@ Attacker traffic dropped network-wide
   one is expected to partially evade detection — that's intentional and
   should be reported honestly, not hidden). Scenarios 7/9/10 (floods,
   spoofing) run only inside an isolated lab network, never against a
-  real public IP. **Built** — see
-  [docs/testbench.md](docs/testbench.md). Scenarios 1/2/3/4/8 (log
-  replay) verified directly, with results; 5/6/7/9/10 (real packets, same
-  real-hardware-only pattern as the rest of this project's kernel-facing
-  claims) written and scripted, pending a real-hardware run. Building this
-  also surfaced and closed two real detection gaps that predate it:
-  `http_scanner` was a valid rule-engine match type with no rule ever
-  using it, and `port_scan` only ever fired as part of
-  `SCAN_THEN_BRUTE`, never standalone.
+  real public IP. **Built and confirmed on real hardware** — see
+  [docs/testbench.md](docs/testbench.md). All 10 scenarios have measured
+  results: 1/2/3/4/8 via log replay, 5/6/7/9/10 against a real interface
+  in the isolated multi-host lab. Building this surfaced and closed two
+  real detection gaps that predate it (`http_scanner` was a valid
+  rule-engine match type with no rule ever using it; `port_scan` only
+  ever fired as part of `SCAN_THEN_BRUTE`, never standalone), and the
+  real-hardware run separately found and fixed a real bug this testbench
+  exists specifically to catch: `playbooks.yaml` hadn't been updated to
+  match `rules.yaml`'s new rule names, so several of the new rules
+  alerted correctly but silently never enforced (see docs/testbench.md).
 
 ## Honest scope boundary
 

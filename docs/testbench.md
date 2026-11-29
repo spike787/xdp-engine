@@ -90,43 +90,76 @@ the scenario "pass."
 
 ## Scenarios 5, 6, 7, 9, 10 (real packets, isolated lab)
 
-**Status: scripts written and syntax-checked
-(`testbench/lab_scenarios/*.sh`), not yet run.** These need
-`bouncer-xdp`'s kernel-side ring-buffer telemetry (`scan_state`/
-`icmp_state`/`rate_state`), which only exists with a real interface and a
-real `engine` process consuming it — there is no userspace-only
-equivalent the way `replay-cli` is for the log-based half. This agent's
-own sandbox has already shown unexplained BPF/XDP behavior before (see
-`docs/adr/0011-multihost-lab.md`'s "separate, still-unexplained sandbox
-curiosity"), so per this project's own established pattern, these get
-confirmed on real hardware rather than trusted from a sandbox run that
-could be passing for the wrong reason. See
+**Status: confirmed on real hardware**, via the 4-terminal walkthrough in
 [testbench/lab_scenarios/README.md](../testbench/lab_scenarios/README.md)
-for the full per-terminal walkthrough.
+(`tools/multihost_lab.sh`'s `host-xdp` node, `bouncer-xdp` + `engine` +
+`local-api` all live, real packets on real veth interfaces). This run is
+exactly why this half of the testbench isn't skipped in favor of trusting
+the log-replay results alone — see the bug below, which no log-replay or
+sandbox run could have caught.
 
-Expected results, to be confirmed:
-
-| # | Scenario | Expected |
+| # | Scenario | Result |
 |---|---|---|
-| 5 | Port scan | `PORT_SCAN` fires |
-| 6 | Scan-then-brute | `SCAN_THEN_BRUTE` fires |
-| 7 | Volumetric SYN flood | Dropped entirely in-kernel, no local-api round trip, no alert to check — the point is the drop itself |
-| 9 | ICMP sweep | `ICMP_SWEEP` fires |
-| 10 | Spoofed-source distributed flood | **Expected to partially evade** — see below |
+| 5 | Port scan | `PORT_SCAN` fired → decision created → `bouncer-xdp` enforced it in-kernel. Confirmed twice: once via `engine-cli list` showing `[enforced]`, once via a live `ping` going from 100% delivered to 100% packet loss the moment the block took effect, with `[DROPPING]` counting each dropped packet |
+| 6 | Scan-then-brute | Completing the sequence (scan, then a matching `ssh_failed` line) fired `SCAN_THEN_BRUTE`, escalated the offense count, extended the block to 3600s, and ran the `notify` step |
+| 7 | Volumetric SYN flood | Confirmed dropped by the in-kernel SYN rate limiter (`rate_state`) independent of the blocklist path — first run was confounded by a pre-existing block on the same source, so it was re-run after manually unblocking that IP; `[FLOOD] SYN rate limit exceeded` + `[DROPPING]` fired with no decision ever created (`engine-cli list` stayed `<none>` throughout, as expected for a purely in-kernel, non-persistent defense) |
+| 9 | ICMP sweep | `ICMP_SWEEP` fired on the 3rd ping within the window; the 4th ping (sent moments later by the same script) came back 100% packet loss in the same run — enforcement visibly caught up mid-scenario. Offense count reached 3, escalating the block to 86400s per the `{600, 3600, 86400}` ladder |
+| 10 | Spoofed-source distributed flood | Ran, but didn't demonstrate the expected gap this time — see below |
 
-### Scenario 10 — why partial evasion is the expected, documented result
+### A real bug this run found: `playbooks.yaml` never followed `rules.yaml`'s split
 
-Same underlying cause as scenario 2, one layer down the stack:
-`rate_state` (the kernel-side SYN rate limiter, `xdp_prog.bpf.c`) is keyed
-per-source-IP, same as `scan_state`/`icmp_state`/`blocked_ips`/
-`allowed_ips` (ADR-0008's documented scope). A flood spread thin across N
-spoofed source addresses needs roughly N times the aggregate packet rate
-before *any single* spoofed source individually crosses that per-source
-threshold and gets `XDP_DROP`'d. ROADMAP.md calls this out before a single
-line of this testbench was written — this isn't a surprise discovered
-after the fact, it's the predicted behavior of a per-source-keyed defense
-meeting a distributed-source attack, confirmed rather than assumed once
-real hardware runs it.
+The first real-hardware pass of scenario 5 alerted correctly
+(`PORT_SCAN` showed up in `engine-cli alerts`) but never produced a
+decision — `engine-cli list` stayed `<none>` through three repeated scans,
+including after explicitly switching to `ENFORCE` mode. The cause:
+`PlaybookRunner::execute()` (`playbook_runner.cpp`) looks up a playbook by
+exact `alert.rule` name and silently returns if none is found — and
+`playbooks.yaml` still only had entries for `SSH_BRUTE_FORCE`, the
+now-dead `HTTP_ATTACK`, and `SCAN_THEN_BRUTE` from before this session's
+`rules.yaml` split. `PORT_SCAN`, `ICMP_SWEEP`, `HTTP_SQLI`,
+`HTTP_TRAVERSAL`, and `HTTP_SCANNER` all alerted correctly and silently
+never reached `block_cb` — no decision, no enforcement, no error message,
+just an empty active-blocks list that looked identical to "nothing
+happened yet."
+
+Fixed by adding the missing playbook entries (removing the now-unused
+`HTTP_ATTACK` one) and verified in isolation with a standalone harness
+linking `playbook_runner.cpp` directly before re-testing on real
+hardware — all 7 rule names now reach `block_cb`. This is a second,
+independent instance of the same root cause as the "two closed detection
+gaps" above: `rules.yaml` grew new rule names this session, and a sibling
+config file that has to stay in lockstep with it wasn't updated to match.
+Nothing currently enforces that these two files' rule-name sets agree —
+worth a lightweight startup check in its own right, not fixed here.
+
+A second, unrelated setup mistake surfaced alongside it: the lab
+walkthrough originally pointed `local-api` at a different SQLite file than
+the one `engine` hardcodes (`Storage storage{"engine.db"}`, no CLI
+override) — two processes faithfully serving two different databases,
+`bouncer-xdp` polling the one `engine` never wrote to. Not a code bug;
+fixed in the walkthrough by pointing `local-api` at the same `engine.db`
+file (already safe for concurrent multi-process access — `storage.cpp`
+sets `PRAGMA journal_mode=WAL` and a `busy_timeout` for exactly this).
+
+### Scenario 10 — this run didn't actually demonstrate the expected gap
+
+ROADMAP.md documents `rate_state` (the kernel-side SYN rate limiter) as
+per-source-IP keyed, same as `scan_state`/`icmp_state`/`blocked_ips`/
+`allowed_ips` (ADR-0008's scope), and predicts that a flood spread thin
+across many spoofed sources should evade it by staying under each
+source's individual threshold. In this run, all 8 spoofed sources
+(`203.0.113.11`–`.18`) individually tripped `[FLOOD] SYN rate limit
+exceeded` and got dropped — `tools/bench_flood`'s raw-socket generator
+produces several million packets/sec *per thread*, so even split 8 ways
+each spoofed source's share still landed far above the 200/s per-IP
+threshold. The limiter held up fine against this particular flood shape;
+it did not demonstrate the theoretical evasion case. Demonstrating that
+for real would need either many more spoofed sources or a generator that
+can be throttled to a controlled per-source rate — `bench_flood` wasn't
+built for the latter, and spinning up dozens-to-hundreds of parallel
+instances for the former is a heavier lab change than this PR's scope.
+The gap itself is still real and still documented in ROADMAP.md; this run
+just didn't happen to exercise it.
 
 ## What this testbench deliberately does not do
 
