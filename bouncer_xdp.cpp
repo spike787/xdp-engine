@@ -423,7 +423,7 @@ int main(int argc, char** argv) {
     while (g_running) {
         std::unordered_set<std::uint32_t> desired;
         if (fetch_decisions(lapi_url, lapi_token, tls, desired)) {
-            DecisionDiff diff = diff_decisions(currently_enforced, desired);
+            auto diff = diff_decisions(currently_enforced, desired);
 
             for (std::uint32_t ip : diff.to_add) {
                 block_record rec{};

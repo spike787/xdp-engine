@@ -101,6 +101,19 @@ string, body, and headers minus the hop-by-hop ones RFC 7230 §6.1 says a
 proxy must not forward), with the backend's response relayed back the same
 way. If the backend is unreachable, the client gets `502`.
 
+Unlike `bouncer-xdp`/`bouncer-nft` (both IPv4-only — see
+[ADR-0008](adr/0008-ipv6-header-parsing.md)'s Known gap), `bouncer-proxy`
+enforces both address families: it has no kernel map or nftables set
+tying it to a 32-bit key, so an IPv6 decision is blocked the same way an
+IPv4 one is (see
+[ADR-0013](adr/0013-ipv6-proxy-blocking.md)). By default it still only
+*listens* on IPv4 (`--listen-addr 0.0.0.0`, unchanged); to actually accept
+IPv6 client connections directly, run with `--listen-addr ::`, which
+dual-stacks the listening socket on most Linux systems (needs IPv6 enabled
+in the kernel/container you run this in — not something this project's own
+agent sandbox could verify, same caveat as every other network-facing
+change here; confirm on your own machine).
+
 No `sudo` is needed, and there's no `cleanup` subcommand — unlike the
 other two bouncers, `bouncer-proxy` has no persistent kernel-level state to
 tear down; its entire enforcement state is an in-memory set that

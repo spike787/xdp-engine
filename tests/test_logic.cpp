@@ -21,6 +21,60 @@ TEST(ParseIpv4Test, InvalidIps) {
     EXPECT_FALSE(parse_ipv4("10.010.0.1").has_value()); // inet_pton rejects leading zeros in IPv4 strings natively
 }
 
+// 1b. canonicalize_ip tests (docs/adr/0013-ipv6-proxy-blocking.md) - the
+// dual-stack parser bouncer-proxy and engine's manual block/unblock use
+// instead of parse_ipv4 above, which stays IPv4-only on purpose for the
+// kernel-map-keyed bouncers (ADR-0008's Known gap).
+TEST(CanonicalizeIpTest, Ipv4RoundTrips) {
+    auto ip = canonicalize_ip("10.10.0.1");
+    ASSERT_TRUE(ip.has_value());
+    EXPECT_EQ(*ip, "10.10.0.1");
+    EXPECT_FALSE(is_canonical_ipv6(*ip));
+}
+
+TEST(CanonicalizeIpTest, Ipv6RoundTrips) {
+    auto ip = canonicalize_ip("2001:db8::1");
+    ASSERT_TRUE(ip.has_value());
+    EXPECT_TRUE(is_canonical_ipv6(*ip));
+}
+
+TEST(CanonicalizeIpTest, Ipv6ExpandedAndCompressedFormsCanonicalizeTheSame) {
+    // Same address, two different textual spellings - the whole point of
+    // canonicalizing before using the result as a set key.
+    auto expanded = canonicalize_ip("2001:0db8:0000:0000:0000:0000:0000:0001");
+    auto compressed = canonicalize_ip("2001:db8::1");
+    ASSERT_TRUE(expanded.has_value());
+    ASSERT_TRUE(compressed.has_value());
+    EXPECT_EQ(*expanded, *compressed);
+}
+
+TEST(CanonicalizeIpTest, Ipv6CaseInsensitiveHexCanonicalizesTheSame) {
+    auto upper = canonicalize_ip("2001:DB8::1");
+    auto lower = canonicalize_ip("2001:db8::1");
+    ASSERT_TRUE(upper.has_value());
+    ASSERT_TRUE(lower.has_value());
+    EXPECT_EQ(*upper, *lower);
+}
+
+TEST(CanonicalizeIpTest, Ipv4MappedIpv6CollapsesToPlainIpv4) {
+    // A dual-stack listening socket accepting a real IPv4 connection can
+    // report the peer this way (RFC 4291 S2.5.5.2) - without collapsing
+    // it, a decision recorded as plain "192.0.2.1" would never match that
+    // peer's address as bouncer-proxy sees it.
+    auto mapped = canonicalize_ip("::ffff:192.0.2.1");
+    ASSERT_TRUE(mapped.has_value());
+    EXPECT_EQ(*mapped, "192.0.2.1");
+    EXPECT_FALSE(is_canonical_ipv6(*mapped));
+}
+
+TEST(CanonicalizeIpTest, InvalidInputsRejected) {
+    EXPECT_FALSE(canonicalize_ip("").has_value());
+    EXPECT_FALSE(canonicalize_ip("not-an-address").has_value());
+    EXPECT_FALSE(canonicalize_ip("999.1.1.1").has_value());
+    EXPECT_FALSE(canonicalize_ip("2001:db8::1; rm -rf /").has_value());
+    EXPECT_FALSE(canonicalize_ip("2001:zzzz::1").has_value());
+}
+
 // 2. Rule loading tests
 TEST(RuleEngineTest, ValidYaml) {
     std::string yaml_path = "/tmp/valid_rules.yaml";
