@@ -26,8 +26,32 @@ see docs/testbench.md for the full story).
 
 ## Running it
 
-**Scenarios 1, 2, 3, 4, 8** — pure log replay through `tools/replay-cli`,
-no root, no kernel, runs anywhere:
+**All 10, live, on one machine** (`testbench/run_demo.sh`) — for showing
+this to someone rather than for the verification record. No multi-host
+lab, no network namespaces: `bouncer-xdp` attaches to `lo`, every scenario
+targets `127.0.0.1`, and it's still real kernel enforcement (loopback is a
+real net_device with a real ingress path). Two terminals total:
+```bash
+# Terminal 1 - set up everything, stays open showing engine's live log
+sudo ./testbench/run_demo.sh start
+
+# Terminal 2 - run each scenario, checking the result after each
+./testbench/run_demo.sh scenario 1    # ... through 10
+./testbench/run_demo.sh check         # engine-cli list + alerts
+
+# either terminal, when done
+sudo ./testbench/run_demo.sh stop
+```
+Reuses the real scenario scripts and fixture generator unchanged (just
+pointed at `127.0.0.1`/`lo` instead of a lab node) — see the script's own
+header comment for exactly what's reused from where, and for the two
+specific things about it that are **not yet confirmed on real hardware**
+the way the lab run below is (attaching to `lo` specifically, and
+`bench_flood`'s raw frames over loopback) — run through all 10 once
+yourself before relying on this for an actual presentation.
+
+**Scenarios 1, 2, 3, 4, 8 alone** — pure log replay through
+`tools/replay-cli`, no root, no kernel, runs anywhere:
 ```bash
 ./testbench/run_log_scenarios.sh
 ```
