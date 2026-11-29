@@ -1,7 +1,7 @@
 # ADR 0013: IPv6 blocking in bouncer-proxy
 
 ## Status
-Accepted (partial result — see Known gap)
+Accepted
 
 ## Context
 
@@ -71,8 +71,11 @@ proxy alone and leaving IPv6 decisions unreachable upstream of it:
    `bouncer-proxy` bind `"::"` instead, which dual-stacks the listening
    socket on most Linux systems — the other half of actually letting a
    real IPv6 client reach this listener at all, not just fixing what
-   happens once one does. Kept opt-in rather than made the new default:
-   see Known gap for why.
+   happens once one does. Confirmed working on real hardware (see "What
+   was actually verified"); kept opt-in rather than made the new default
+   anyway, since flipping every existing deployment's listen behavior is
+   a bigger change than this ADR needs to make to fix the bug it set out
+   to fix.
 5. **`engine.cpp`**: the one place in this project that originates a
    *manual* decision (`engine-cli block <ip>`/`unblock <ip>`) validated
    with `parse_ipv4_local()` only, so there was no way to create an IPv6
@@ -123,29 +126,42 @@ proxy alone and leaving IPv6 decisions unreachable upstream of it:
   confirming the refactor didn't regress the existing, already-proven
   IPv4 behavior.
 
-## Known gap
+## Real-hardware verification
 
-**A real IPv6 client actually connecting to `bouncer-proxy` and being
-blocked was not verified end to end.** This agent's own sandbox has no
-IPv6 stack at all — confirmed directly (no `/proc/net/if_inet6`, no
-`net.ipv6.*` sysctls present), the same kind of environment limitation
-ADR-0008 and ADR-0011 each ran into for their own network-facing changes.
-Everything that doesn't require an actual IPv6 socket — address parsing
-and canonicalization, the decision pipeline through storage and
-`local-api`, `bouncer-proxy`'s enforcement-set logic — was verified
-directly, as above. What remains unverified is specifically whether
-`svr.listen("::", port)` actually binds and accepts a real IPv6
-connection on a real machine, and whether `req.remote_addr` is then
-populated the way this ADR assumes (a plain IPv6 literal, or an
-IPv4-mapped one for an IPv4 peer on the same dual-stack socket). That's
-why `--listen-addr ::` is opt-in rather than the new default: shipping an
-unverified default-behavior change on every existing deployment is a
-worse trade than asking for one real-hardware confirmation, consistent
-with how every other XDP/network-namespace change in this project's
-history has been handled. To close this gap: run `bouncer-proxy
---listen-addr ::`, record a block decision for a real IPv6 address
-reachable from an IPv6-capable client, and confirm the same block/unblock
-behavior already proven here for IPv4.
+This agent's own sandbox has no IPv6 stack at all (confirmed directly: no
+`/proc/net/if_inet6`, no `net.ipv6.*` sysctls present), so the one piece
+this ADR couldn't verify directly — whether `svr.listen("::", port)`
+actually dual-stack binds and correctly reports peer addresses for both
+families — was left as a stated gap and handed to the user to confirm on
+real hardware, the same pattern ADR-0008 and ADR-0011 each used for their
+own network-facing claims.
+
+That confirmation has since been done, on the user's own machine, using
+the multi-host lab (`tools/multihost_lab.sh`) extended with a second,
+IPv6 subnet (`fd99::/64`) on the `client` and `host-proxy` namespaces
+alongside the existing `10.99.0.0/24` one:
+
+- `bouncer-proxy --listen-addr ::` bound dual-stack (`ss -tlnp` showed
+  `:::8080`, not `0.0.0.0:8080`), and both an IPv4 (`curl -4`) and an IPv6
+  (`curl -g -6`) client reached it successfully on the same socket.
+- A block decision for the IPv4 client's address (`10.99.0.2`) was
+  enforced against that client only: `curl -4` got `403` ("Blocked by
+  xdp-engine") with nothing reaching the backend, while `curl -6` from
+  the same host kept getting `200`, and `bouncer-proxy`'s own log showed
+  exactly one `[ENFORCE] blocking 10.99.0.2` line — the IPv4-only
+  decision did not leak onto the IPv6 client sharing that socket.
+- The reverse was then confirmed too: a block decision for the IPv6
+  client's address (`fd99::2`) got `[ENFORCE] blocking fd99::2`, blocked
+  `curl -6` while leaving `curl -4` at `200`, and deleting that decision
+  produced `[RELEASE] unblocking fd99::2` and restored `200` on both.
+
+That rules out exactly the risk this ADR was written to avoid — a shared
+dual-stack socket causing a decision recorded for one address family to
+bleed onto the other — in both directions, with real processes and real
+log output, not just a reading of the code. `tools/multihost_lab.sh` now
+sets up this `fd99::/64` subnet by default (see
+[docs/multihost-lab.md](../multihost-lab.md)) so this result is
+reproducible rather than a one-off manual test.
 
 ## Alternatives considered
 

@@ -110,9 +110,13 @@ IPv4 one is (see
 *listens* on IPv4 (`--listen-addr 0.0.0.0`, unchanged); to actually accept
 IPv6 client connections directly, run with `--listen-addr ::`, which
 dual-stacks the listening socket on most Linux systems (needs IPv6 enabled
-in the kernel/container you run this in — not something this project's own
-agent sandbox could verify, same caveat as every other network-facing
-change here; confirm on your own machine).
+in the kernel/container you run this in). Confirmed on real hardware,
+including the case that actually matters — an IPv4 and an IPv6 client
+sharing the same dual-stack socket, with a block decision for one address
+family correctly left unenforced against the other — see ADR-0013's
+"Real-hardware verification" section. Kept opt-in rather than the new
+default regardless, since it's still a listen-behavior change for every
+existing deployment.
 
 No `sudo` is needed, and there's no `cleanup` subcommand — unlike the
 other two bouncers, `bouncer-proxy` has no persistent kernel-level state to

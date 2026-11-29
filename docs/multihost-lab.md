@@ -15,12 +15,16 @@ Set up the topology with `tools/multihost_lab.sh start` (`stop` tears it
 down). It creates:
 
 ```
-br-lab (10.99.0.1/24)
-  |-- client     (10.99.0.2/24)  - generates traffic
-  |-- host-xdp   (10.99.0.11/24) - runs bouncer-xdp against its own veth
-  |-- host-nft   (10.99.0.12/24) - runs bouncer-nft
-  |-- host-proxy (10.99.0.13/24) - runs bouncer-proxy + a tiny backend
+br-lab (10.99.0.1/24, fd99::1/64)
+  |-- client     (10.99.0.2/24, fd99::2/64)  - generates traffic
+  |-- host-xdp   (10.99.0.11/24)             - runs bouncer-xdp against its own veth
+  |-- host-nft   (10.99.0.12/24)             - runs bouncer-nft
+  |-- host-proxy (10.99.0.13/24, fd99::13/64) - runs bouncer-proxy + a tiny backend
 ```
+
+`fd99::/64` is a second, IPv6-only subnet on just `client` and
+`host-proxy` (a private ULA prefix, same spirit as the `10.99.0.0/24`
+one) — see **IPv6 dual-stack verification**, below, for what it's for.
 
 All four namespaces, including `host-xdp`, are part of the topology the
 script creates, and all four are now confirmed working — `host-xdp`'s
@@ -144,6 +148,48 @@ was, ROADMAP.md's environment note still stands as written: a clean
 attach plus a correctly-updated map is not, by itself, sufficient
 evidence that enforcement works. Confirm packet-level effects (like the
 ping/curl results above), not just the attach call succeeding.
+
+## IPv6 dual-stack verification (bouncer-proxy, ADR-0013)
+
+ADR-0013 gave `bouncer-proxy` the ability to enforce IPv6 decisions and
+an opt-in `--listen-addr ::` to actually dual-stack its listening socket,
+but one thing couldn't be verified in the agent's own sandbox (no IPv6
+stack present at all): whether that dual-stack socket really works, and
+specifically whether a decision recorded for one address family ever
+leaks onto a client of the other family sharing the same socket. The
+`fd99::/64` subnet above exists to test exactly that, on real hardware.
+
+**What was actually run:** with the lab up (`client` and `host-proxy`
+each carrying both a `10.99.0.0/24` and an `fd99::/64` address),
+`bouncer-proxy` was started inside `host-proxy` with `--listen-addr ::`.
+`ss -tlnp` confirmed it bound `:::8080` (dual-stack), not `0.0.0.0:8080`.
+With no decisions recorded, both `curl -4 http://10.99.0.13:8080/` and
+`curl -g -6 'http://[fd99::13]:8080/'` from `client` returned `200` on
+the same socket.
+
+A block decision for the IPv4 client address (`10.99.0.2`) was inserted
+directly into the SQLite `decisions` table (same technique as the
+IPv4/nft/xdp run above). After one poll interval:
+
+- `curl -4` from `client` got `403` ("Blocked by xdp-engine
+  (bouncer-proxy)"), and the backend's own terminal logged nothing for
+  that request — it never reached the backend.
+- `curl -6` from the same host kept getting `200`, logged on the backend
+  as normal.
+- `bouncer-proxy`'s own log showed exactly one line, `[ENFORCE] blocking
+  10.99.0.2` — not two, and nothing naming the IPv6 address.
+
+Deleting that decision restored `200` on both. The same test was then
+run in reverse — a block decision for the IPv6 client address
+(`fd99::2`) produced `[ENFORCE] blocking fd99::2`, blocked `curl -6`
+while leaving `curl -4` at `200`, and deleting it produced `[RELEASE]
+unblocking fd99::2` and restored `200` on both.
+
+That's the two things ADR-0013 needed confirmed: the dual-stack listen
+itself works, and — the actual risk worth checking, not just a box to
+tick — a decision for one address family does not bleed onto a client of
+the other family sharing the same listening socket, in either direction.
+See [ADR-0013](adr/0013-ipv6-proxy-blocking.md) for the full writeup.
 
 ## Conclusion
 
