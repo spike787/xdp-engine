@@ -61,19 +61,29 @@ mkdir -p "$OUT_DIR"
 EVENTS_CSV="$OUT_DIR/network_events.csv"
 echo "start_ts,end_ts,src_ip,label,duration_s,real_stat" > "$EVENTS_CSV"
 
-# Spoofed source IPs are allocated from 127.1.0.0/16 (still loopback,
-# 127.0.0.0/8), one per iteration, added just before use and removed
-# right after, so nothing is left behind if this script is interrupted.
+# Spoofed source IPs are allocated from 10.60.0.0/16 - a private range
+# that reads as a real external/internal attacker address, not
+# 127.0.0.x (which would make every row obviously "this all ran on one
+# box talking to itself" - see testbench/dataset/ipspace.py for the
+# full reasoning, shared with ssh_lab.py/http_lab.py/dns_lab.py). Still
+# just an alias on `lo` underneath - TARGET stays 127.0.0.1 since that's
+# what run_demo.sh's already-running XDP setup actually protects, and
+# changing it would stop matching that setup, not make it more real.
+# One address per iteration, added just before use and removed right
+# after, so nothing is left behind if this script is interrupted.
 ip_counter=0
 next_ip() {
     ip_counter=$((ip_counter + 1))
     local b=$(( (ip_counter / 254) % 254 + 1 ))
     local c=$(( ip_counter % 254 + 1 ))
-    echo "127.1.$b.$c"
+    echo "10.60.$b.$c"
 }
 
-ensure_alias() { ip addr add "$1/8" dev lo >/dev/null 2>&1 || true; }
-remove_alias() { ip addr del "$1/8" dev lo >/dev/null 2>&1 || true; }
+# /32, not /8: unlike 127.0.0.0/8, this range isn't inherently local, so
+# claiming anything wider than the one address being aliased would be
+# wrong, even though it's confined to `lo` either way.
+ensure_alias() { ip addr add "$1/32" dev lo >/dev/null 2>&1 || true; }
+remove_alias() { ip addr del "$1/32" dev lo >/dev/null 2>&1 || true; }
 
 run_port_scan() {
     local n="$1"

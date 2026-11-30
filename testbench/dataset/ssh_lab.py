@@ -6,13 +6,14 @@ evaluation dataset (replaces testbench/generate_logs.sh's hand-written
 "Failed password for ..." strings with lines a real SSH server actually
 wrote, in response to real SSH protocol exchanges from real clients).
 
-A disposable paramiko-based SSH server listens on 127.0.0.1:<port>. It
-is not the system's real sshd - nothing about the host's real SSH
-service or real accounts is touched - but it speaks the real SSH
-protocol (real TCP handshake, real key exchange, real password auth
-negotiation) and logs every attempt in sshd's own auth-log line format,
-which parsers/s01-parse/ssh-auth.yaml already parses. Real client
-threads then actually perform:
+A disposable paramiko-based SSH server listens on a real address
+(ipspace.SSH_TARGET - a non-loopback-looking address aliased onto `lo`,
+see ipspace.py for why). It is not the system's real sshd - nothing
+about the host's real SSH service or real accounts is touched - but it
+speaks the real SSH protocol (real TCP handshake, real key exchange,
+real password auth negotiation) and logs every attempt in sshd's own
+auth-log line format, which parsers/s01-parse/ssh-auth.yaml already
+parses. Real client threads then actually perform:
 
   - benign:              successful logins with a handful of known
                           test accounts, ordinary pacing.
@@ -25,24 +26,24 @@ threads then actually perform:
                           only 1-2 failed attempts - the documented,
                           intentional per-IP-threshold blind spot.
 
-Every client binds its own real source address to a real loopback alias
-(127.0.0.x), so the server's recorded peer IP - and therefore every
-"from <ip>" the real sshd-format log line names - is a real observed
-socket peer address, not a placeholder string.
+Every client binds its own real source address to a real alias on `lo`
+(ipspace.py's address pools - benign traffic from a small
+private-range pool, attackers from documentation/private ranges that
+look like real external hosts, never literally 127.0.0.x), so the
+server's recorded peer IP - and therefore every "from <ip>" the real
+sshd-format log line names - is a real observed socket peer address,
+not a placeholder string.
 
 Usage:
   sudo python3 ssh_lab.py --out-dir OUT --port 2222 \
       --brute-force N --cred-stuffing N --benign N
 
-(sudo only needed for --brute-force/--cred-stuffing counts large enough
-that many distinct 127.0.0.x aliases are added; a handful of aliases
-can usually be added without root on a dev box, but don't rely on that.)
+(sudo needed: adding address aliases to `lo` requires it.)
 """
 import argparse
 import csv
 import os
 import socket
-import subprocess
 import sys
 import threading
 import time
@@ -51,6 +52,8 @@ import paramiko
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from flowschema import FlowWriter, RollingWindow, new_row
+from ipspace import (SSH_TARGET, BENIGN_POOL, SSH_BRUTE_FORCE_IP, many_ips,
+                      ensure_alias, remove_alias)
 
 HOST_KEY = None  # generated once in main()
 
@@ -171,21 +174,7 @@ class CountingSocket(socket.socket):
         return data
 
 
-def ensure_alias(ip):
-    if ip == "127.0.0.1":
-        return
-    subprocess.run(["ip", "addr", "add", f"{ip}/8", "dev", "lo"],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-
-def remove_alias(ip):
-    if ip == "127.0.0.1":
-        return
-    subprocess.run(["ip", "addr", "del", f"{ip}/8", "dev", "lo"],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-
-def attempt_login(src_ip, port, username, password, writer, prefix,
+def attempt_login(src_ip, dst_ip, port, username, password, writer, prefix,
                    rolling, label):
     t0 = time.time()
     sock = CountingSocket(socket.AF_INET, socket.SOCK_STREAM)
@@ -193,7 +182,7 @@ def attempt_login(src_ip, port, username, password, writer, prefix,
     src_port = sock.getsockname()[1]
     try:
         sock.settimeout(5)
-        sock.connect(("127.0.0.1", port))
+        sock.connect((dst_ip, port))
         transport = paramiko.Transport(sock)
         auth_ok = False
         try:
@@ -210,7 +199,7 @@ def attempt_login(src_ip, port, username, password, writer, prefix,
 
     duration_ms = (time.time() - t0) * 1000.0
     dst_ports, dst_ips, reqs_per_sec, inter_arrival_ms = rolling.record_and_compute(
-        src_ip, t0, "127.0.0.1", port)
+        src_ip, t0, dst_ip, port)
 
     bytes_in, bytes_out = sock.bytes_recv, sock.bytes_sent
     packets_in, packets_out = sock.recvs, sock.sends
@@ -223,7 +212,7 @@ def attempt_login(src_ip, port, username, password, writer, prefix,
         timestamp=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0)),
         flow_id=writer.next_flow_id(),
         src_ip=src_ip, src_port=src_port,
-        dst_ip="127.0.0.1", dst_port=port,
+        dst_ip=dst_ip, dst_port=port,
         protocol="TCP",
         duration_ms=round(duration_ms, 2),
         bytes_in=bytes_in, bytes_out=bytes_out,
@@ -276,9 +265,10 @@ def main():
     log_fh = open(log_path, "w")
     log_lock = threading.Lock()
 
+    ensure_alias(SSH_TARGET)
     listen_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listen_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    listen_sock.bind(("127.0.0.1", args.port))
+    listen_sock.bind((SSH_TARGET, args.port))
     listen_sock.listen(100)
 
     stop_event = threading.Event()
@@ -293,35 +283,34 @@ def main():
     import random
     rng = random.Random(1234)
 
-    print(f"[ssh_lab] server up on 127.0.0.1:{args.port}, logging to {log_path}")
+    print(f"[ssh_lab] server up on {SSH_TARGET}:{args.port}, logging to {log_path}")
 
-    # --- benign: real successful logins from the loopback client itself ---
+    # --- benign: real successful logins, from a small pool of "ordinary
+    # internal user" addresses rather than one single source ---
+    for ip in BENIGN_POOL:
+        ensure_alias(ip)
     accounts = list(BENIGN_ACCOUNTS.items())
     for i in range(args.benign):
         user, pw = rng.choice(accounts)
-        attempt_login("127.0.0.1", args.port, user, pw, writer, "ssh", rolling, "benign")
+        ip = rng.choice(BENIGN_POOL)
+        attempt_login(ip, SSH_TARGET, args.port, user, pw, writer, "ssh", rolling, "benign")
         time.sleep(rng.uniform(0.01, 0.05))
     print(f"[ssh_lab] benign: {args.benign} real successful logins done")
 
     # --- ssh_brute_force: one real source IP, rapid real failed attempts ---
-    bf_ip = "127.0.0.2"
+    bf_ip = SSH_BRUTE_FORCE_IP
     ensure_alias(bf_ip)
     for i in range(args.brute_force):
         user = "root"
         pw = rng.choice(ATTACK_PASSWORDS)
-        attempt_login(bf_ip, args.port, user, pw, writer, "ssh", rolling, "ssh_brute_force")
+        attempt_login(bf_ip, SSH_TARGET, args.port, user, pw, writer, "ssh", rolling, "ssh_brute_force")
         time.sleep(rng.uniform(0.01, 0.1))
     print(f"[ssh_lab] ssh_brute_force: {args.brute_force} real failed attempts from {bf_ip}")
 
     # --- credential_stuffing: many distinct real source IPs, 1-2 tries each ---
     safe_min_sources = max(1, -(-args.cred_stuffing // 2))  # ceil(n/2) -> <=2 attempts/IP
     n_sources = max(safe_min_sources, args.cred_stuffing_sources)
-    # 127.0.1.{1..254} wraps past 254 - needs two varying octets for
-    # n_sources beyond that (hit this at --cred-stuffing 2000, whose
-    # auto-derived safe_min_sources=1000 overflowed a single octet into
-    # an invalid IP like 127.0.1.256). Same 2-octet scheme
-    # network_lab.sh's next_ip() uses.
-    cs_ips = [f"127.0.{1 + (i - 1) // 254}.{1 + (i - 1) % 254}" for i in range(1, n_sources + 1)]
+    cs_ips = many_ips(n_sources)
     for ip in cs_ips:
         ensure_alias(ip)
     i = 0
@@ -329,7 +318,7 @@ def main():
         ip = cs_ips[i % n_sources]
         user = rng.choice(ATTACK_ACCOUNTS)
         pw = rng.choice(ATTACK_PASSWORDS)
-        attempt_login(ip, args.port, user, pw, writer, "ssh", rolling, "credential_stuffing")
+        attempt_login(ip, SSH_TARGET, args.port, user, pw, writer, "ssh", rolling, "credential_stuffing")
         i += 1
         time.sleep(rng.uniform(0.02, 0.08))
     print(f"[ssh_lab] credential_stuffing: {args.cred_stuffing} real failed attempts "
@@ -341,6 +330,9 @@ def main():
     for ip in cs_ips:
         remove_alias(ip)
     remove_alias(bf_ip)
+    for ip in BENIGN_POOL:
+        remove_alias(ip)
+    remove_alias(SSH_TARGET)
     listen_sock.close()
     print(f"[ssh_lab] done. log={log_path} ground_truth={csv_path}")
 

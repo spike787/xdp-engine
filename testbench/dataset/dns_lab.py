@@ -38,6 +38,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from flowschema import FlowWriter, RollingWindow, new_row
+from ipspace import DNS_TARGET, BENIGN_POOL, DNS_TUNNEL_IP, ensure_alias, remove_alias
 
 QTYPE_NAMES = {1: "A", 28: "AAAA", 16: "TXT", 10: "NULL", 5: "CNAME"}
 
@@ -102,23 +103,7 @@ def serve_forever(sock, log_lines, log_lock, stop_event):
             pass
 
 
-def ensure_alias(ip):
-    if ip == "127.0.0.1":
-        return
-    import subprocess
-    subprocess.run(["ip", "addr", "add", f"{ip}/8", "dev", "lo"],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-
-def remove_alias(ip):
-    if ip == "127.0.0.1":
-        return
-    import subprocess
-    subprocess.run(["ip", "addr", "del", f"{ip}/8", "dev", "lo"],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-
-def send_query(src_ip, port, domain, qtype, writer, rolling, label):
+def send_query(src_ip, dst_ip, port, domain, qtype, writer, rolling, label):
     t0 = time.time()
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind((src_ip, 0))
@@ -126,7 +111,7 @@ def send_query(src_ip, port, domain, qtype, writer, rolling, label):
     sock.settimeout(2)
     qid = random.randint(0, 65535)
     packet = build_query(qid, domain, qtype)
-    sock.sendto(packet, ("127.0.0.1", port))
+    sock.sendto(packet, (dst_ip, port))
     bytes_out = len(packet)
     bytes_in = 0
     try:
@@ -139,14 +124,14 @@ def send_query(src_ip, port, domain, qtype, writer, rolling, label):
 
     duration_ms = (time.time() - t0) * 1000.0
     dst_ports, dst_ips, reqs_per_sec, inter_arrival_ms = rolling.record_and_compute(
-        src_ip, t0, "127.0.0.1", port)
+        src_ip, t0, dst_ip, port)
 
     row = new_row(
         label,
         timestamp=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0)),
         flow_id=writer.next_flow_id(),
         src_ip=src_ip, src_port=src_port,
-        dst_ip="127.0.0.1", dst_port=port,
+        dst_ip=dst_ip, dst_port=port,
         protocol="UDP",
         duration_ms=round(duration_ms, 2),
         bytes_in=bytes_in, bytes_out=bytes_out,
@@ -186,8 +171,9 @@ def main():
     log_path = os.path.join(args.out_dir, "dns_queries.log")
     csv_path = os.path.join(args.out_dir, "dns_ground_truth.csv")
 
+    ensure_alias(DNS_TARGET)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.bind(("127.0.0.1", args.port))
+    sock.bind((DNS_TARGET, args.port))
     log_lines = []
     log_lock = threading.Lock()
     stop_event = threading.Event()
@@ -199,24 +185,27 @@ def main():
     rolling = RollingWindow()
     rng = random.Random(9999)
 
-    print(f"[dns_lab] server up on 127.0.0.1:{args.port}")
+    print(f"[dns_lab] server up on {DNS_TARGET}:{args.port}")
 
+    for ip in BENIGN_POOL:
+        ensure_alias(ip)
     benign_domains = ["www.example.com", "mail.example.org", "api.service.net",
                        "cdn.assets.io", "login.accounts.com"]
     for i in range(args.benign):
         domain = rng.choice(benign_domains)
-        send_query("127.0.0.1", args.port, domain, 1, writer, rolling, "benign")
+        src_ip = rng.choice(BENIGN_POOL)
+        send_query(src_ip, DNS_TARGET, args.port, domain, 1, writer, rolling, "benign")
         time.sleep(rng.uniform(0.01, 0.05))
     print(f"[dns_lab] benign: {args.benign} real lookups done")
 
-    tun_ip = "127.0.3.1"
+    tun_ip = DNS_TUNNEL_IP
     ensure_alias(tun_ip)
     apex = "exfil.attacker-controlled.test"
     for i in range(args.tunneling):
         label = random_label(rng.randint(40, 62))
         domain = f"{label}.{apex}"
         qtype = rng.choice([16, 10, 16])  # mostly TXT/NULL - the real tunneling shape
-        send_query(tun_ip, args.port, domain, qtype, writer, rolling, "dns_tunneling")
+        send_query(tun_ip, DNS_TARGET, args.port, domain, qtype, writer, rolling, "dns_tunneling")
         time.sleep(rng.uniform(0.005, 0.02))
     print(f"[dns_lab] dns_tunneling: {args.tunneling} real queries from {tun_ip} "
           f"(expected 0% detection - no DNS rule exists in rules.yaml today)")
@@ -226,6 +215,9 @@ def main():
     with open(log_path, "w") as f:
         f.writelines(log_lines)
     remove_alias(tun_ip)
+    for ip in BENIGN_POOL:
+        remove_alias(ip)
+    remove_alias(DNS_TARGET)
     sock.close()
     print(f"[dns_lab] done. log={log_path} ground_truth={csv_path}")
 
