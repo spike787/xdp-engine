@@ -117,6 +117,18 @@ start() {
         exit 1
     fi
     mkdir -p "$RUN_DIR"
+    # rm + recreate, not truncate-in-place: these files are never deleted
+    # between runs (only $RUN_DIR is, in stop()), so a leftover file from
+    # an earlier session keeps whatever SELinux context it was created
+    # under - and a plain truncate ('> file' on an existing inode) keeps
+    # that context too. Hit this for real on Fedora (SELinux enforcing by
+    # default): root failed "Permission denied" truncating a leftover
+    # /tmp/demo_auth.log from a prior run, the same class of denial we'd
+    # already found on scan_then_brute.sh's log append (a confined
+    # domain denied against the file's existing label, not a DAC/ownership
+    # problem - root always wins those). A fresh inode gets a fresh,
+    # unconfined label under /tmp's default context.
+    rm -f "$AUTH_LOG" "$ACCESS_LOG"
     : > "$AUTH_LOG"
     : > "$ACCESS_LOG"
     # 'start' runs under sudo (root), but 'scenario'/'check' are meant to be
