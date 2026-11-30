@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: MIT
 """
 network_join.py - turns network_lab.sh's own iteration log
-(network_events.csv: start_ts,end_ts,src_ip,label,duration_s,real_stat)
-plus a real `engine-cli export alerts` dump into a flowschema-shaped
+(network_events.csv: start_ts,end_ts,src_ip,label,duration_s,real_stat,
+dst_port) plus a real `engine-cli export alerts` dump into a flowschema-shaped
 network_ground_truth.csv, by the same IP-level join
 replay_and_score.py uses for SSH/HTTP: a row's src_ip appearing anywhere
 in the real alert export means that instance was really blocked.
@@ -19,11 +19,14 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from flowschema import COLUMNS, new_row
 
+# dst_port now comes straight from the events CSV (network_lab.sh picks
+# a real varied port per flood iteration rather than one fixed port
+# forever), so this just maps label -> (protocol, service name).
 PROTO = {
-    "port_scan": ("TCP", "tcp", "-"),
-    "volumetric_syn_flood": ("TCP", "tcp", 80),
-    "udp_flood": ("UDP", "udp", 53),
-    "icmp_sweep": ("ICMP", "icmp", "-"),
+    "port_scan": ("TCP", "tcp"),
+    "volumetric_syn_flood": ("TCP", "tcp"),
+    "udp_flood": ("UDP", "udp"),
+    "icmp_sweep": ("ICMP", "icmp"),
 }
 
 
@@ -44,7 +47,8 @@ def main():
     out_rows = []
     for i, e in enumerate(events):
         label = e["label"]
-        proto, service, dst_port = PROTO.get(label, ("-", "-", "-"))
+        proto, service = PROTO.get(label, ("-", "-"))
+        dst_port = e.get("dst_port", "-") or "-"
         blocked = e["src_ip"] in blocked_ips
         duration_ms = float(e["duration_s"]) * 1000.0 if e.get("duration_s") else "-"
         real_stat = int(e["real_stat"]) if e.get("real_stat", "").strip().isdigit() else 0

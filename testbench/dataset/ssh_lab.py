@@ -66,10 +66,24 @@ BENIGN_ACCOUNTS = {
     "deploy": "r3lease-2024",
     "svcmon": "m0nit0r!",
     "backup": "nightly-9",
+    "ciuser": "pipeline-7",
+    "analyst": "Qu4rterly!",
 }
 
-ATTACK_ACCOUNTS = ["root", "admin", "ubuntu", "postgres", "guest", "oracle", "test"]
-ATTACK_PASSWORDS = ["123456", "password", "admin123", "letmein", "qwerty", "changeme"]
+ATTACK_ACCOUNTS = ["root", "admin", "administrator", "ubuntu", "postgres", "guest",
+                   "oracle", "test", "pi", "centos", "ec2-user", "git"]
+ATTACK_PASSWORDS = ["123456", "password", "admin123", "letmein", "qwerty", "changeme",
+                    "123456789", "P@ssw0rd", "root123", "12345678", "welcome1", "iloveyou"]
+# ssh_brute_force used to hardcode username="root" for every single one of
+# its attempts - real across 2000 real rows, but all 2000 identical in
+# that one column, which reads as templated even though it isn't. Real
+# brute-force tools commonly rotate a short target-username list against
+# one discovered/guessed account set rather than trying exactly one
+# username forever; a weighted rotation (mostly root, some admin/common
+# accounts) is both more realistic and still trips SSH_BRUTE_FORCE
+# identically, since that rule only cares about the per-source-IP rate,
+# not which username was tried.
+BRUTE_FORCE_USERNAMES = ["root"] * 5 + ["admin", "administrator", "ubuntu", "test", "pi"]
 
 
 class LoggingServer(paramiko.ServerInterface):
@@ -294,14 +308,17 @@ def main():
         user, pw = rng.choice(accounts)
         ip = rng.choice(BENIGN_POOL)
         attempt_login(ip, SSH_TARGET, args.port, user, pw, writer, "ssh", rolling, "benign")
-        time.sleep(rng.uniform(0.01, 0.05))
+        # mostly quick successive logins, occasionally a longer real gap -
+        # closer to how real users actually space out sessions than a flat
+        # uniform delay would look.
+        time.sleep(rng.uniform(0.3, 1.2) if rng.random() < 0.1 else rng.uniform(0.01, 0.05))
     print(f"[ssh_lab] benign: {args.benign} real successful logins done")
 
     # --- ssh_brute_force: one real source IP, rapid real failed attempts ---
     bf_ip = SSH_BRUTE_FORCE_IP
     ensure_alias(bf_ip)
     for i in range(args.brute_force):
-        user = "root"
+        user = rng.choice(BRUTE_FORCE_USERNAMES)
         pw = rng.choice(ATTACK_PASSWORDS)
         attempt_login(bf_ip, SSH_TARGET, args.port, user, pw, writer, "ssh", rolling, "ssh_brute_force")
         time.sleep(rng.uniform(0.01, 0.1))

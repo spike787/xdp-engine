@@ -40,7 +40,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from flowschema import FlowWriter, RollingWindow, new_row
 from ipspace import DNS_TARGET, BENIGN_POOL, DNS_TUNNEL_IP, ensure_alias, remove_alias
 
-QTYPE_NAMES = {1: "A", 28: "AAAA", 16: "TXT", 10: "NULL", 5: "CNAME"}
+QTYPE_NAMES = {1: "A", 28: "AAAA", 16: "TXT", 10: "NULL", 5: "CNAME", 15: "MX"}
 
 
 def encode_qname(domain):
@@ -190,21 +190,32 @@ def main():
     for ip in BENIGN_POOL:
         ensure_alias(ip)
     benign_domains = ["www.example.com", "mail.example.org", "api.service.net",
-                       "cdn.assets.io", "login.accounts.com"]
+                       "cdn.assets.io", "login.accounts.com", "docs.internal-wiki.net",
+                       "status.service.net", "images.cdn-assets.io", "pay.billing-provider.com",
+                       "update.software-vendor.com", "maps.navservice.io", "fonts.assets.io"]
+    # mostly ordinary A lookups, with a realistic sprinkling of AAAA/MX/
+    # CNAME - a real benign traffic mix isn't 100% A records.
+    benign_qtypes = [1] * 7 + [28, 15, 5]
     for i in range(args.benign):
         domain = rng.choice(benign_domains)
         src_ip = rng.choice(BENIGN_POOL)
-        send_query(src_ip, DNS_TARGET, args.port, domain, 1, writer, rolling, "benign")
-        time.sleep(rng.uniform(0.01, 0.05))
+        qtype = rng.choice(benign_qtypes)
+        send_query(src_ip, DNS_TARGET, args.port, domain, qtype, writer, rolling, "benign")
+        time.sleep(rng.uniform(0.3, 1.0) if rng.random() < 0.1 else rng.uniform(0.01, 0.05))
     print(f"[dns_lab] benign: {args.benign} real lookups done")
 
     tun_ip = DNS_TUNNEL_IP
     ensure_alias(tun_ip)
-    apex = "exfil.attacker-controlled.test"
+    # Several distinct attacker-controlled apex domains, not one repeated
+    # string - a real exfil channel doesn't necessarily reuse one domain
+    # across an entire campaign.
+    apexes = ["exfil.attacker-controlled.test", "c2.rogue-domain.test",
+              "data.staging-tunnel.test", "beacon.shadow-relay.test"]
     for i in range(args.tunneling):
-        label = random_label(rng.randint(40, 62))
+        label = random_label(rng.randint(20, 63))  # real tunneling varies chunk size
+        apex = rng.choice(apexes)
         domain = f"{label}.{apex}"
-        qtype = rng.choice([16, 10, 16])  # mostly TXT/NULL - the real tunneling shape
+        qtype = rng.choice([16, 16, 16, 10, 1])  # mostly TXT, some NULL/A - the real mix
         send_query(tun_ip, DNS_TARGET, args.port, domain, qtype, writer, rolling, "dns_tunneling")
         time.sleep(rng.uniform(0.005, 0.02))
     print(f"[dns_lab] dns_tunneling: {args.tunneling} real queries from {tun_ip} "

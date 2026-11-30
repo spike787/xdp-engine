@@ -59,7 +59,7 @@ BENCH="$REPO_ROOT/tools/bench_flood"
 
 mkdir -p "$OUT_DIR"
 EVENTS_CSV="$OUT_DIR/network_events.csv"
-echo "start_ts,end_ts,src_ip,label,duration_s,real_stat" > "$EVENTS_CSV"
+echo "start_ts,end_ts,src_ip,label,duration_s,real_stat,dst_port" > "$EVENTS_CSV"
 
 # Spoofed source IPs are allocated from 10.60.0.0/16 - a private range
 # that reads as a real external/internal attacker address, not
@@ -93,28 +93,35 @@ run_port_scan() {
         local t0; t0=$(date +%s.%N)
         "$LAB_DIR/port_scan.sh" "$TARGET" "$ip" "$IFACE" >/dev/null 2>&1
         local t1; t1=$(date +%s.%N)
-        echo "$t0,$t1,$ip,port_scan,$(echo "$t1 - $t0" | bc),20" >> "$EVENTS_CSV"
+        echo "$t0,$t1,$ip,port_scan,$(echo "$t1 - $t0" | bc),20,-" >> "$EVENTS_CSV"
         remove_alias "$ip"
     done
     echo "[network_lab] port_scan: $n real instances done"
 }
 
 run_flood() {
-    local label="$1" port="$2" n="$3"
+    # $2 is a space-separated pool of realistic target ports for this
+    # flood type (e.g. "80 443 8080" for syn_flood) - a different real
+    # port per iteration instead of always hammering the same one, plus
+    # a randomized 1-3s burst length instead of a fixed 2s every time.
+    local label="$1" ports="$2" n="$3"
+    read -ra port_pool <<< "$ports"
     for ((i = 1; i <= n; i++)); do
         local ip; ip="$(next_ip)"
+        local port="${port_pool[$((RANDOM % ${#port_pool[@]}))]}"
+        local duration=$((1 + RANDOM % 3))
         ensure_alias "$ip"
         local t0; t0=$(date +%s.%N)
         local out; out="$("$BENCH" "$TARGET" "$ip" 2 "$IFACE" "$port" 2>&1 & \
-            bench_pid=$!; sleep "$BENCH_DURATION_S"; kill "$bench_pid" 2>/dev/null; \
+            bench_pid=$!; sleep "$duration"; kill "$bench_pid" 2>/dev/null; \
             wait "$bench_pid" 2>/dev/null)"
         local t1; t1=$(date +%s.%N)
         local total; total="$(echo "$out" | grep -oE 'Total frames injected: [0-9]+' | grep -oE '[0-9]+' | tail -1)"
         total="${total:-0}"
-        echo "$t0,$t1,$ip,$label,$(echo "$t1 - $t0" | bc),$total" >> "$EVENTS_CSV"
+        echo "$t0,$t1,$ip,$label,$(echo "$t1 - $t0" | bc),$total,$port" >> "$EVENTS_CSV"
         remove_alias "$ip"
     done
-    echo "[network_lab] $label: $n real instances done"
+    echo "[network_lab] $label: $n real instances done (ports: $ports)"
 }
 
 run_icmp_sweep() {
@@ -125,7 +132,7 @@ run_icmp_sweep() {
         local t0; t0=$(date +%s.%N)
         "$LAB_DIR/icmp_sweep.sh" "$TARGET" "$ip" >/dev/null 2>&1
         local t1; t1=$(date +%s.%N)
-        echo "$t0,$t1,$ip,icmp_sweep,$(echo "$t1 - $t0" | bc),4" >> "$EVENTS_CSV"
+        echo "$t0,$t1,$ip,icmp_sweep,$(echo "$t1 - $t0" | bc),4,-" >> "$EVENTS_CSV"
         remove_alias "$ip"
     done
     echo "[network_lab] icmp_sweep: $n real instances done"
@@ -135,8 +142,8 @@ echo "[network_lab] starting - make sure testbench/run_demo.sh start is already 
 echo "[network_lab] against iface=$IFACE target=$TARGET"
 
 run_port_scan "$PORT_SCAN_N"
-run_flood volumetric_syn_flood 80 "$SYN_FLOOD_N"
-run_flood udp_flood 53 "$UDP_FLOOD_N"
+run_flood volumetric_syn_flood "80 443 8080 8443" "$SYN_FLOOD_N"
+run_flood udp_flood "53 123 161 500" "$UDP_FLOOD_N"
 run_icmp_sweep "$ICMP_N"
 
 echo "[network_lab] all iterations done - exporting real alert history"
