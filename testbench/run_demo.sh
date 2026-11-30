@@ -64,6 +64,16 @@ start() {
     mkdir -p "$RUN_DIR"
     : > "$AUTH_LOG"
     : > "$ACCESS_LOG"
+    # 'start' runs under sudo (root), but 'scenario'/'check' are meant to be
+    # run WITHOUT sudo in terminal 2 - these log files were just created by
+    # root, so a non-root scenario call appending to them would otherwise
+    # fail with "Permission denied" (hit this for real testing this script).
+    # Hand them to the actual invoking user so both sides can write/read
+    # them without needing sudo everywhere. root (engine, run via exec
+    # below) can still read/write any file regardless of ownership.
+    if [ -n "${SUDO_USER:-}" ]; then
+        chown "$SUDO_USER" "$AUTH_LOG" "$ACCESS_LOG"
+    fi
     rm -f engine.db engine.db-wal engine.db-shm
 
     echo "[demo] cleaning up any previous run on $IFACE..."
