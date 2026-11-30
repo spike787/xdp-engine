@@ -885,6 +885,24 @@ int main(int argc, char** argv) {
                     char tag[32];
                     strftime(tag, sizeof(tag), "%Y%m%d_%H%M%S", gmtime(&ts.tv_sec));
                     std::string prefix = arg2.empty() ? (std::string("export_") + tag) : arg2;
+                    // capdrop::drop_all_capabilities() (above, right after
+                    // startup) strips CAP_DAC_OVERRIDE, so this process -
+                    // still uid 0, but with no capabilities at all - gets
+                    // ordinary DAC permission checks like any other user.
+                    // Writing a NEW file into engine's current working
+                    // directory then only works if that directory happens
+                    // to be owned by uid 0 or group-writable to it - false
+                    // whenever engine runs from a normal user's checkout
+                    // (confirmed live: "FAILED to write ...", reproducible
+                    // even with SELinux set permissive, ruling that out -
+                    // this is a plain DAC check, no MAC policy involved).
+                    // /tmp is 1777 (world-writable, sticky), so it works
+                    // regardless of capability state or cwd. An explicit
+                    // absolute prefix is still honored as-is, for a caller
+                    // that knows its target directory is writable.
+                    if (!prefix.empty() && prefix.front() != '/') {
+                        prefix = "/tmp/" + prefix;
+                    }
 
                     auto write_one = [&](const std::string& kind) -> std::string {
                         std::string csv = (kind == "alerts") ? storage.export_alerts("csv", "", "")
