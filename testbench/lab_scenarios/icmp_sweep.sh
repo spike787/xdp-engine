@@ -12,11 +12,20 @@
 # hence the spaced-out loop below rather than a burst.
 set -e
 TARGET="${1:?Usage: $0 <target-ip> (e.g. 10.99.0.11 for host-xdp)}"
+# Optional 2nd arg: spoof the ping's source address (see port_scan.sh's
+# comment on SOURCE_IP for why - same engine.cpp 127.0.0.1-allowlist
+# problem applies here on loopback). iputils ping's -I accepts a source
+# address directly, no separate interface flag needed.
+SOURCE_IP="${2:-}"
 echo "[*] Sending 4 pings to $TARGET, spaced 6s apart (needs >5s gaps to each"
 echo "    register as a separate icmp_state event; ICMP_SWEEP's threshold is"
 echo "    3 within 20s)..."
 for i in 1 2 3 4; do
-    ping -c1 -W1 "$TARGET" || true
+    if [ -n "$SOURCE_IP" ]; then
+        ping -c1 -W1 -I "$SOURCE_IP" "$TARGET" || true
+    else
+        ping -c1 -W1 "$TARGET" || true
+    fi
     [ "$i" -lt 4 ] && sleep 6
 done
 echo "[*] Done. Check 'engine-cli list' / 'engine-cli alerts' for ICMP_SWEEP."
