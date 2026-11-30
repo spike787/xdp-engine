@@ -42,6 +42,22 @@ sudo ./testbench/run_demo.sh start
 # either terminal, when done
 sudo ./testbench/run_demo.sh stop
 ```
+To hand someone a concrete artifact afterward instead of just the live
+output, export whatever's been recorded so far to CSV (terminal 2, any
+time after a few scenarios have fired):
+```bash
+sudo ./engine-cli export all demo_showcase
+```
+Writes `/tmp/demo_showcase_events.csv` and `/tmp/demo_showcase_alerts.csv`
+(always under `/tmp` by default, regardless of where `engine` is actually
+running from - it drops every Linux capability right at startup as
+hardening, so it can't create a new file outside a world-writable
+directory like `/tmp` once that's done; pass an absolute path as a second
+argument to `export` if you need it somewhere else). `export` with no
+arguments defaults to `events` only and an auto-generated, timestamped
+prefix; `export alerts <prefix>` or `export events <prefix>` write just
+one of the two.
+
 Reuses the real scenario scripts and fixture generator unchanged (just
 pointed at `127.0.0.1`/`lo` instead of a lab node) — see the script's own
 header comment for exactly what's reused from where. **Confirmed on real
