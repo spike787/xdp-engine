@@ -37,10 +37,13 @@
 # port-scan/rate-limit/ICMP-sweep detectors - since attacker and target
 # are both 127.0.0.1 on loopback, scenarios 5/6/7/9 never reached those
 # detectors at all until this script started spoofing a second loopback
-# address (SPOOF_IP, below) as the attacker instead. Confirmed the attach
-# itself and packet visibility work fine (engine-cli stats showed real
-# TCP traffic counted during a port scan) - it was purely this allowlist
-# check short-circuiting everything after it.
+# address (SPOOF_IP_*, below - a distinct one per scenario, not shared,
+# since this project's own repeat-offense escalation means a shared
+# address blocked by an earlier scenario starves every later one too)
+# as the attacker instead. Confirmed the attach itself and packet
+# visibility work fine (engine-cli stats showed real TCP traffic counted
+# during a port scan) - it was purely this allowlist check
+# short-circuiting everything after it.
 #
 # Usage:
 #   sudo ./testbench/run_demo.sh start          # terminal 1: set up + engine in foreground
@@ -65,13 +68,24 @@ LAPI_URL="http://127.0.0.1:8088"
 # zero drops, zero PORT_SCAN alert). On real hardware this never matters,
 # since the attacker has its own real IP - it only bites here because
 # attacker and target are both forced to be 127.0.0.1 on loopback.
-# SPOOF_IP is a second loopback address (127.0.0.0/8 is NOT allowlisted,
-# only the literal 127.0.0.1) used as the "attacker" for scenarios that
-# need the kernel to actually see a real, non-allowlisted source.
-SPOOF_IP=127.0.0.2
+# SPOOF_IP_* are second loopback addresses (127.0.0.0/8 is NOT
+# allowlisted, only the literal 127.0.0.1) used as the "attacker" for
+# scenarios that need the kernel to actually see a real, non-allowlisted
+# source. A DISTINCT one per scenario, not one shared address, because
+# this project's own repeat-offense escalation (playbook_runner.cpp's
+# duration ladder: longer blocks for an IP's 2nd/3rd+ offense, up to 24h)
+# means a shared address blocked by an earlier scenario goes on to starve
+# every later scenario's own traffic too - hit this for real: scenario
+# 5's block was still active when 6 first ran (filtered, not closed,
+# scan), and by its second successful run 127.0.0.2 had escalated to a
+# 24h block, which would have silently sunk scenarios 7 and 9 as well.
+SPOOF_IP_5=127.0.0.2
+SPOOF_IP_6=127.0.0.3
+SPOOF_IP_7=127.0.0.4
+SPOOF_IP_9=127.0.0.5
 
 ensure_spoof_alias() {
-    sudo ip addr add "$SPOOF_IP/8" dev lo >/dev/null 2>&1 || true
+    sudo ip addr add "$1/8" dev lo >/dev/null 2>&1 || true
 }
 
 usage() {
@@ -179,29 +193,29 @@ run_scenario() {
             ;;
         5)
             echo "[demo] Scenario 5: port scan (PORT_SCAN - expect a fire + kernel enforcement)"
-            ensure_spoof_alias
-            sudo ./testbench/lab_scenarios/port_scan.sh "$TARGET" "$SPOOF_IP" "$IFACE"
+            ensure_spoof_alias "$SPOOF_IP_5"
+            sudo ./testbench/lab_scenarios/port_scan.sh "$TARGET" "$SPOOF_IP_5" "$IFACE"
             ;;
         6)
             echo "[demo] Scenario 6: scan-then-brute correlation (SCAN_THEN_BRUTE - expect a fire)"
-            ensure_spoof_alias
+            ensure_spoof_alias "$SPOOF_IP_6"
             # NOT prefixed with sudo (unlike scenarios 5/9's scripts): this
             # script's own step 2 appends to $AUTH_LOG directly and needs
             # to run as the invoking user, same reason scenario 1's append
             # does - the script elevates only its one nmap call internally.
-            ./testbench/lab_scenarios/scan_then_brute.sh "$TARGET" "$SPOOF_IP" "$AUTH_LOG" "$IFACE"
+            ./testbench/lab_scenarios/scan_then_brute.sh "$TARGET" "$SPOOF_IP_6" "$AUTH_LOG" "$IFACE"
             ;;
         7)
             echo "[demo] Scenario 7: volumetric SYN flood (in-kernel rate limiter, ~5s)"
             if [ -x tools/bench_flood ]; then
-                sudo tools/bench_flood "$TARGET" "$SPOOF_IP" 2 "$IFACE" 80 &
+                sudo tools/bench_flood "$TARGET" "$SPOOF_IP_7" 2 "$IFACE" 80 &
                 flood_pid=$!
                 sleep 5
                 kill "$flood_pid" 2>/dev/null || true
                 wait 2>/dev/null || true
             elif command -v hping3 >/dev/null; then
                 echo "    tools/bench_flood not built (run 'make bench') - falling back to hping3"
-                timeout 5 sudo hping3 -S -p 80 --flood -a "$SPOOF_IP" "$TARGET" || true
+                timeout 5 sudo hping3 -S -p 80 --flood -a "$SPOOF_IP_7" "$TARGET" || true
             else
                 echo "error: need either 'make bench' (tools/bench_flood) or hping3 installed" >&2
                 exit 1
@@ -215,8 +229,8 @@ run_scenario() {
             ;;
         9)
             echo "[demo] Scenario 9: ICMP sweep (ICMP_SWEEP - expect a fire, takes ~18s)"
-            ensure_spoof_alias
-            sudo ./testbench/lab_scenarios/icmp_sweep.sh "$TARGET" "$SPOOF_IP"
+            ensure_spoof_alias "$SPOOF_IP_9"
+            sudo ./testbench/lab_scenarios/icmp_sweep.sh "$TARGET" "$SPOOF_IP_9"
             ;;
         10)
             echo "[demo] Scenario 10: spoofed distributed flood (expected to partially evade - report honestly)"
@@ -255,7 +269,9 @@ stop() {
     pkill -f 'dashboard/app.py' 2>/dev/null || true
     sleep 1
     ./bouncer-xdp cleanup "$IFACE" >/dev/null 2>&1 || true
-    ip addr del "$SPOOF_IP/8" dev lo >/dev/null 2>&1 || true
+    for ip in "$SPOOF_IP_5" "$SPOOF_IP_6" "$SPOOF_IP_7" "$SPOOF_IP_9"; do
+        ip addr del "$ip/8" dev lo >/dev/null 2>&1 || true
+    done
     rm -rf "$RUN_DIR"
     echo "[demo] stopped and cleaned up."
 }
