@@ -26,14 +26,21 @@
 # NOT YET CONFIRMED ON REAL HARDWARE (unlike the multi-host lab run, which
 # this project's own rule requires before anything kernel-facing counts as
 # done): run `start`, then every `scenario <N>` once, end to end, BEFORE
-# relying on this for an actual evaluation. Two specific things are
-# untested here: (1) bouncer-xdp attaching to `lo` specifically (used once
-# before in this project's own sandbox history, but never verified on real
-# hardware); (2) tools/bench_flood's raw AF_PACKET frames (scenarios 7/10)
-# assume a standard 14-byte Ethernet header, which loopback's own framing
-# may or may not accept the same way a real NIC does - if scenario 7 or 10
+# relying on this for an actual evaluation. Specific things to watch:
+# (1) tools/bench_flood's raw AF_PACKET frames (scenarios 7/10) assume a
+# standard 14-byte Ethernet header, which loopback's own framing may or
+# may not accept the same way a real NIC does - if scenario 7 or 10
 # doesn't show any drops, fall back to the `hping3` commands noted below,
 # which don't share that assumption.
+# (2) Already found and fixed live: engine.cpp hardcodes 127.0.0.1 into
+# the kernel allowlist (self-lockout protection), checked BEFORE the
+# port-scan/rate-limit/ICMP-sweep detectors - since attacker and target
+# are both 127.0.0.1 on loopback, scenarios 5/6/7/9 never reached those
+# detectors at all until this script started spoofing a second loopback
+# address (SPOOF_IP, below) as the attacker instead. Confirmed the attach
+# itself and packet visibility work fine (engine-cli stats showed real
+# TCP traffic counted during a port scan) - it was purely this allowlist
+# check short-circuiting everything after it.
 #
 # Usage:
 #   sudo ./testbench/run_demo.sh start          # terminal 1: set up + engine in foreground
@@ -50,6 +57,22 @@ TARGET=127.0.0.1
 IFACE=lo
 TOKEN=demo-secret
 LAPI_URL="http://127.0.0.1:8088"
+# engine.cpp hardcodes 127.0.0.1 into the kernel allowlist (self-lockout
+# protection), and the XDP program checks that allowlist BEFORE the
+# port-scan/rate-limit/ICMP-sweep detectors run - so a same-host scan
+# against 127.0.0.1 is always let through, never reaching scan_state at
+# all (confirmed live: passed/TCP counters climbed during a port scan,
+# zero drops, zero PORT_SCAN alert). On real hardware this never matters,
+# since the attacker has its own real IP - it only bites here because
+# attacker and target are both forced to be 127.0.0.1 on loopback.
+# SPOOF_IP is a second loopback address (127.0.0.0/8 is NOT allowlisted,
+# only the literal 127.0.0.1) used as the "attacker" for scenarios that
+# need the kernel to actually see a real, non-allowlisted source.
+SPOOF_IP=127.0.0.2
+
+ensure_spoof_alias() {
+    sudo ip addr add "$SPOOF_IP/8" dev lo >/dev/null 2>&1 || true
+}
 
 usage() {
     echo "Usage: $0 {start|scenario <1-10>|check|stop}"
@@ -156,23 +179,25 @@ run_scenario() {
             ;;
         5)
             echo "[demo] Scenario 5: port scan (PORT_SCAN - expect a fire + kernel enforcement)"
-            sudo ./testbench/lab_scenarios/port_scan.sh "$TARGET"
+            ensure_spoof_alias
+            sudo ./testbench/lab_scenarios/port_scan.sh "$TARGET" "$SPOOF_IP" "$IFACE"
             ;;
         6)
             echo "[demo] Scenario 6: scan-then-brute correlation (SCAN_THEN_BRUTE - expect a fire)"
-            sudo ./testbench/lab_scenarios/scan_then_brute.sh "$TARGET" "$TARGET" "$AUTH_LOG"
+            ensure_spoof_alias
+            sudo ./testbench/lab_scenarios/scan_then_brute.sh "$TARGET" "$SPOOF_IP" "$AUTH_LOG" "$IFACE"
             ;;
         7)
             echo "[demo] Scenario 7: volumetric SYN flood (in-kernel rate limiter, ~5s)"
             if [ -x tools/bench_flood ]; then
-                sudo tools/bench_flood "$TARGET" "$TARGET" 2 "$IFACE" 80 &
+                sudo tools/bench_flood "$TARGET" "$SPOOF_IP" 2 "$IFACE" 80 &
                 flood_pid=$!
                 sleep 5
                 kill "$flood_pid" 2>/dev/null || true
                 wait 2>/dev/null || true
             elif command -v hping3 >/dev/null; then
                 echo "    tools/bench_flood not built (run 'make bench') - falling back to hping3"
-                timeout 5 sudo hping3 -S -p 80 --flood "$TARGET" || true
+                timeout 5 sudo hping3 -S -p 80 --flood -a "$SPOOF_IP" "$TARGET" || true
             else
                 echo "error: need either 'make bench' (tools/bench_flood) or hping3 installed" >&2
                 exit 1
@@ -186,7 +211,8 @@ run_scenario() {
             ;;
         9)
             echo "[demo] Scenario 9: ICMP sweep (ICMP_SWEEP - expect a fire, takes ~18s)"
-            sudo ./testbench/lab_scenarios/icmp_sweep.sh "$TARGET"
+            ensure_spoof_alias
+            sudo ./testbench/lab_scenarios/icmp_sweep.sh "$TARGET" "$SPOOF_IP"
             ;;
         10)
             echo "[demo] Scenario 10: spoofed distributed flood (expected to partially evade - report honestly)"
@@ -225,6 +251,7 @@ stop() {
     pkill -f 'dashboard/app.py' 2>/dev/null || true
     sleep 1
     ./bouncer-xdp cleanup "$IFACE" >/dev/null 2>&1 || true
+    ip addr del "$SPOOF_IP/8" dev lo >/dev/null 2>&1 || true
     rm -rf "$RUN_DIR"
     echo "[demo] stopped and cleaned up."
 }
