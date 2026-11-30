@@ -44,11 +44,46 @@ sudo ./testbench/run_demo.sh stop
 ```
 Reuses the real scenario scripts and fixture generator unchanged (just
 pointed at `127.0.0.1`/`lo` instead of a lab node) — see the script's own
-header comment for exactly what's reused from where, and for the two
-specific things about it that are **not yet confirmed on real hardware**
-the way the lab run below is (attaching to `lo` specifically, and
-`bench_flood`'s raw frames over loopback) — run through all 10 once
-yourself before relying on this for an actual presentation.
+header comment for exactly what's reused from where. **Confirmed on real
+hardware, all 10 scenarios, in order, on the same run.** Two real bugs
+found and fixed in the process, both specific to this loopback setup (not
+present in the multi-host lab, where the attacker has its own real IP):
+
+- `engine.cpp` hardcodes `127.0.0.1` into the kernel allowlist
+  (self-lockout protection), checked *before* the port-scan/rate-limit/
+  ICMP-sweep detectors - on loopback, attacker and target are both
+  `127.0.0.1`, so those detectors never fired at all until the script
+  started spoofing a second loopback address as the attacker instead.
+  Fixed with a distinct spoofed source per scenario (not one shared
+  address - a shared one lets one scenario's own block/escalation starve
+  the next scenario's traffic, via this project's own repeat-offense
+  duration ladder).
+- Appending a synthetic log line from a `sudo`-elevated sub-script failed
+  with `Permission denied` even running as root - almost certainly
+  SELinux denying it under a different confined context than the file
+  was created under (Fedora ships SELinux enforcing by default). Fixed by
+  narrowing `sudo` to just the one command that actually needs root (the
+  raw-socket scan), leaving the log append to run as the invoking user.
+
+One honest non-finding: scenario 10 (spoofed distributed flood) didn't
+show the partial-evasion gap on this run either - `bench_flood`'s
+per-thread rate is still millions of packets/sec even split across 8
+spoofed sources, far above the 200/s threshold per source, so everything
+got dropped rather than diluted through. Same characteristic the
+multi-host lab run already documented in
+[docs/testbench.md](../docs/testbench.md), reproduced here rather than
+avoided.
+
+Also surfaced, not fixed (harmless, allowlist already protects against
+it): `xdp_prog.bpf.c`'s ICMP detector doesn't distinguish echo-request
+from echo-reply, so on loopback a target's own replies back to a
+pinging attacker are a second packet that also crosses the same ingress
+hook and can trip the same per-source ICMP_SWEEP logic under the
+replying host's own address. Never actually enforced here since
+`127.0.0.1` is allowlisted either way; wouldn't happen on a real NIC at
+all, since egress replies don't cross an ingress-only XDP hook - a
+genuine gap in the detector's scope, not a bug this loopback setup
+introduced.
 
 **Scenarios 1, 2, 3, 4, 8 alone** — pure log replay through
 `tools/replay-cli`, no root, no kernel, runs anywhere:
