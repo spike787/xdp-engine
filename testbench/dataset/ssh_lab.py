@@ -316,7 +316,12 @@ def main():
     # --- credential_stuffing: many distinct real source IPs, 1-2 tries each ---
     safe_min_sources = max(1, -(-args.cred_stuffing // 2))  # ceil(n/2) -> <=2 attempts/IP
     n_sources = max(safe_min_sources, args.cred_stuffing_sources)
-    cs_ips = [f"127.0.1.{i}" for i in range(1, n_sources + 1)]
+    # 127.0.1.{1..254} wraps past 254 - needs two varying octets for
+    # n_sources beyond that (hit this at --cred-stuffing 2000, whose
+    # auto-derived safe_min_sources=1000 overflowed a single octet into
+    # an invalid IP like 127.0.1.256). Same 2-octet scheme
+    # network_lab.sh's next_ip() uses.
+    cs_ips = [f"127.0.{1 + (i - 1) // 254}.{1 + (i - 1) % 254}" for i in range(1, n_sources + 1)]
     for ip in cs_ips:
         ensure_alias(ip)
     i = 0
