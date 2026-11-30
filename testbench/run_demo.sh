@@ -23,27 +23,45 @@
 # live files `engine` is tailing, instead of batch-feeding them through
 # replay-cli.
 #
-# NOT YET CONFIRMED ON REAL HARDWARE (unlike the multi-host lab run, which
-# this project's own rule requires before anything kernel-facing counts as
-# done): run `start`, then every `scenario <N>` once, end to end, BEFORE
-# relying on this for an actual evaluation. Specific things to watch:
-# (1) tools/bench_flood's raw AF_PACKET frames (scenarios 7/10) assume a
-# standard 14-byte Ethernet header, which loopback's own framing may or
-# may not accept the same way a real NIC does - if scenario 7 or 10
-# doesn't show any drops, fall back to the `hping3` commands noted below,
-# which don't share that assumption.
-# (2) Already found and fixed live: engine.cpp hardcodes 127.0.0.1 into
-# the kernel allowlist (self-lockout protection), checked BEFORE the
-# port-scan/rate-limit/ICMP-sweep detectors - since attacker and target
-# are both 127.0.0.1 on loopback, scenarios 5/6/7/9 never reached those
-# detectors at all until this script started spoofing a second loopback
-# address (SPOOF_IP_*, below - a distinct one per scenario, not shared,
-# since this project's own repeat-offense escalation means a shared
-# address blocked by an earlier scenario starves every later one too)
-# as the attacker instead. Confirmed the attach itself and packet
-# visibility work fine (engine-cli stats showed real TCP traffic counted
-# during a port scan) - it was purely this allowlist check
-# short-circuiting everything after it.
+# CONFIRMED ON REAL HARDWARE: all 10 scenarios run in order on the same
+# live session (testbench/README.md has the summary). Two real bugs were
+# found and fixed in the process, both specific to loopback (neither
+# applies to the multi-host lab, where the attacker already has its own
+# real IP):
+# (1) engine.cpp hardcodes 127.0.0.1 into the kernel allowlist
+# (self-lockout protection), checked BEFORE the port-scan/rate-limit/
+# ICMP-sweep detectors - since attacker and target are both 127.0.0.1 on
+# loopback, scenarios 5/6/7/9 never reached those detectors at all until
+# this script started spoofing a second loopback address per scenario as
+# the attacker instead (SPOOF_IP_*, below - a distinct one per scenario,
+# not shared, since this project's own repeat-offense escalation means a
+# shared address blocked by an earlier scenario starves every later
+# one's traffic too).
+# (2) Appending a synthetic log line from a sudo-elevated sub-script
+# failed with "Permission denied" even running as root - almost certainly
+# Fedora's SELinux denying it under a different confined context than
+# the file was created under. Fixed by narrowing sudo to just the one
+# command that actually needs root, leaving the log append to run as the
+# invoking user.
+#
+# One honest non-finding: scenario 10 didn't show the expected partial-
+# evasion gap here either, for the same reason the multi-host lab run
+# already documented (docs/testbench.md) - bench_flood's per-thread rate
+# is still millions of packets/sec even split across 8 spoofed sources,
+# far above the per-source threshold, so everything got dropped rather
+# than diluted through. If scenario 7 or 10 shows zero drops for you
+# instead (a different symptom - loopback's framing rejecting
+# bench_flood's raw AF_PACKET frames outright), fall back to the hping3
+# commands noted below, which don't share that assumption.
+#
+# Also surfaced, not fixed (harmless - the allowlist already protects
+# against it): xdp_prog.bpf.c's ICMP detector doesn't distinguish
+# echo-request from echo-reply, so on loopback a target's own reply
+# packets can trip the same per-source ICMP_SWEEP logic under the
+# replying host's own address. Never actually enforced here since
+# 127.0.0.1 is allowlisted either way, and wouldn't happen on a real NIC
+# at all (egress replies don't cross an ingress-only XDP hook) - a real
+# gap in the detector's scope, not something this loopback setup caused.
 #
 # Usage:
 #   sudo ./testbench/run_demo.sh start          # terminal 1: set up + engine in foreground
