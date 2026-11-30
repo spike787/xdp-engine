@@ -185,7 +185,11 @@ run_scenario() {
         6)
             echo "[demo] Scenario 6: scan-then-brute correlation (SCAN_THEN_BRUTE - expect a fire)"
             ensure_spoof_alias
-            sudo ./testbench/lab_scenarios/scan_then_brute.sh "$TARGET" "$SPOOF_IP" "$AUTH_LOG" "$IFACE"
+            # NOT prefixed with sudo (unlike scenarios 5/9's scripts): this
+            # script's own step 2 appends to $AUTH_LOG directly and needs
+            # to run as the invoking user, same reason scenario 1's append
+            # does - the script elevates only its one nmap call internally.
+            ./testbench/lab_scenarios/scan_then_brute.sh "$TARGET" "$SPOOF_IP" "$AUTH_LOG" "$IFACE"
             ;;
         7)
             echo "[demo] Scenario 7: volumetric SYN flood (in-kernel rate limiter, ~5s)"
