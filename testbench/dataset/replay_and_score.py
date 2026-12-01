@@ -147,6 +147,20 @@ def write_report(per_label, overall, out_path):
               "- `http_flood`: rules.yaml has no HTTP-request-rate rule; only "
               "bouncer-xdp's kernel packet-rate limiter, which real-paced requests here "
               "may not have crossed.",
+              "- `volumetric_syn_flood` / `udp_flood`: xdp_prog.bpf.c's own per-source "
+              "rate limiter genuinely drops excess packets in real time once a source "
+              "exceeds the configured pps threshold - this is real, working enforcement, "
+              "not a miss. But the drop event it emits (type `rate_limit_exceeded`) has "
+              "no matching rule in rules.yaml, so it never becomes a rule-engine alert, "
+              "never reaches the playbook, and never shows up in `engine-cli export "
+              "alerts`. By this dataset's own ground-truth definition (an IP counts as "
+              "blocked only if it appears in that alert export), these two categories "
+              "read as undetected even though the kernel is actively mitigating them - "
+              "the gap is in alerting/auditability, not in the raw packet-drop path "
+              "itself (true for `volumetric_syn_flood`). `udp_flood` is one step worse: "
+              "the kernel's rate limiter only inspects TCP SYN packets at all - for UDP "
+              "it just bumps a protocol counter and passes every packet through, so "
+              "there is no enforcement path whatsoever, not even an unalerted one.",
               ]
     with open(out_path, "w") as f:
         f.write("\n".join(lines) + "\n")
