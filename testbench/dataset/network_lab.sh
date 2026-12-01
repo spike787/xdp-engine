@@ -115,7 +115,12 @@ run_flood() {
     # flood type (e.g. "80 443 8080" for syn_flood) - a different real
     # port per iteration instead of always hammering the same one, plus
     # a randomized 1-3s burst length instead of a fixed 2s every time.
-    local label="$1" ports="$2" n="$3"
+    # $4 is the real L4 protocol to send - "tcp" (SYN flood, the
+    # original behavior) or "udp" (genuine UDP datagrams, bench_flood's
+    # new --proto support). udp_flood used to just call the TCP path at
+    # a UDP-looking port, which wasn't real UDP traffic at all - see
+    # tools/bench_flood.c's use_udp comment for the full story.
+    local label="$1" ports="$2" n="$3" proto="${4:-tcp}"
     read -ra port_pool <<< "$ports"
     for ((i = 1; i <= n; i++)); do
         local ip; next_ip; ip="$CUR_IP"
@@ -123,7 +128,7 @@ run_flood() {
         local duration=$((1 + RANDOM % 3))
         ensure_alias "$ip"
         local t0; t0=$(date +%s.%N)
-        local out; out="$("$BENCH" "$TARGET" "$ip" 2 "$IFACE" "$port" 2>&1 & \
+        local out; out="$("$BENCH" "$TARGET" "$ip" 2 "$IFACE" "$port" "$proto" 2>&1 & \
             bench_pid=$!; sleep "$duration"; kill "$bench_pid" 2>/dev/null; \
             wait "$bench_pid" 2>/dev/null)"
         local t1; t1=$(date +%s.%N)
@@ -153,8 +158,8 @@ echo "[network_lab] starting - make sure testbench/run_demo.sh start is already 
 echo "[network_lab] against iface=$IFACE target=$TARGET"
 
 run_port_scan "$PORT_SCAN_N"
-run_flood volumetric_syn_flood "80 443 8080 8443" "$SYN_FLOOD_N"
-run_flood udp_flood "53 123 161 500" "$UDP_FLOOD_N"
+run_flood volumetric_syn_flood "80 443 8080 8443" "$SYN_FLOOD_N" tcp
+run_flood udp_flood "53 123 161 500" "$UDP_FLOOD_N" udp
 run_icmp_sweep "$ICMP_N"
 
 echo "[network_lab] all iterations done - exporting real alert history"
