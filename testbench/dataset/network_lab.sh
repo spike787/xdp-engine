@@ -72,11 +72,22 @@ echo "start_ts,end_ts,src_ip,label,duration_s,real_stat,dst_port" > "$EVENTS_CSV
 # One address per iteration, added just before use and removed right
 # after, so nothing is left behind if this script is interrupted.
 ip_counter=0
+# Sets the global CUR_IP instead of echoing - every call site MUST invoke
+# this as a plain statement (`next_ip; ip="$CUR_IP"`), never via command
+# substitution (`ip="$(next_ip)"`). $(...) forks a subshell, and
+# ip_counter's increment inside that subshell is thrown away the instant
+# it exits - the parent script's copy never advances past 1, so every
+# "new" IP silently comes back identical. Caught the hard way: a real
+# 600-instance network_lab.sh run on real hardware produced 600 rows that
+# all shared the exact same spoofed source IP, which made the whole
+# per-instance IP-level join meaningless (one IP getting blocked once
+# retroactively "blocked" every later instance that reused it, not
+# because each instance was independently detected).
 next_ip() {
     ip_counter=$((ip_counter + 1))
     local b=$(( (ip_counter / 254) % 254 + 1 ))
     local c=$(( ip_counter % 254 + 1 ))
-    echo "10.60.$b.$c"
+    CUR_IP="10.60.$b.$c"
 }
 
 # /32, not /8: unlike 127.0.0.0/8, this range isn't inherently local, so
@@ -88,7 +99,7 @@ remove_alias() { ip addr del "$1/32" dev lo >/dev/null 2>&1 || true; }
 run_port_scan() {
     local n="$1"
     for ((i = 1; i <= n; i++)); do
-        local ip; ip="$(next_ip)"
+        local ip; next_ip; ip="$CUR_IP"
         ensure_alias "$ip"
         local t0; t0=$(date +%s.%N)
         "$LAB_DIR/port_scan.sh" "$TARGET" "$ip" "$IFACE" >/dev/null 2>&1
@@ -107,7 +118,7 @@ run_flood() {
     local label="$1" ports="$2" n="$3"
     read -ra port_pool <<< "$ports"
     for ((i = 1; i <= n; i++)); do
-        local ip; ip="$(next_ip)"
+        local ip; next_ip; ip="$CUR_IP"
         local port="${port_pool[$((RANDOM % ${#port_pool[@]}))]}"
         local duration=$((1 + RANDOM % 3))
         ensure_alias "$ip"
@@ -127,7 +138,7 @@ run_flood() {
 run_icmp_sweep() {
     local n="$1"
     for ((i = 1; i <= n; i++)); do
-        local ip; ip="$(next_ip)"
+        local ip; next_ip; ip="$CUR_IP"
         ensure_alias "$ip"
         local t0; t0=$(date +%s.%N)
         "$LAB_DIR/icmp_sweep.sh" "$TARGET" "$ip" >/dev/null 2>&1
