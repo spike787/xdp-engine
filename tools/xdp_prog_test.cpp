@@ -36,8 +36,12 @@
 
 #include <netinet/in.h> // IPPROTO_TCP, IPPROTO_UDP, IPPROTO_ICMPV6, IPPROTO_HOPOPTS
 
+#include <linux/types.h>
+
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
+
+#include "common.h" // block_record, drop_event, REASON_*
 
 namespace {
 
@@ -164,6 +168,81 @@ std::vector<std::uint8_t> make_eth_arp() {
     return pkt;
 }
 
+
+constexpr std::uint32_t kXdpDrop = 1; // XDP_DROP
+constexpr std::uint16_t kEthP8021Q = 0x8100;
+constexpr std::uint16_t kEthP8021AD = 0x88A8;
+
+struct PktOpts {
+    const char* src = "203.0.113.9";
+    std::uint8_t proto = 6;          // TCP
+    std::uint8_t tcp_flags = 0x02;   // SYN
+    std::uint16_t frag_off = 0;      // host-order flags+offset field
+    int vlan_tags = 0;               // 0, 1 (802.1Q) or 2 (802.1ad + 802.1Q)
+    std::uint8_t icmp_type = 8;      // echo request (used when proto == 1)
+};
+
+// Ethernet [+ VLAN tags] + IPv4 + (TCP | ICMP) packet builder.
+std::vector<std::uint8_t> make_pkt(const PktOpts& o) {
+    std::vector<std::uint8_t> pkt;
+    auto put = [&](const void* p, std::size_t n) {
+        const auto* b = static_cast<const std::uint8_t*>(p);
+        pkt.insert(pkt.end(), b, b + n);
+    };
+    EthHdr eth{};
+    std::memset(eth.dst, 0x11, 6);
+    std::memset(eth.src, 0x22, 6);
+    if (o.vlan_tags == 0) eth.ethertype = htons(kEthPIp);
+    else eth.ethertype = htons(o.vlan_tags == 2 ? kEthP8021AD : kEthP8021Q);
+    put(&eth, sizeof(eth));
+    for (int i = 0; i < o.vlan_tags; i++) {
+        std::uint16_t tci = htons(10);
+        bool last = (i == o.vlan_tags - 1);
+        std::uint16_t inner = htons(last ? kEthPIp : kEthP8021Q);
+        put(&tci, 2);
+        put(&inner, 2);
+    }
+    Ipv4Hdr ip{};
+    ip.ver_ihl = 0x45;
+    ip.ttl = 64;
+    ip.proto = o.proto;
+    ip.flags_frag = htons(o.frag_off);
+    inet_pton(AF_INET, o.src, &ip.saddr);
+    inet_pton(AF_INET, "10.0.0.1", &ip.daddr);
+    put(&ip, sizeof(ip));
+    if (o.proto == 6) {
+        TcpHdr tcp{};
+        tcp.sport = htons(51234);
+        tcp.dport = htons(80);
+        tcp.data_off = 5 << 4;
+        tcp.flags = o.tcp_flags;
+        put(&tcp, sizeof(tcp));
+    } else {
+        std::uint8_t icmp[8] = {o.icmp_type, 0, 0, 0, 0, 0, 0, 0};
+        put(icmp, sizeof(icmp));
+    }
+    return pkt;
+}
+
+std::uint32_t ip_key(const char* dotted) {
+    std::uint32_t k = 0;
+    inet_pton(AF_INET, dotted, &k);
+    return k;
+}
+
+struct EventSink {
+    int count_icmp = 0, count_ratelimit = 0, count_other = 0;
+};
+int on_event(void* ctx, void* data, size_t len) {
+    auto* sink = static_cast<EventSink*>(ctx);
+    if (len < sizeof(drop_event)) return 0;
+    const auto* e = static_cast<const drop_event*>(data);
+    if (e->reason == REASON_ICMP) sink->count_icmp++;
+    else if (e->reason == REASON_RATELIMIT) sink->count_ratelimit++;
+    else sink->count_other++;
+    return 0;
+}
+
 std::uint32_t run(int prog_fd, const std::vector<std::uint8_t>& pkt) {
     bpf_test_run_opts opts{};
     opts.sz = sizeof(opts);
@@ -283,6 +362,104 @@ int main() {
         check(verdict == kXdpPass, "ARP: XDP_PASS");
         check(passed_count() == passed_before, "ARP: no stats[passed] bump (unchanged pre-existing behavior)");
     }
+
+
+    int limits_fd = bpf_object__find_map_fd_by_name(obj, "limits");
+    int blocked_fd = bpf_object__find_map_fd_by_name(obj, "blocked_ips");
+    int allowed_fd = bpf_object__find_map_fd_by_name(obj, "allowed_ips");
+    int events_fd = bpf_object__find_map_fd_by_name(obj, "events");
+    EventSink sink;
+    struct ring_buffer* rb = ring_buffer__new(events_fd, on_event, &sink, nullptr);
+    auto drain = [&]() { sink = EventSink{}; ring_buffer__consume(rb); };
+
+    // --- F01: limits map unset (all-zero ARRAY) must NOT drop every SYN ---
+    {
+        PktOpts o; o.src = "198.51.100.1";
+        check(run(prog_fd, make_pkt(o)) == kXdpPass, "SYN with limits unset (0): first SYN passes (default limit applies)");
+        check(run(prog_fd, make_pkt(o)) == kXdpPass, "SYN with limits unset (0): second SYN passes");
+    }
+    // --- explicit limit still enforced ---
+    {
+        std::uint32_t zero = 0, lim = 3;
+        bpf_map_update_elem(limits_fd, &zero, &lim, BPF_ANY);
+        PktOpts o; o.src = "198.51.100.2";
+        bool p1 = run(prog_fd, make_pkt(o)) == kXdpPass;
+        bool p2 = run(prog_fd, make_pkt(o)) == kXdpPass;
+        bool p3 = run(prog_fd, make_pkt(o)) == kXdpPass;
+        std::uint32_t v4 = run(prog_fd, make_pkt(o));
+        check(p1 && p2 && p3, "SYN with limit=3: first three SYNs pass");
+        check(v4 == kXdpDrop, "SYN with limit=3: fourth SYN in the window is dropped");
+        lim = 0;
+        bpf_map_update_elem(limits_fd, &zero, &lim, BPF_ANY); // back to "unset"
+    }
+
+    // --- F17: blocklist must apply to VLAN-tagged frames too ---
+    {
+        std::uint32_t k = ip_key("198.51.100.3");
+        block_record rec{};
+        bpf_map_update_elem(blocked_fd, &k, &rec, BPF_ANY);
+        PktOpts plain; plain.src = "198.51.100.3";
+        PktOpts v1 = plain; v1.vlan_tags = 1;
+        PktOpts v2 = plain; v2.vlan_tags = 2;
+        check(run(prog_fd, make_pkt(plain)) == kXdpDrop, "blocked source, untagged: XDP_DROP");
+        check(run(prog_fd, make_pkt(v1)) == kXdpDrop, "blocked source, 802.1Q tagged: XDP_DROP (was a bypass)");
+        check(run(prog_fd, make_pkt(v2)) == kXdpDrop, "blocked source, 802.1ad+802.1Q (QinQ): XDP_DROP");
+        bpf_map_delete_elem(blocked_fd, &k);
+        check(run(prog_fd, make_pkt(v1)) == kXdpPass, "unblocked source, 802.1Q tagged: XDP_PASS");
+    }
+
+    // --- F28: non-first fragments are payload, never parsed as TCP ---
+    {
+        std::uint32_t zero = 0, lim = 1;
+        bpf_map_update_elem(limits_fd, &zero, &lim, BPF_ANY);
+        drain();
+        PktOpts f; f.src = "198.51.100.4"; f.frag_off = 185; // offset 185*8 = 1480
+        bool all_pass = true;
+        for (int i = 0; i < 50; i++) all_pass &= (run(prog_fd, make_pkt(f)) == kXdpPass);
+        drain();
+        check(all_pass, "50 non-first fragments w/ SYN-looking bytes, limit=1: all XDP_PASS");
+        check(sink.count_ratelimit == 0, "non-first fragments: no rate-limit event");
+        PktOpts first; first.src = "198.51.100.4"; // not a fragment: real SYNs still limited
+        run(prog_fd, make_pkt(first));
+        check(run(prog_fd, make_pkt(first)) == kXdpDrop, "real (unfragmented) SYNs from the same source are still rate limited");
+        lim = 0;
+        bpf_map_update_elem(limits_fd, &zero, &lim, BPF_ANY);
+    }
+
+    // --- ICMP telemetry: echo-request only, never for allowed/blocked sources ---
+    {
+        drain();
+        PktOpts echo; echo.proto = 1; echo.src = "198.51.100.5"; echo.icmp_type = 8;
+        check(run(prog_fd, make_pkt(echo)) == kXdpPass, "ICMP echo request: XDP_PASS");
+        drain();
+        check(sink.count_icmp == 1, "ICMP echo request: one event emitted");
+
+        PktOpts reply = echo; reply.src = "198.51.100.6"; reply.icmp_type = 0;
+        PktOpts unreach = echo; unreach.src = "198.51.100.7"; unreach.icmp_type = 3;
+        run(prog_fd, make_pkt(reply));
+        run(prog_fd, make_pkt(unreach));
+        drain();
+        check(sink.count_icmp == 0, "ICMP echo reply / dest-unreachable: no event (not probing)");
+
+        std::uint32_t kb = ip_key("198.51.100.8");
+        block_record rec{};
+        bpf_map_update_elem(blocked_fd, &kb, &rec, BPF_ANY);
+        PktOpts blocked = echo; blocked.src = "198.51.100.8";
+        check(run(prog_fd, make_pkt(blocked)) == kXdpDrop, "ICMP from blocked source: XDP_DROP");
+        drain();
+        check(sink.count_icmp == 0, "ICMP from blocked source: no ICMP event");
+        bpf_map_delete_elem(blocked_fd, &kb);
+
+        std::uint32_t ka = ip_key("198.51.100.9");
+        std::uint8_t one = 1;
+        bpf_map_update_elem(allowed_fd, &ka, &one, BPF_ANY);
+        PktOpts allowed = echo; allowed.src = "198.51.100.9";
+        run(prog_fd, make_pkt(allowed));
+        drain();
+        check(sink.count_icmp == 0, "ICMP from allowlisted source: no ICMP event");
+        bpf_map_delete_elem(allowed_fd, &ka);
+    }
+    ring_buffer__free(rb);
 
     bpf_object__close(obj);
 

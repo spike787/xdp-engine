@@ -91,9 +91,10 @@ void PlaybookRunner::execute(Alert& alert) {
         }
     }
     last_run_[run_key] = now;
-    // What the record step writes: stays "block" unless BanGuard said no,
-    // so a scored-only spoofed scan doesn't show up as a block.
-    std::string record_action = "block";
+    // What the record step writes: the real outcome, never a block that did
+    // not happen. "alert" until a block actually succeeds; every skip path
+    // (BanGuard, rate cap, allowlist/dry-run) writes "skipped: <reason>".
+    std::string record_action = "alert";
 
     for (const auto& step : it->second) {
         std::string result = "ok";
@@ -146,16 +147,22 @@ void PlaybookRunner::execute(Alert& alert) {
             } else if (!alert.spoofable && recent_blocks_.size() >= 20) {
                 std::cout << "[PLAYBOOK] rate cap exceeded, pausing blocks" << std::endl;
                 result = "skipped: ratecap";
+                record_action = result;
             } else if (block_cb_) {
                 int duration = guard.block_seconds;
                 int cb_res = block_cb_(alert.src_ip, alert.rule, duration);
                 if (cb_res == 1) {
                     result = "skipped: allowlisted/dry-run";
+                    record_action = result;
                 } else if (cb_res == -1) {
                     result = "failed";
                     std::cout << "[PLAYBOOK] " << alert.rule << " step=" << step << " result=" << result << std::endl;
+                    // The playbook stops here, so write the audit record now:
+                    // a failed block must leave a trace, not silence.
+                    if (record_cb_) record_cb_({alert.ts_iso, alert.src_ip, "block_failed", alert.rule});
                     break; // Stop on failed block
                 } else {
+                    record_action = "block";
                     guard_.record_block(alert.src_ip, alert.spoofable, now);
                     alert.block_seconds = duration; // Update for record step
                     if (alert.spoofable) {

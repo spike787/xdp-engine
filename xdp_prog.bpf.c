@@ -11,6 +11,23 @@
 #include <linux/in.h>           // IPPROTO_TCP
 #include <linux/in6.h>          // IPPROTO_ICMPV6
 
+/* Minimal ICMP header, defined here because <linux/icmp.h> pulls in libc
+ * socket headers that don't build for the BPF target. */
+#define ICMP_ECHO 8
+struct icmphdr {
+    __u8  type;
+    __u8  code;
+    __be16 checksum;
+};
+
+struct vlan_hdr {
+    __be16 h_vlan_TCI;
+    __be16 h_vlan_encapsulated_proto;
+};
+
+#define IP_FRAG_OFFSET_MASK 0x1FFF   /* non-zero => not the first fragment */
+#define DEFAULT_SYN_LIMIT   200      /* used while the limits map is unset (all zero) */
+
 /* ---------- MAP 1: allowlist (key = source IPv4, value = boolean dummy) ---------- */
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
@@ -145,8 +162,24 @@ struct {
       * (falls into the "other" bucket), not the payload's - also a
       * stated, not silently-wrong, limitation.
       */
-     if (eth->h_proto == bpf_htons(ETH_P_IPV6)) {
-         struct ipv6hdr *ip6 = (void *)(eth + 1);
+     /* ---- VLAN (802.1Q / 802.1ad): skip up to two tags so a tagged frame is
+      * classified by its real ethertype instead of being passed unseen. ---- */
+     __be16 h_proto = eth->h_proto;
+     void *l3 = (void *)(eth + 1);
+     #pragma unroll
+     for (int i = 0; i < 2; i++) {
+         if (h_proto == bpf_htons(ETH_P_8021Q) || h_proto == bpf_htons(ETH_P_8021AD)) {
+             struct vlan_hdr *vh = l3;
+             if ((void *)(vh + 1) > data_end) {
+                 return XDP_PASS;
+             }
+             h_proto = vh->h_vlan_encapsulated_proto;
+             l3 = (void *)(vh + 1);
+         }
+     }
+
+     if (h_proto == bpf_htons(ETH_P_IPV6)) {
+         struct ipv6hdr *ip6 = l3;
          if ((void *)(ip6 + 1) > data_end) {        // prove the fixed 40-byte header is in bounds
              return XDP_PASS;                       // too short to even classify - same silent-pass
          }                                          // precedent the IPv4 path below uses for this case
@@ -160,12 +193,12 @@ struct {
          return XDP_PASS;   // before now (the old unconditional `!= ETH_P_IP` check below passed
      }                      // it through uncounted) - unenforced, but now visible.
 
-     if (eth->h_proto != bpf_htons(ETH_P_IP)) {     // EtherType is big-endian on the wire (0x0800 = IPv4).
-         return XDP_PASS;                           // Convert our constant to network order (done at
-     }                                              // compile time). Not IPv4 (ARP, VLAN, ...)? Let it through.
+     if (h_proto != bpf_htons(ETH_P_IP)) {          // EtherType is big-endian on the wire (0x0800 = IPv4).
+         return XDP_PASS;                           // Not IPv4 (ARP, ...)? Let it through.
+     }
 
      /* ---- Layer 3: IPv4 header (starts right after Ethernet) ---- */
-     struct iphdr *ip = (void *)(eth + 1);          // byte 14 of the packet
+     struct iphdr *ip = l3;                         // first byte after Ethernet (+ any VLAN tags)
      if ((void *)(ip + 1) > data_end) {             // again prove the 20-byte base IPv4 header is in bounds
          return XDP_PASS;                           // (ip + 1 advances by sizeof(struct iphdr) = 20)
      }
@@ -175,23 +208,7 @@ struct {
      
      if (ip->protocol == IPPROTO_TCP) bump_proto(0);
      else if (ip->protocol == IPPROTO_UDP) bump_proto(1);
-     else if (ip->protocol == IPPROTO_ICMP) {
-         bump_proto(2);
-         __u64 now = bpf_ktime_get_ns();
-         __u64 *last_seen = bpf_map_lookup_elem(&icmp_state, &src_ip);
-         if (!last_seen || (now - *last_seen >= 5000000000ULL)) {
-             __u64 new_ts = now;
-             bpf_map_update_elem(&icmp_state, &src_ip, &new_ts, BPF_ANY);
-             struct drop_event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
-             if (e) {
-                 e->ts_ns = now;
-                 e->src_ip = src_ip;
-                 e->reason = REASON_ICMP;
-                 e->total_hits = 1;
-                 bpf_ringbuf_submit(e, 0);
-             }
-         }
-     }
+     else if (ip->protocol == IPPROTO_ICMP) bump_proto(2);
      else bump_proto(3);
 
      /* ---- Check Allowlist FIRST ---- */
@@ -223,11 +240,43 @@ struct {
          }
      }
 
+     /* ---- ICMP echo-request telemetry ----
+      * Runs after the allowlist/blocklist checks (an allowed or already-blocked
+      * source must not generate events) and counts only echo-requests from a
+      * first fragment: replies, "fragmentation needed" and other control
+      * messages are not probing. At most one event per 5s per source. */
+     if (ip->protocol == IPPROTO_ICMP && ip->ihl >= 5 &&
+         !(ip->frag_off & bpf_htons(IP_FRAG_OFFSET_MASK))) {
+         struct icmphdr *icmp = (void *)ip + (ip->ihl * 4);
+         if ((void *)(icmp + 1) <= data_end && icmp->type == ICMP_ECHO) {
+             __u64 now = bpf_ktime_get_ns();
+             __u64 *last_seen = bpf_map_lookup_elem(&icmp_state, &src_ip);
+             if (!last_seen || (now - *last_seen >= 5000000000ULL)) {
+                 __u64 new_ts = now;
+                 bpf_map_update_elem(&icmp_state, &src_ip, &new_ts, BPF_ANY);
+                 struct drop_event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+                 if (e) {
+                     e->ts_ns = now;
+                     e->src_ip = src_ip;
+                     e->reason = REASON_ICMP;
+                     e->total_hits = 1;
+                     bpf_ringbuf_submit(e, 0);
+                 }
+             }
+         }
+     }
+
      /* ---- Rate Limiter for TCP SYN ---- */
      if (ip->protocol == IPPROTO_TCP) {
          // Verifier check: Ensure IP header length is valid before pointer arithmetic
          if (ip->ihl < 5) return XDP_PASS;
-         
+         // A non-first fragment has no TCP header: its bytes are payload and
+         // must not be parsed as one.
+         if (ip->frag_off & bpf_htons(IP_FRAG_OFFSET_MASK)) {
+             bump(1);
+             return XDP_PASS;
+         }
+
          struct tcphdr *tcp = (void *)ip + (ip->ihl * 4);
          // Verifier check: Ensure TCP header is within packet bounds
          if ((void *)(tcp + 1) > data_end) {
@@ -302,7 +351,10 @@ struct {
              
              __u32 zero = 0;
              __u32 *thresh = bpf_map_lookup_elem(&limits, &zero);
-             __u32 limit_val = thresh ? *thresh : 200;
+             /* An ARRAY map always exists and starts zeroed, so "unset" reads as 0,
+              * never NULL: treat 0 as "use the default", otherwise every first SYN
+              * is dropped until user space writes the limit. */
+             __u32 limit_val = (thresh && *thresh) ? *thresh : DEFAULT_SYN_LIMIT;
              
              if (current_count > limit_val) {
                  bump(0);

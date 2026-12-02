@@ -23,12 +23,11 @@ print(f"[*] Dashboard starting. Using database: {DB_PATH}")
 def get_db():
     db = getattr(g, '_database', None)
     if db is None:
-        # Open READ-ONLY using URI with fallback to standard connect
-        try:
-            uri = f"file:{DB_PATH}?mode=ro"
-            db = g._database = sqlite3.connect(uri, uri=True, timeout=10)
-        except Exception:
-            db = g._database = sqlite3.connect(DB_PATH, timeout=10)
+        # READ-ONLY, always. There is deliberately no read-write fallback: the
+        # dashboard only displays data, and a writable handle would let a bug
+        # here modify the audit trail.
+        uri = f"file:{DB_PATH}?mode=ro"
+        db = g._database = sqlite3.connect(uri, uri=True, timeout=10)
         db.text_factory = lambda b: b.decode("utf-8", "replace")
         db.row_factory = sqlite3.Row
     return db
