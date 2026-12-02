@@ -11,6 +11,7 @@
 #include <chrono>
 #include "rule_engine.h"
 #include "storage.h"
+#include "ban_guard.h"
 
 class PlaybookRunner {
 public:
@@ -30,6 +31,11 @@ public:
     void deny(int id);
     void check_expiries();
 
+    // Never-block list, spoofable-signal scoring and per-/24 cap applied to
+    // every automatic block (ban_guard.h). Populate never-block entries
+    // before any thread calls execute().
+    BanGuard& ban_guard() { return guard_; }
+
 private:
     struct Pending {
         Alert alert;
@@ -47,7 +53,10 @@ private:
     
     // Safety state
     std::unordered_map<std::string, std::chrono::steady_clock::time_point> last_run_;
+    // Global cap on handshake-backed blocks only; spoofable blocks have
+    // their own budget inside guard_ so they can't use this one up.
     std::deque<std::chrono::steady_clock::time_point> recent_blocks_;
+    BanGuard guard_;
 
     // execute() is called concurrently from the SSH-watcher, HTTP-watcher,
     // and XDP ring-buffer-poller threads (see engine.cpp's on_event), and it

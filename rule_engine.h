@@ -22,6 +22,10 @@ struct Alert {
     std::string ts_iso;
     std::string label; // Added for enrichment
     bool requires_approval = false;
+    // True when the alert rests only on signals whose source address can
+    // be forged (bare SYN/ICMP packets). PlaybookRunner hands these to
+    // BanGuard for scoring instead of blocking outright - see ban_guard.h.
+    bool spoofable = false;
     
     nlohmann::json to_json() const {
         return nlohmann::json{
@@ -49,6 +53,10 @@ struct RuleDef {
     std::string action;
     int block_seconds;
     bool requires_approval = false;
+    // See Alert::spoofable. Set explicitly with `spoofable:` in rules.yaml,
+    // otherwise derived from the event types the rule consumes
+    // (is_spoofable_event_type()).
+    bool spoofable = false;
     
     // For sequence rules
     std::vector<std::string> steps;
@@ -56,6 +64,11 @@ struct RuleDef {
     // For signatures
     std::vector<std::string> patterns;
 };
+
+// Event types produced from a single packet with no handshake, so the
+// source address is whatever the sender put in the IP header. Everything
+// else (ssh_failed, http_*) comes from a completed TCP connection.
+bool is_spoofable_event_type(const std::string& type);
 
 class RuleEngine {
 public:

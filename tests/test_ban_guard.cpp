@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: MIT
+#include <gtest/gtest.h>
+#include <sstream>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "../ban_guard.h"
+#include "../log_parser.h"
+#include "../playbook_runner.h"
+#include "../rule_engine.h"
+#include "../utils.h"
+
+using namespace std::chrono_literals;
+
+namespace {
+std::uint32_t ip(const char* s) { return *parse_ipv4(s); }
+}  // namespace
+
+// ---- BanGuard ----
+
+TEST(BanGuardTest, NeverBlockAddressIsRefusedEvenForHandshakeBackedAlerts) {
+    BanGuard g;
+    g.add_never_block(ip("192.0.2.53"));
+    auto d = g.evaluate("192.0.2.53", /*spoofable=*/false, 600);
+    EXPECT_EQ(d.verdict, BanVerdict::NeverBlock);
+    d = g.evaluate("192.0.2.53", /*spoofable=*/true, 300);
+    EXPECT_EQ(d.verdict, BanVerdict::NeverBlock);
+}
+
+TEST(BanGuardTest, SingleSpoofableSignalOnlyAddsToScore) {
+    BanGuard g;
+    auto t0 = BanGuard::Clock::now();
+    auto d = g.evaluate("203.0.113.7", true, 300, t0);
+    EXPECT_EQ(d.verdict, BanVerdict::ScoreOnly);
+    EXPECT_EQ(d.score, 1);
+    d = g.evaluate("203.0.113.7", true, 300, t0 + 60s);
+    EXPECT_EQ(d.verdict, BanVerdict::ScoreOnly);
+    EXPECT_EQ(d.score, 2);
+}
+
+TEST(BanGuardTest, RepeatedSpoofableSignalsGiveOnlyAShortBlock) {
+    BanGuard g;
+    auto t0 = BanGuard::Clock::now();
+    g.evaluate("203.0.113.7", true, 300, t0);
+    g.evaluate("203.0.113.7", true, 300, t0 + 60s);
+    auto d = g.evaluate("203.0.113.7", true, 300, t0 + 120s);
+    EXPECT_EQ(d.verdict, BanVerdict::Block);
+    EXPECT_EQ(d.score, 3);
+    EXPECT_EQ(d.block_seconds, g.config().spoofable_max_block_seconds);
+}
+
+TEST(BanGuardTest, SpoofableScoreDecaysOutsideTheWindow) {
+    BanGuard g;
+    auto t0 = BanGuard::Clock::now();
+    g.evaluate("203.0.113.7", true, 300, t0);
+    g.evaluate("203.0.113.7", true, 300, t0 + 1s);
+    auto d = g.evaluate("203.0.113.7", true, 300, t0 + g.config().score_window + 5s);
+    EXPECT_EQ(d.verdict, BanVerdict::ScoreOnly);
+    EXPECT_EQ(d.score, 1);
+}
+
+TEST(BanGuardTest, HandshakeBackedAlertBlocksImmediatelyForRequestedDuration) {
+    BanGuard g;
+    auto d = g.evaluate("203.0.113.9", false, 3600);
+    EXPECT_EQ(d.verdict, BanVerdict::Block);
+    EXPECT_EQ(d.block_seconds, 3600);
+    EXPECT_EQ(d.score, 0);
+}
+
+TEST(BanGuardTest, SpoofableBlocksHaveTheirOwnRateBudget) {
+    BanGuardConfig cfg;
+    cfg.spoofable_score_threshold = 1;
+    cfg.spoofable_rate_cap = 3;
+    BanGuard g(cfg);
+    auto t0 = BanGuard::Clock::now();
+    // Spread over /24s so the subnet cap doesn't interfere.
+    for (int i = 0; i < 3; ++i) {
+        std::string src = "198.51." + std::to_string(i) + ".1";
+        auto d = g.evaluate(src, true, 300, t0);
+        ASSERT_EQ(d.verdict, BanVerdict::Block) << src;
+        g.record_block(src, true, t0);
+    }
+    EXPECT_EQ(g.evaluate("198.51.99.1", true, 300, t0).verdict, BanVerdict::SpoofRateCap);
+    // Handshake-backed blocks are untouched by the spoofable budget.
+    EXPECT_EQ(g.evaluate("198.51.98.1", false, 600, t0).verdict, BanVerdict::Block);
+    // And the budget refills after a minute.
+    EXPECT_EQ(g.evaluate("198.51.97.1", true, 300, t0 + 61s).verdict, BanVerdict::Block);
+}
+
+TEST(BanGuardTest, PerSubnetCapLimitsBlocksInOneSlash24) {
+    BanGuardConfig cfg;
+    cfg.per_subnet_cap = 2;
+    BanGuard g(cfg);
+    auto t0 = BanGuard::Clock::now();
+    g.record_block("10.20.30.1", false, t0);
+    g.record_block("10.20.30.2", false, t0);
+    EXPECT_EQ(g.evaluate("10.20.30.3", false, 600, t0).verdict, BanVerdict::SubnetCap);
+    EXPECT_EQ(g.evaluate("10.20.31.3", false, 600, t0).verdict, BanVerdict::Block);
+    EXPECT_EQ(g.evaluate("10.20.30.3", false, 600, t0 + cfg.subnet_window + 1s).verdict,
+              BanVerdict::Block);
+}
+
+TEST(BanGuardTest, ScoreTableStaysBoundedUnderRandomSourceFlood) {
+    BanGuardConfig cfg;
+    cfg.max_tracked_sources = 100;
+    BanGuard g(cfg);
+    auto t0 = BanGuard::Clock::now();
+    for (int i = 0; i < 5000; ++i) {
+        std::string src = "100." + std::to_string((i >> 16) & 255) + "." +
+                          std::to_string((i >> 8) & 255) + "." + std::to_string(i & 255);
+        g.evaluate(src, true, 300, t0);
+    }
+    EXPECT_LE(g.tracked_sources(), cfg.max_tracked_sources);
+}
+
+TEST(BanGuardTest, InvalidIpIsRejected) {
+    BanGuard g;
+    EXPECT_EQ(g.evaluate("not-an-ip", false, 600).verdict, BanVerdict::InvalidIp);
+    EXPECT_EQ(g.evaluate("2001:db8::1", false, 600).verdict, BanVerdict::InvalidIp);
+}
+
+// ---- Never-block discovery helpers ----
+
+TEST(NeverBlockDiscoveryTest, ParsesIpv4NameserversFromResolvConf) {
+    std::istringstream in(
+        "# generated\n"
+        "nameserver 192.0.2.53\n"
+        "nameserver   198.51.100.53   # secondary\n"
+        "nameserver 2001:db8::53\n"
+        "search example.org\n"
+        "nameserver garbage\n");
+    auto ns = parse_resolv_conf_nameservers(in);
+    ASSERT_EQ(ns.size(), 2u);
+    EXPECT_EQ(ns[0], ip("192.0.2.53"));
+    EXPECT_EQ(ns[1], ip("198.51.100.53"));
+}
+
+TEST(NeverBlockDiscoveryTest, ParsesClientFromSshConnectionEnv) {
+    auto v = parse_ssh_connection_env("203.0.113.44 51514 192.0.2.10 22");
+    ASSERT_TRUE(v.has_value());
+    EXPECT_EQ(*v, ip("203.0.113.44"));
+    EXPECT_FALSE(parse_ssh_connection_env(nullptr).has_value());
+    EXPECT_FALSE(parse_ssh_connection_env("").has_value());
+    EXPECT_FALSE(parse_ssh_connection_env("fe80::1 51514 fe80::2 22").has_value());
+}
+
+// ---- Rule spoofability ----
+
+TEST(RuleSpoofabilityTest, ShippedRulesMarkOnlyPacketOnlySignalsSpoofable) {
+    RuleEngine engine("rules.yaml");
+    std::unordered_map<std::string, bool> spoofable;
+    for (const auto& r : engine.get_rules()) spoofable[r.name] = r.spoofable;
+    EXPECT_TRUE(spoofable.at("PORT_SCAN"));
+    EXPECT_TRUE(spoofable.at("ICMP_SWEEP"));
+    EXPECT_FALSE(spoofable.at("SSH_BRUTE_FORCE"));
+    EXPECT_FALSE(spoofable.at("HTTP_SQLI"));
+    // ssh_failed needs a completed handshake, so the correlation is real.
+    EXPECT_FALSE(spoofable.at("SCAN_THEN_BRUTE"));
+}
+
+TEST(RuleSpoofabilityTest, AlertCarriesTheRuleFlag) {
+    RuleEngine engine("rules.yaml");
+    Event e{"2026-12-02T00:00:00Z", "xdp", "port_scan", "203.0.113.70", "", 4};
+    auto alerts = engine.process(e);
+    ASSERT_FALSE(alerts.empty());
+    for (const auto& a : alerts) {
+        if (a.rule == "PORT_SCAN") {
+            EXPECT_TRUE(a.spoofable);
+        }
+    }
+}
+
+// ---- PlaybookRunner integration ----
+
+namespace {
+struct RunnerHarness {
+    std::vector<std::pair<std::string, int>> blocks;
+    std::vector<ActionRecord> actions;
+    PlaybookRunner runner{
+        "playbooks.yaml", "/nonexistent/known_ips.txt", "/nonexistent/blocklist.txt",
+        [this](const std::string& ip, const std::string&, int secs) {
+            blocks.emplace_back(ip, secs);
+            return 0;
+        },
+        [this](const ActionRecord& a) { actions.push_back(a); },
+        [](const Alert&) {},
+        [](const std::string&) { return 0; },
+        [](const std::string&) {}};
+
+    static Alert alert(const std::string& rule, const std::string& ip, bool spoofable, int secs) {
+        Alert a;
+        a.rule = rule;
+        a.src_ip = ip;
+        a.severity = "medium";
+        a.action = "block";
+        a.block_seconds = secs;
+        a.spoofable = spoofable;
+        return a;
+    }
+};
+}  // namespace
+
+TEST(PlaybookBanGuardTest, SpoofedScansNeitherBlockNorStarveRealBlocks) {
+    RunnerHarness h;
+    // 40 one-shot spoofed scans from different sources: before BanGuard,
+    // each was a 300s block and the first 20 filled the global cap.
+    for (int i = 0; i < 40; ++i) {
+        auto a = RunnerHarness::alert("PORT_SCAN", "198.18." + std::to_string(i) + ".1", true, 300);
+        h.runner.execute(a);
+    }
+    EXPECT_TRUE(h.blocks.empty());
+    for (const auto& act : h.actions) EXPECT_NE(act.action, "block");
+
+    auto real = RunnerHarness::alert("SSH_BRUTE_FORCE", "203.0.113.99", false, 600);
+    h.runner.execute(real);
+    ASSERT_EQ(h.blocks.size(), 1u);
+    EXPECT_EQ(h.blocks[0].first, "203.0.113.99");
+    EXPECT_EQ(h.blocks[0].second, 600);
+}
+
+TEST(PlaybookBanGuardTest, NeverBlockAddressIsNotBlocked) {
+    RunnerHarness h;
+    h.runner.ban_guard().add_never_block(std::string("192.0.2.53"));
+    auto a = RunnerHarness::alert("SSH_BRUTE_FORCE", "192.0.2.53", false, 600);
+    h.runner.execute(a);
+    EXPECT_TRUE(h.blocks.empty());
+    ASSERT_FALSE(h.actions.empty());
+    EXPECT_EQ(h.actions.back().action, "skipped: never-block");
+}
+
+// ---- SSH log injection ----
+
+TEST(SshParserInjectionTest, InjectedFromClauseInUsernameDoesNotRedirectBan) {
+    LogParser parser("parsers/s01-parse/ssh-auth.yaml");
+    std::unordered_map<std::string, std::string> f;
+    const std::string line =
+        "Dec  2 05:00:00 host sshd[4242]: Failed password for invalid user "
+        "x from 192.0.2.53 port 1 ssh2 from 203.0.113.66 port 51234 ssh2";
+    ASSERT_TRUE(parser.parse(line, f));
+    EXPECT_EQ(f["ip"], "203.0.113.66");
+    EXPECT_EQ(f["user"], "x from 192.0.2.53 port 1 ssh2");
+}
+
+TEST(SshParserInjectionTest, TrailingTextAfterInjectedClauseDoesNotMatch) {
+    // A line that only ends in junk after "ssh2" isn't a genuine sshd
+    // "Failed password" line, so it must not produce an event at all.
+    LogParser parser("parsers/s01-parse/ssh-auth.yaml");
+    std::unordered_map<std::string, std::string> f;
+    EXPECT_FALSE(parser.parse(
+        "app[1]: note: Failed password for root from 192.0.2.53 port 22 ssh2 (quoted by user)", f));
+}
+
+TEST(SshParserInjectionTest, OrdinaryLinesStillParse) {
+    LogParser parser("parsers/s01-parse/ssh-auth.yaml");
+    std::unordered_map<std::string, std::string> f;
+    ASSERT_TRUE(parser.parse(
+        "Nov 28 05:24:49 host sshd[1234]: Failed password for invalid user admin from 203.0.113.9 port 51234 ssh2",
+        f));
+    EXPECT_EQ(f["user"], "admin");
+    EXPECT_EQ(f["ip"], "203.0.113.9");
+
+    f.clear();
+    ASSERT_TRUE(parser.parse(
+        "Nov 28 05:24:49 host sshd[1234]: Failed password for root from 203.0.113.10 port 22 ssh2\r", f));
+    EXPECT_EQ(f["user"], "root");
+    EXPECT_EQ(f["ip"], "203.0.113.10");
+}
+
+TEST(SshParserInjectionTest, LongUsernameDoesNotCrashTheParser) {
+    LogParser parser("parsers/s01-parse/ssh-auth.yaml");
+    std::unordered_map<std::string, std::string> f;
+    std::string user(2000, 'a');
+    ASSERT_TRUE(parser.parse("sshd[1]: Failed password for invalid user " + user +
+                                 " from 203.0.113.11 port 22 ssh2",
+                             f));
+    EXPECT_EQ(f["ip"], "203.0.113.11");
+}
+
+TEST(SshParserInjectionTest, OversizedLineIsSkippedInsteadOfCrashing) {
+    // Without the length guard std::regex overflows the stack on this.
+    LogParser parser("parsers/s01-parse/ssh-auth.yaml");
+    std::unordered_map<std::string, std::string> f;
+    std::string user(200000, 'a');
+    EXPECT_FALSE(parser.parse("sshd[1]: Failed password for invalid user " + user +
+                                  " from 203.0.113.12 port 22 ssh2",
+                              f));
+}
+
+// ---- Listener bind policy ----
+
+TEST(BindPolicyTest, RecognizesLoopbackAddresses) {
+    EXPECT_TRUE(is_loopback_bind_address("127.0.0.1"));
+    EXPECT_TRUE(is_loopback_bind_address("127.1.2.3"));
+    EXPECT_TRUE(is_loopback_bind_address("::1"));
+    EXPECT_TRUE(is_loopback_bind_address("localhost"));
+    EXPECT_FALSE(is_loopback_bind_address("0.0.0.0"));
+    EXPECT_FALSE(is_loopback_bind_address("::"));
+    EXPECT_FALSE(is_loopback_bind_address("10.99.0.1"));
+    EXPECT_FALSE(is_loopback_bind_address(""));
+}

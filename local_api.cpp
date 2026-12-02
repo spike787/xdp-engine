@@ -27,6 +27,7 @@
 #include <string>
 
 #include "storage.h"
+#include "utils.h"
 
 namespace {
 
@@ -75,10 +76,24 @@ int main(int argc, char** argv) {
     const std::string db_path = argv[1];
     const int port = argc >= 3 ? std::stoi(argv[2]) : 8088;
 
+    // Loopback by default: /decisions tells anyone who can reach it which
+    // IPs are blocked, and /export hands out the whole event history. Bouncers
+    // on other hosts (docs/multihost-lab.md) need LOCAL_API_BIND=0.0.0.0 or
+    // a specific interface address, and then a token is mandatory.
+    const std::string bind_addr = require_env("LOCAL_API_BIND", "127.0.0.1");
+    const bool loopback_only = is_loopback_bind_address(bind_addr);
+
     const std::string token = require_env("LOCAL_API_TOKEN", "");
     if (token.empty()) {
-        std::cerr << "[warn] LOCAL_API_TOKEN is not set; the API is unauthenticated. "
-                     "Set it before exposing this beyond localhost.\n";
+        if (!loopback_only) {
+            std::cerr << "[local-api] refusing to listen on " << bind_addr
+                      << " without LOCAL_API_TOKEN: a non-loopback bind would expose "
+                         "/decisions and /export unauthenticated. Set LOCAL_API_TOKEN, "
+                         "or leave LOCAL_API_BIND unset to listen on 127.0.0.1 only.\n";
+            return 1;
+        }
+        std::cerr << "[warn] LOCAL_API_TOKEN is not set; the API is unauthenticated "
+                     "(listening on loopback only).\n";
     }
 
     // TLS (ADR-0012): both cert and key must be given together, or neither.
@@ -216,9 +231,12 @@ int main(int argc, char** argv) {
         res.set_content(format_prometheus_metrics(summary), "text/plain; version=0.0.4; charset=utf-8");
     });
 
-    std::cout << "[local-api] listening on :" << port << " (db=" << db_path << ", tls="
+    std::cout << "[local-api] listening on " << bind_addr << ":" << port << " (db=" << db_path << ", tls="
               << (tls_enabled ? (tls_client_ca.empty() ? "server-only" : "mutual") : "off")
               << ")\n";
-    svr.listen("0.0.0.0", port);
+    if (!svr.listen(bind_addr, port)) {
+        std::cerr << "[local-api] failed to listen on " << bind_addr << ":" << port << "\n";
+        return 1;
+    }
     return 0;
 }
