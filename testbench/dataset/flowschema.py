@@ -5,9 +5,9 @@ flowschema.py - the one shared row schema every real-traffic generator in
 testbench/dataset/ writes to, so ssh_lab.py / http_lab.py / dns_lab.py /
 the network-layer scripts and the final merge all agree on one CSV shape.
 
-This mirrors the column layout of the evaluator's sample
-(synthetic_network_attack_logs.csv) exactly, so the dataset we hand back
-is a drop-in real replacement for that synthetic one - same shape, real
+This mirrors the column layout of the original sample
+(synthetic_network_attack_logs.csv) exactly, so this dataset is a
+drop-in real replacement for that synthetic one - same shape, real
 numbers.
 
 Every column not meaningful for a given row's protocol is written as '-'

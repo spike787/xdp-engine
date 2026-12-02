@@ -5,7 +5,7 @@ dns_lab.py - generates REAL, labeled DNS traffic for the dataset.
 
 Unlike ssh_lab.py/http_lab.py, there is nothing in rules.yaml to replay
 this against - xdp-engine has no DNS detector at all today. This
-category exists in the dataset anyway, on purpose: the evaluator's
+category exists in the dataset anyway, on purpose: the original
 sample CSV included 'dns_tunneling' as a required category, and the
 honest answer is that the engine currently has 0% recall on it. That's
 reported as a known, documented gap (same spirit as the credential-
