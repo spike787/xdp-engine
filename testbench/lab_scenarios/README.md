@@ -43,7 +43,9 @@ of the walkthrough rather than left as a trap for the next run:
 cd ~/xdp-engine
 sudo ./tools/multihost_lab.sh start
 sudo ./tools/multihost_lab.sh exec host-xdp touch /tmp/testbench_auth.log /tmp/testbench_access.log
-LOCAL_API_TOKEN=lab-secret ./local-api ~/xdp-engine/engine.db 8088
+# LOCAL_API_BIND=0.0.0.0: the bouncer in host-xdp reaches it via 10.99.0.1,
+# and local-api listens on 127.0.0.1 only by default.
+LOCAL_API_TOKEN=lab-secret LOCAL_API_BIND=0.0.0.0 ./local-api ~/xdp-engine/engine.db 8088
 ```
 
 **Terminal 2 — bouncer-xdp AND engine, one shared shell (stays running)**

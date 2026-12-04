@@ -22,8 +22,17 @@ LOCAL_API_TOKEN=your-secret ./local-api engine.db 8088
 
 Every request other than `/healthz` requires `Authorization: Bearer <token>`
 matching `LOCAL_API_TOKEN`. If that variable is unset, the API logs a
-warning and runs unauthenticated — fine for local testing, not for anything
-reachable beyond localhost.
+warning and runs unauthenticated, which it only allows on loopback.
+
+`local-api` listens on `127.0.0.1` by default. Bouncers on other hosts need
+`LOCAL_API_BIND` set to `0.0.0.0` or a specific interface address; with a
+non-loopback bind, `LOCAL_API_TOKEN` is required and startup fails without
+it.
+
+| Variable | Purpose |
+|---|---|
+| `LOCAL_API_BIND` | Listen address. Default `127.0.0.1`. |
+| `LOCAL_API_TOKEN` | Bearer token. Required unless the bind address is loopback. |
 
 ```bash
 curl -H "Authorization: Bearer your-secret" \

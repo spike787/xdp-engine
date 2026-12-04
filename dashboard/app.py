@@ -259,5 +259,13 @@ def api_timeline():
     return jsonify([dict(r) for r in rows])
 
 if __name__ == '__main__':
-    # Bind to 0.0.0.0:5000 so both local and LAN devices can view dashboard
-    app.run(host='0.0.0.0', port=5000, debug=False)
+    # Loopback by default: the dashboard has no login, and it shows every
+    # alert, blocked IP and event. To view it from another machine, prefer
+    # an SSH tunnel (ssh -L 5000:127.0.0.1:5000 host); to expose it on the
+    # LAN anyway, set DASHBOARD_HOST=0.0.0.0 (and DASHBOARD_PORT if needed).
+    host = os.environ.get("DASHBOARD_HOST", "127.0.0.1")
+    port = int(os.environ.get("DASHBOARD_PORT", "5000"))
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        print(f"[!] Dashboard listening on {host}:{port} with no authentication. "
+              "Anyone who can reach it can read alerts and events.")
+    app.run(host=host, port=port, debug=False)

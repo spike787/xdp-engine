@@ -39,9 +39,25 @@ RuleEngine::RuleEngine(const std::string& yaml_path) {
         r.block_seconds = node["block_seconds"].as<int>();
         if (node["approval"]) r.requires_approval = node["approval"].as<bool>();
         if (node["patterns"]) r.patterns = node["patterns"].as<std::vector<std::string>>();
+
+        if (node["spoofable"]) {
+            r.spoofable = node["spoofable"].as<bool>();
+        } else if (r.type == "sequence") {
+            // A sequence is only as forgeable as its strongest step: one
+            // handshake-backed step (e.g. ssh_failed) makes it real.
+            r.spoofable = !r.steps.empty();
+            for (const auto& step : r.steps) r.spoofable = r.spoofable && is_spoofable_event_type(step);
+        } else {
+            r.spoofable = is_spoofable_event_type(r.match_type);
+        }
         
         rules_.push_back(r);
     }
+}
+
+bool is_spoofable_event_type(const std::string& type) {
+    return type == "port_scan" || type == "icmp_seen" ||
+           type == "rate_limit_exceeded" || type == "xdp_drop";
 }
 
 // IP validation: NEVER trust logs when passing strings to a system
@@ -88,6 +104,7 @@ std::vector<Alert> RuleEngine::process(const Event& e) {
                     a.block_seconds = rule.block_seconds;
                     a.ts_iso = e.ts_iso;
                     a.requires_approval = rule.requires_approval;
+                    a.spoofable = rule.spoofable;
                     generated_alerts.push_back(a);
                     
                     ip_map.erase(e.src_ip);
@@ -133,6 +150,7 @@ std::vector<Alert> RuleEngine::process(const Event& e) {
                 a.block_seconds = rule.block_seconds;
                 a.ts_iso = e.ts_iso;
                 a.requires_approval = rule.requires_approval;
+                a.spoofable = rule.spoofable;
                 generated_alerts.push_back(a);
                 
                 seq_states_[rule.name].erase(e.src_ip);
