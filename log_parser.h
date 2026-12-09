@@ -86,7 +86,7 @@ public:
             if (static_cast<std::size_t>(f.group) >= m.size()) continue; // group didn't participate
             std::string value = m[f.group].str();
             if (f.url_decode) value = url_decode(value);
-            extracted[f.name] = sanitize_utf8(value);
+            extracted[f.name] = sanitize_utf8(value, kDetectionFieldCap);
         }
         out = std::move(extracted);
         return true;

@@ -17,7 +17,10 @@ HttpDetector::HttpDetector(const std::string& log_file, const RuleEngine& rule_e
     watcher_ = std::jthread([this](std::stop_token st) { watch_loop(st); });
 }
 
-HttpDetector::~HttpDetector() {}
+HttpDetector::~HttpDetector() {
+    watcher_.request_stop();
+    if (watcher_.joinable()) watcher_.join();
+}
 
 #include "log_tailer.h"
 
@@ -29,7 +32,21 @@ void HttpDetector::watch_loop(std::stop_token st) {
 }
 
 void HttpDetector::process_line(const std::string& line) {
-    if (line.size() > 4096) return; // cap line length
+    // nginx limits a request line to 8 KiB by default, so no legitimate access
+    // log entry comes anywhere near this. Longer lines are not classified
+    // (the std::regex envelope parser recurses per character), but they are
+    // counted and reported - never silently dropped.
+    if (line.size() > kMaxLineBytes) {
+        oversized_dropped_.fetch_add(1, std::memory_order_relaxed);
+        static auto last_warn = std::chrono::steady_clock::time_point{};
+        auto now = std::chrono::steady_clock::now();
+        if (now - last_warn > std::chrono::seconds(5)) {
+            std::cerr << "[WARN] http_detector: dropped oversized log line (" << line.size()
+                      << " bytes; total dropped " << oversized_dropped_.load() << ")\n";
+            last_warn = now;
+        }
+        return;
+    }
 
     // Envelope parsing (ip/path/user_agent) now lives in
     // parsers/s01-parse/nginx-access.yaml, loaded via parser_ - see

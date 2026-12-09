@@ -351,13 +351,6 @@ void Storage::generate_report(const std::string& path) {
     out << "\n";
 }
 
-void Storage::wipe_history() {
-    std::lock_guard<std::mutex> lock(db_mutex_);
-    char* err = nullptr;
-    sqlite3_exec(db_.get(), "DELETE FROM events; DELETE FROM alerts; DELETE FROM actions; DELETE FROM metrics; DELETE FROM offenders; DELETE FROM decisions;", nullptr, nullptr, &err);
-    if (err) sqlite3_free(err);
-}
-
 void Storage::insert_decision(const Decision& d) {
     std::lock_guard<std::mutex> lock(db_mutex_);
     sqlite3_reset(insert_decision_stmt_.get());

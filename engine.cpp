@@ -302,24 +302,22 @@ public:
     }
 
     std::tuple<std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t> get_stats() {
+        // A per-CPU map lookup writes one u64 per possible CPU: the buffer
+        // must be that big or the kernel writes past it (it used to be a
+        // fixed 256-slot array).
         int ncpus = libbpf_num_possible_cpus();
-        std::uint64_t stats_vals[256] = {0};
-        std::uint64_t dropped = 0, passed = 0;
-        std::uint32_t key_dropped = 0, key_passed = 1;
-        if (bpf_map_lookup_elem(stats_fd_, &key_dropped, stats_vals) == 0) {
-            for(int i=0; i<ncpus && i<256; i++) dropped += stats_vals[i];
-        }
-        if (bpf_map_lookup_elem(stats_fd_, &key_passed, stats_vals) == 0) {
-            for(int i=0; i<ncpus && i<256; i++) passed += stats_vals[i];
-        }
-        
-        std::uint64_t tcp=0, udp=0, icmp=0, other=0;
-        std::uint32_t proto_tcp=0, proto_udp=1, proto_icmp=2, proto_other=3;
-        std::uint64_t vals[256] = {0};
-        if (bpf_map_lookup_elem(proto_stats_fd_, &proto_tcp, vals) == 0) for(int i=0; i<ncpus && i<256; i++) tcp += vals[i];
-        if (bpf_map_lookup_elem(proto_stats_fd_, &proto_udp, vals) == 0) for(int i=0; i<ncpus && i<256; i++) udp += vals[i];
-        if (bpf_map_lookup_elem(proto_stats_fd_, &proto_icmp, vals) == 0) for(int i=0; i<ncpus && i<256; i++) icmp += vals[i];
-        if (bpf_map_lookup_elem(proto_stats_fd_, &proto_other, vals) == 0) for(int i=0; i<ncpus && i<256; i++) other += vals[i];
+        if (ncpus < 1) ncpus = 1;
+        std::vector<std::uint64_t> vals(static_cast<std::size_t>(ncpus), 0);
+        auto sum_key = [&](int fd, std::uint32_t key) -> std::uint64_t {
+            std::fill(vals.begin(), vals.end(), 0);
+            if (bpf_map_lookup_elem(fd, &key, vals.data()) != 0) return 0;
+            std::uint64_t total = 0;
+            for (auto v : vals) total += v;
+            return total;
+        };
+        std::uint64_t dropped = sum_key(stats_fd_, 0), passed = sum_key(stats_fd_, 1);
+        std::uint64_t tcp = sum_key(proto_stats_fd_, 0), udp = sum_key(proto_stats_fd_, 1);
+        std::uint64_t icmp = sum_key(proto_stats_fd_, 2), other = sum_key(proto_stats_fd_, 3);
         return {dropped, passed, tcp, udp, icmp, other};
     }
 
@@ -435,7 +433,7 @@ private:
         e.type = parser_.emit_type();
         e.src_ip = ip_it->second;
         auto user_it = fields.find("user");
-        e.user = (user_it != fields.end()) ? user_it->second : "";
+        e.user = (user_it != fields.end()) ? sanitize_utf8(user_it->second, kDisplayFieldCap) : "";
         e.severity = parser_.severity();
 
         if (cb_) cb_(e);
@@ -446,6 +444,11 @@ private:
 };
 
 int main(int argc, char** argv) {
+    // Everything the engine creates (engine.db, report.md, exports) holds
+    // attacker IPs, usernames and block decisions: owner read/write, group
+    // read, nothing for "other". (The control socket is tightened further below.)
+    umask(027);
+
     if (argc < 2) {
         std::cerr << "Usage: sudo " << argv[0] << " <iface> [--enforce] [--allow IP]... [--never-block IP]... [--ttl S] [--threshold N] [--window S] [--auth-log P] [--access-log P]\n";
         std::cerr << "       sudo " << argv[0] << " cleanup <iface>\n";
@@ -470,13 +473,11 @@ int main(int argc, char** argv) {
         std::cout << "Note: pinned maps/link are owned by bouncer-xdp now - use "
                      "'sudo ./bouncer-xdp cleanup <iface>' to remove those.\n";
         unlink("/run/xdp_engine.sock");
-        // Database renaming removed; history is wiped inside instead.
         return 0;
     }
 
     if (cmd_or_iface == "report") {
         Storage storage{"engine.db"};
-        storage.wipe_history();
         storage.generate_report("report.md");
         std::cout << "Report written to report.md\n";
         
@@ -660,7 +661,6 @@ int main(int argc, char** argv) {
 
     try {
         Storage storage{"engine.db"};
-        storage.wipe_history();
         storage.insert_action({get_iso_time_str(), "", "mode_change", mode_str});
         struct timespec init_ts;
         clock_gettime(CLOCK_REALTIME, &init_ts);
@@ -913,12 +913,8 @@ int main(int argc, char** argv) {
                 // engine-cli convenience wrapper around local-api's GET
                 // /export (docs/local-api.md) - writes the CSV straight to
                 // disk instead of making the caller pipe curl's output
-                // themselves. No --since/--until here on purpose: this
-                // engine wipes its own history on every startup (see
-                // storage.wipe_history() above, in main()), so "the whole
-                // database" and "everything since this engine started" are
-                // already the same thing - there's no older run's data left
-                // to filter out.
+                // themselves. Exports the whole database; use local-api's
+                // GET /export directly when a --since/--until range is needed.
                 std::string type = arg.empty() ? "events" : arg;
                 if (type != "events" && type != "alerts" && type != "all") {
                     out("Usage: export [events|alerts|all] [output-prefix]");
@@ -1025,7 +1021,12 @@ int main(int argc, char** argv) {
             addr.sun_family = AF_UNIX;
             strncpy(addr.sun_path, sock_path, sizeof(addr.sun_path) - 1);
             
-            if (bind(server_fd, (struct sockaddr*)&addr, sizeof(addr)) == 0) {
+            // Create the socket owner-only from the start (no window where it
+            // exists with looser permissions before the chmod below).
+            mode_t old_umask = umask(077);
+            int bind_rc = bind(server_fd, (struct sockaddr*)&addr, sizeof(addr));
+            umask(old_umask);
+            if (bind_rc == 0) {
                 chmod(sock_path, 0600);
                 listen(server_fd, 5);
                 

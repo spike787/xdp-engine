@@ -176,17 +176,25 @@ TEST(HttpDetectorTest, PatternMatchingAndCap) {
     ASSERT_EQ(emitted.size(), 1);
     EXPECT_EQ(emitted[0].type, "http_sqli");
     
-    // 4096-byte cap test
+    // Long-but-plausible line (well under nginx's own 8 KiB request-line limit):
+    // padding must NOT hide the payload any more.
     emitted.clear();
     std::string long_line = "10.0.0.1 - - [01/Jan/2026:00:00:00 +0000] \"GET / HTTP/1.1\" 200 1234 \"-\" \"";
-    long_line.append(5000, 'A'); // Over 4096 bytes
-    long_line += " UNION SELECT\""; // Contains pattern but should be capped/ignored
-    
-    // To test the cap properly, process_line doesn't enforce the cap itself, the watch_loop does.
-    // Wait, process_line doesn't enforce it. I will just check if line length > 4096 in process_line or test it via file.
-    // To strictly test via process_line, process_line itself won't drop it unless I moved the cap there.
+    long_line.append(5000, 'A');
+    long_line += " UNION SELECT\"";
     detector.process_line(long_line);
-    EXPECT_EQ(emitted.size(), 0); // Should be ignored
+    ASSERT_EQ(emitted.size(), 1u);
+    EXPECT_EQ(emitted[0].type, "http_sqli");
+
+    // Absurdly long line: not classified, but counted instead of silently lost.
+    emitted.clear();
+    std::string huge = "10.0.0.1 - - [01/Jan/2026:00:00:00 +0000] \"GET / HTTP/1.1\" 200 1234 \"-\" \"";
+    huge.append(HttpDetector::kMaxLineBytes + 1, 'A');
+    huge += " UNION SELECT\"";
+    EXPECT_EQ(detector.oversized_dropped(), 0u);
+    detector.process_line(huge);
+    EXPECT_EQ(emitted.size(), 0u);
+    EXPECT_EQ(detector.oversized_dropped(), 1u);
 }
 
 int main(int argc, char **argv) {

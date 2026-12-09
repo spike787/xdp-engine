@@ -36,7 +36,7 @@ RuleEngine::RuleEngine(const std::string& yaml_path) {
         }
         
         r.action = node["action"].as<std::string>();
-        r.block_seconds = node["block_seconds"].as<int>();
+        r.block_seconds = node["block_seconds"] ? node["block_seconds"].as<int>() : 0;
         if (node["approval"]) r.requires_approval = node["approval"].as<bool>();
         if (node["patterns"]) r.patterns = node["patterns"].as<std::vector<std::string>>();
 

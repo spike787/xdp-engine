@@ -52,6 +52,14 @@
             return Math.round(pps).toLocaleString() + ' / sec';
         }
 
+        // Safe element builder: className and text only, text via textContent.
+        function el(tag, className, text) {
+            const n = document.createElement(tag);
+            if (className) n.className = className;
+            if (text !== undefined && text !== null) n.textContent = String(text);
+            return n;
+        }
+
         async function update() {
             try {
                 const pRes = await fetch('/api/panels');
@@ -97,36 +105,43 @@
                 }
                 
                 const cards = document.getElementById('attackCards');
-                cards.innerHTML = '';
+                cards.replaceChildren();
                 if (!isRunning) {
-                    cards.innerHTML = '<div class="text-gray-500 italic p-4 text-center">Engine is stopped. Waiting to start...</div>';
+                    cards.appendChild(el('div', 'text-gray-500 italic p-4 text-center', 'Engine is stopped. Waiting to start...'));
                 } else if(pData.active_blocks.length === 0) {
-                    cards.innerHTML = '<div class="text-gray-500 italic p-4 text-center">Idle. Waiting for attacks...</div>';
+                    cards.appendChild(el('div', 'text-gray-500 italic p-4 text-center', 'Idle. Waiting for attacks...'));
                 } else {
                     pData.active_blocks.forEach(b => {
-                        cards.innerHTML += `
-                            <div class="bg-gray-900 border-l-4 border-red-500 p-4 rounded shadow-lg">
-                                <div class="flex justify-between items-center mb-2">
-                                    <span class="font-bold text-lg text-red-400">${b.ip}</span>
-                                    <span class="text-xs px-2 py-1 bg-red-900/50 text-red-300 rounded uppercase">BLOCKED</span>
-                                </div>
-                                <div class="text-gray-400 text-sm">Cooldown: <span class="text-white font-mono">${b.permanent ? 'permanent' : b.remain + 's'}</span></div>
-                            </div>
-                        `;
+                        // Every value from the API is attacker-influenced (IPs, usernames,
+                        // log text): build nodes and set textContent, never innerHTML.
+                        const card = el('div', 'bg-gray-900 border-l-4 border-red-500 p-4 rounded shadow-lg');
+                        const top = el('div', 'flex justify-between items-center mb-2');
+                        top.appendChild(el('span', 'font-bold text-lg text-red-400', b.ip));
+                        top.appendChild(el('span', 'text-xs px-2 py-1 bg-red-900/50 text-red-300 rounded uppercase', 'BLOCKED'));
+                        card.appendChild(top);
+                        const cd = el('div', 'text-gray-400 text-sm', 'Cooldown: ');
+                        cd.appendChild(el('span', 'text-white font-mono', b.permanent ? 'permanent' : b.remain + 's'));
+                        card.appendChild(cd);
+                        cards.appendChild(card);
                     });
                 }
                 
                 const fRes = await fetch('/api/feed');
                 const fData = await fRes.json();
                 const feed = document.getElementById('liveFeed');
-                feed.innerHTML = '';
+                feed.replaceChildren();
                 fData.forEach(item => {
                     let color = 'text-gray-400';
                     if(item.row_type === 'alert') color = 'text-yellow-400';
                     if(item.row_type === 'action' && item.title === 'block') color = 'text-red-400';
                     if(item.row_type === 'action' && item.title === 'detected') color = 'text-blue-400';
                     const tsStr = (item.ts || '').replace('T',' ').replace('Z','');
-                    feed.innerHTML += `<div class="mb-1 ${color}"><span class="text-gray-500 opacity-70">[${tsStr}]</span> <span class="uppercase tracking-widest">[${item.row_type}]</span> ${item.title} - ${item.src_ip} ${item.detail}</div>`;
+                    const row = el('div', 'mb-1 ' + color);
+                    row.appendChild(el('span', 'text-gray-500 opacity-70', '[' + tsStr + ']'));
+                    row.appendChild(document.createTextNode(' '));
+                    row.appendChild(el('span', 'uppercase tracking-widest', '[' + item.row_type + ']'));
+                    row.appendChild(document.createTextNode(' ' + item.title + ' - ' + item.src_ip + ' ' + item.detail));
+                    feed.appendChild(row);
                 });
             } catch(e) {
                 console.error(e);

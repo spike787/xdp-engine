@@ -271,7 +271,7 @@ TEST(SshParserInjectionTest, LongUsernameDoesNotCrashTheParser) {
     LogParser parser("parsers/s01-parse/ssh-auth.yaml");
     std::unordered_map<std::string, std::string> f;
     std::string user(2000, 'a');
-    ASSERT_TRUE(parser.parse("sshd[1]: Failed password for invalid user " + user +
+    ASSERT_TRUE(parser.parse("Nov 28 05:24:49 host sshd[1]: Failed password for invalid user " + user +
                                  " from 203.0.113.11 port 22 ssh2",
                              f));
     EXPECT_EQ(f["ip"], "203.0.113.11");

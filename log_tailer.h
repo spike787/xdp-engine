@@ -25,6 +25,7 @@ public:
         bool initial_open = true;
 
         auto reopen_file = [&]() {
+            carry_.clear();
             in.close();
             in.open(path_);
             if (in.is_open()) {
@@ -57,6 +58,7 @@ public:
                         in.clear();
                         in.seekg(0, std::ios::beg);
                         last_offset = 0;
+                        carry_.clear();
                     }
                 }
             } else {
@@ -68,6 +70,18 @@ public:
             if (in.is_open()) {
                 std::string line;
                 while (std::getline(in, line)) {
+                    if (in.eof()) {
+                        // getline hit end-of-file before a newline: the writer is
+                        // mid-line. Keep the fragment and finish it on the next
+                        // poll instead of handing a torn line to the detectors.
+                        if (carry_.size() + line.size() <= kMaxCarryBytes) carry_ += line;
+                        else carry_.clear();
+                        break;
+                    }
+                    if (!carry_.empty()) {
+                        line.insert(0, carry_);
+                        carry_.clear();
+                    }
                     cb_(line);
                 }
                 if (in.eof()) {
@@ -83,8 +97,11 @@ public:
     }
 
 private:
+    static constexpr std::size_t kMaxCarryBytes = 1 << 20; // never buffer an unbounded partial line
+
     std::string path_;
     LineCallback cb_;
+    std::string carry_; // incomplete trailing line from the previous poll
 };
 
 #endif // LOG_TAILER_H

@@ -5,6 +5,8 @@
 #include <string>
 #include <string_view>
 #include <cstdint>
+#include <cstddef>
+
 inline std::string url_decode(const std::string& src) {
     std::string ret;
     ret.reserve(src.length());
@@ -38,14 +40,20 @@ inline std::string url_decode(const std::string& src) {
 }
 
 
-inline std::string sanitize_utf8(std::string_view sv) {
+// max_bytes bounds the OUTPUT. 128 is a display/storage default; detection
+// code must pass a larger cap (kDetectionFieldCap) so that truncation can
+// never hide the part of a field that a rule would have matched.
+constexpr std::size_t kDisplayFieldCap = 128;
+constexpr std::size_t kDetectionFieldCap = 8192;
+
+inline std::string sanitize_utf8(std::string_view sv, std::size_t max_bytes = kDisplayFieldCap) {
     std::string out;
     out.reserve(sv.size());
     const unsigned char* p = reinterpret_cast<const unsigned char*>(sv.data());
     const unsigned char* end = p + sv.size();
     
     while (p < end) {
-        if (out.size() >= 128) break;
+        if (out.size() >= max_bytes) break;
         
         unsigned char c = *p;
         int len = 0;
@@ -63,7 +71,7 @@ inline std::string sanitize_utf8(std::string_view sv) {
         }
         
         if (!valid || p + len > end) {
-            if (out.size() + 3 > 128) break;
+            if (out.size() + 3 > max_bytes) break;
             out += "\xEF\xBF\xBD";
             p++;
             continue;
@@ -96,12 +104,12 @@ inline std::string sanitize_utf8(std::string_view sv) {
         }
         
         if (!valid) {
-            if (out.size() + 3 > 128) break;
+            if (out.size() + 3 > max_bytes) break;
             out += "\xEF\xBF\xBD";
             // advance by len so the whole invalid sequence is replaced by one FFFD
             p += len;
         } else {
-            if (out.size() + len > 128) break;
+            if (out.size() + static_cast<std::size_t>(len) > max_bytes) break;
             if (len == 1) {
                 if (c < 0x20 || c == 0x7F) {
                     out += '?';

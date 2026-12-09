@@ -70,7 +70,7 @@ clean:
 	rm -f xdp_prog.bpf.o engine engine-cli local-api bouncer-xdp bouncer-nft bouncer-proxy tools/bench_flood tools/replay-cli tools/fuzz-url-decode tools/fuzz-sanitize-utf8 tools/fuzz-log-parser tools/xdp-prog-test
 
 # Stage 3: Unit Tests
-test: tests/test_logic.cpp tests/test_storage.cpp tests/test_bouncer_diff.cpp tests/test_log_parser.cpp tests/test_http_classifier.cpp tests/test_replay_core.cpp tests/test_nft_bouncer_core.cpp tests/test_prometheus_metrics.cpp tests/test_capdrop.cpp tests/test_proxy_bouncer_core.cpp tests/test_ban_guard.cpp rule_engine.cpp http_detector.cpp storage.cpp playbook_runner.cpp
+test: tests/test_logic.cpp tests/test_storage.cpp tests/test_bouncer_diff.cpp tests/test_log_parser.cpp tests/test_http_classifier.cpp tests/test_replay_core.cpp tests/test_nft_bouncer_core.cpp tests/test_prometheus_metrics.cpp tests/test_capdrop.cpp tests/test_proxy_bouncer_core.cpp tests/test_ban_guard.cpp tests/test_ssh_parser.cpp tests/test_playbook_runner.cpp rule_engine.cpp http_detector.cpp storage.cpp playbook_runner.cpp
 	$(CXX) -std=c++20 -O2 -Wall -Wextra -pthread $^ -o test_logic -lgtest -lgtest_main -lyaml-cpp -lsqlite3
 	./test_logic
 
@@ -113,4 +113,4 @@ fuzz: fuzz-url-decode fuzz-sanitize-utf8 fuzz-log-parser
 # ADR-0006), so - like asan/fuzz - this is not part of `all`/`test`: run
 # it explicitly, as root or with CAP_BPF.
 xdp-prog-test: tools/xdp_prog_test.cpp xdp_prog.bpf.o
-	$(CXX) -std=c++20 -O2 -Wall -Wextra tools/xdp_prog_test.cpp -o tools/$@ -lbpf -lelf -lz
+	$(CXX) -std=c++20 -O2 -Wall -Wextra -I. tools/xdp_prog_test.cpp -o tools/$@ -lbpf -lelf -lz
