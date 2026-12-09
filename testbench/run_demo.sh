@@ -107,11 +107,15 @@ ensure_spoof_alias() {
 }
 
 usage() {
-    echo "Usage: $0 {start|scenario <1-10>|check|stop}"
+    echo "Usage: $0 {start [--detect]|scenario <1-10>|check|stop}"
     exit 1
 }
 
 start() {
+    # --detect: alert and record decisions but never block (used by the
+    # dataset generator, so blocks don't cut attack traffic short).
+    MODE_FLAG="--enforce"
+    if [ "${1:-}" = "--detect" ]; then MODE_FLAG=""; fi
     if [ "$(id -u)" -ne 0 ]; then
         echo "error: run 'start' with sudo - bouncer-xdp and engine both need it." >&2
         exit 1
@@ -197,10 +201,10 @@ start() {
 
     echo "[demo] dashboard: http://127.0.0.1:5000/?showcase=1"
     echo "[demo] everything above is running in the background under $RUN_DIR/*.log."
-    echo "[demo] starting engine in ENFORCE mode - THIS terminal now shows its live output."
+    echo "[demo] starting engine in ${MODE_FLAG:+ENFORCE}${MODE_FLAG:-DETECT} mode - THIS terminal now shows its live output."
     echo "[demo] open a second terminal and run: ./testbench/run_demo.sh scenario <1-10>"
     echo
-    exec ./engine "$IFACE" --auth-log "$AUTH_LOG" --access-log "$ACCESS_LOG" --enforce
+    exec ./engine "$IFACE" --auth-log "$AUTH_LOG" --access-log "$ACCESS_LOG" $MODE_FLAG
 }
 
 run_scenario() {
@@ -315,7 +319,7 @@ stop() {
 cmd="${1:-}"
 shift || true
 case "$cmd" in
-    start) start ;;
+    start) start "${1:-}" ;;
     scenario) run_scenario "${1:-}" ;;
     check) check ;;
     stop) stop ;;
