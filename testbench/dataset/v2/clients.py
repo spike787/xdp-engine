@@ -42,7 +42,7 @@ def _bound_socket(kind, src_ip, timeout):
     return s, s.getsockname()[1]
 
 
-def http_request(src_ip, dst_ip, port, method, path, ua, body=None, timeout=6.0):
+def http_request(src_ip, dst_ip, port, method, path, ua, body=None, timeout=6.0, hdrs=None):
     rec = {"proto": "TCP", "src_ip": src_ip, "dst_ip": dst_ip, "dst_port": port,
            "http_method": method, "user_agent": ua, "service": "http"}
     s, sport = _bound_socket(socket.SOCK_STREAM, src_ip, timeout)
@@ -53,6 +53,8 @@ def http_request(src_ip, dst_ip, port, method, path, ua, body=None, timeout=6.0)
         s.connect((dst_ip, port))
         hdr = (f"{method} {path} HTTP/1.1\r\nHost: shop.example.com\r\nUser-Agent: {ua}\r\n"
                f"Accept: */*\r\nConnection: close\r\n")
+        for k, v in (hdrs or {}).items():
+            hdr += f"{k}: {v}\r\n"
         data = b""
         if body is not None:
             data = body.encode()
@@ -82,7 +84,12 @@ def http_request(src_ip, dst_ip, port, method, path, ua, body=None, timeout=6.0)
     return rec
 
 
-def ssh_attempt(src_ip, dst_ip, port, user, pw, timeout=12.0):
+SSH_COMMANDS = ["uptime", "df -h", "ls -la /var/www", "tail -n 200 /var/log/app.log", "systemctl status nginx",
+                "git -C /srv/app pull", "docker ps", "free -m", "journalctl -u app --since today",
+                "cat /etc/os-release", "./deploy.sh", "rsync --list-only /backup/", "top -bn1 | head -20"]
+
+
+def ssh_attempt(src_ip, dst_ip, port, user, pw, timeout=12.0, run_command=False):
     import paramiko
     rec = {"proto": "TCP", "src_ip": src_ip, "dst_ip": dst_ip, "dst_port": port,
            "service": "ssh", "username": user}
@@ -98,6 +105,14 @@ def ssh_attempt(src_ip, dst_ip, port, user, pw, timeout=12.0):
         try:
             t.connect(username=user, password=pw)
             rec["auth_result"] = "SUCCESS"
+            if run_command:
+                # a real login does something: run a command, read its output
+                ch = t.open_session(timeout=timeout)
+                ch.settimeout(timeout)
+                ch.exec_command(random.choice(SSH_COMMANDS))
+                while ch.recv(65536):
+                    pass
+                ch.close()
         except paramiko.AuthenticationException:
             rec["auth_result"] = "FAILED"
     except Exception as e:
@@ -273,12 +288,12 @@ def run_http_worker(plan, ports, outdir, t0, stop_evt):
             ip = rng.choice(pop["crawlers"])
         else:
             ip = _zipf_pick(rng, pop["users"])
-        reqs = P.http_benign(rng, scen)[:max_rows]
+        reqs = P.http_benign(rng, scen, user_seed=zlib.crc32(ip.encode()))[:max_rows]
         t = start
         for r in reqs:
             t += r.get("think", 0) * 0.35  # think time compressed to fit the run
             sch.submit_at(t, lambda r=r, ip=ip, scen=scen: sch.record(
-                http_request(ip, srv, port, r["method"], r["path"], r["ua"], r.get("body")),
+                http_request(ip, srv, port, r["method"], r["path"], r["ua"], r.get("body"), hdrs=r.get("hdrs")),
                 variant=scen))
         return len(reqs)
 
@@ -340,7 +355,7 @@ def run_ssh_worker(plan, ports, outdir, t0, stop_evt, iface="lo"):
         attempts = attempts[:max_rows]
         for d, ip, u, pw in attempts:
             sch.submit_at(start + d, lambda ip=ip, u=u, pw=pw, scen=scen: sch.record(
-                ssh_attempt(ip, srv, port, u, pw), variant=scen))
+                ssh_attempt(ip, srv, port, u, pw, run_command=True), variant=scen))
         return len(attempts)
 
     def run_incident(inc):

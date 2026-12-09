@@ -21,7 +21,7 @@ import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from socketserver import ThreadingMixIn
 
-from payloads import USERNAMES, account_password, PAGES, ASSETS, API
+from payloads import USERNAMES, account_password, is_known
 
 
 def open_append(path):
@@ -76,6 +76,26 @@ def run_ssh_server(ip, port, auth_log, server_log, stop_evt, ready_evt):
         def check_channel_request(self, kind, chanid):
             return paramiko.OPEN_SUCCEEDED
 
+        def check_channel_exec_request(self, channel, command):
+            # A logged-in user runs a command; the output size varies like
+            # real command output (ls, logs, deploy scripts...).
+            def respond():
+                try:
+                    r = random.Random()
+                    n = r.choice([r.randint(20, 400), r.randint(400, 8000), r.randint(8000, 120000)])
+                    sent = 0
+                    while sent < n:
+                        chunk = min(4096, n - sent)
+                        channel.sendall(os.urandom(chunk // 2).hex().encode()[:chunk])
+                        sent += chunk
+                        if r.random() < 0.1:
+                            time.sleep(r.uniform(0.01, 0.2))
+                    channel.send_exit_status(0)
+                finally:
+                    channel.close()
+            threading.Thread(target=respond, daemon=True).start()
+            return True
+
     def handle(sock, peer):
         t = None
         try:
@@ -84,7 +104,7 @@ def run_ssh_server(ip, port, auth_log, server_log, stop_evt, ready_evt):
             t.banner_timeout = 10
             t.start_server(server=Srv(peer))
             # Wait for the client to finish auth and disconnect.
-            deadline = time.time() + 15
+            deadline = time.time() + 60
             while t.is_active() and time.time() < deadline:
                 time.sleep(0.05)
         except Exception as e:
@@ -116,23 +136,23 @@ def run_ssh_server(ip, port, auth_log, server_log, stop_evt, ready_evt):
 # --------------------------------------------------------------------------
 # HTTP
 # --------------------------------------------------------------------------
+_body_rng = random.Random()
+
+
 def _body_for(path):
-    """Deterministic body per path, sized like a real site: pages a few KB to
-    tens of KB, assets up to ~80 KB, API JSON small."""
-    h = int(hashlib.md5(path.encode()).hexdigest()[:8], 16)
-    if path.startswith("/static/") or path == "/favicon.ico":
-        n = 800 + h % 80000
+    """Response size like a real shop: static files have a fixed size per
+    file (they are files); pages and API responses vary per request (user
+    session, recommendations, timestamps, CSRF tokens)."""
+    h = int(hashlib.md5(path.split("?", 1)[0].encode()).hexdigest()[:8], 16)
+    if path.startswith("/static/"):
+        n = 600 + h % 180000
     elif path.startswith("/api/"):
-        n = 300 + h % 4000
+        n = int((250 + h % 5000) * _body_rng.uniform(0.6, 1.5))
     elif path in ("/healthz", "/readyz", "/status"):
         n = 2 + h % 40
     else:
-        n = 3000 + h % 30000
-    return (b"x" * n)
-
-
-KNOWN = set(PAGES) | set(ASSETS) | set(API) | {"/robots.txt", "/sitemap.xml", "/healthz",
-                                               "/readyz", "/status", "/download", "/view", "/files"}
+        n = int((6000 + h % 60000) * _body_rng.uniform(0.85, 1.15)) + _body_rng.randint(0, 900)
+    return b"x" * n
 
 
 def run_http_server(ip, port, access_log, stop_evt, ready_evt):
@@ -153,13 +173,15 @@ def run_http_server(ip, port, access_log, stop_evt, ready_evt):
                 u, p = f.get("username", [""])[0], f.get("password", [""])[0]
                 ok = u in USERNAMES and account_password(u) == p
                 status, body = (302, b"") if ok else (401, b"Invalid credentials")
-            elif path in KNOWN:
+            elif is_known(path):
                 status, body = 200, _body_for(path)
             else:
                 status, body = 404, b"<html><body><h1>404 Not Found</h1></body></html>"
             self.send_response(status)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Connection", "close")
+            if status == 200 and not path.startswith(("/static/", "/api/")) and _body_rng.random() < 0.4:
+                self.send_header("Set-Cookie", f"sid={_body_rng.getrandbits(128):032x}; Path=/; HttpOnly")
             if status == 302:
                 self.send_header("Location", "/account")
             self.end_headers()
@@ -221,6 +243,7 @@ def _dns_answer(pkt, rng):
     rdata = None
     if qtype == 1:
         rdata = bytes([203, 0, 113, rng.randint(1, 254)])
+        extra = rng.choice([0, 0, 1, 1, 2, 3])   # popular names often have several A records
     elif qtype == 28:
         rdata = bytes.fromhex("20010db8") + os.urandom(12)
     elif qtype == 16:
@@ -234,11 +257,13 @@ def _dns_answer(pkt, rng):
     elif qtype == 15:
         rdata = b"\x00\x0a" + b"\x04mail\x07example\x03com\x00"
     flags = b"\x81\x80"
-    ancount = 1 if rdata is not None else 0
-    hdr = qid + flags + struct.pack(">HHHH", 1, ancount, 0, 0)
+    rrs = [rdata] if rdata is not None else []
+    if qtype == 1:
+        rrs += [bytes([203, 0, 113, rng.randint(1, 254)]) for _ in range(extra)]
+    hdr = qid + flags + struct.pack(">HHHH", 1, len(rrs), 0, 0)
     body = pkt[12:qend]
-    if rdata is not None:
-        body += b"\xc0\x0c" + struct.pack(">HHIH", qtype, 1, 300, len(rdata)) + rdata
+    for rd in rrs:
+        body += b"\xc0\x0c" + struct.pack(">HHIH", qtype, 1, rng.choice([60, 300, 600, 3600]), len(rd)) + rd
     return hdr + body, qname, qtype
 
 
