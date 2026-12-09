@@ -16,6 +16,7 @@ import struct
 import subprocess
 import threading
 import time
+import zlib
 
 from common import SWEEP_HOSTS, SERVER_IPS, special_char_count
 from clients import Scheduler, _bound_socket, _zipf_pick
@@ -57,11 +58,28 @@ def icmp_echo(ident, seq, payload=b"abcdefghijklmnopqrstuvwabcdefghi"):
     return struct.pack("!BBHHH", 8, 0, c, ident, seq) + payload
 
 
-def send_icmp_echo(src_ip, dst_ip, ident, seq):
+# Echo payloads as the common ping implementations build them.
+PING_PROFILES = {
+    "linux_iputils": 56, "windows": 32, "macos": 56, "fping": 56, "nagios_check_icmp": 68,
+    "smokeping": 56, "busybox": 56, "uptime_kuma": 56, "prtg": 32,
+}
+
+
+def ping_payload(profile, seq):
+    n = PING_PROFILES.get(profile, 56)
+    if profile in ("windows", "prtg"):
+        return (b"abcdefghijklmnopqrstuvwabcdefghi" * 4)[:n]
+    # iputils/BSD: 8-byte timestamp, then bytes 0x10, 0x11, ...
+    t = time.time()
+    ts = struct.pack("<qq", int(t), int((t % 1) * 1e6))[:8 if profile != "macos" else 8]
+    return (ts + bytes((0x10 + i) & 0xFF for i in range(n)))[:n]
+
+
+def send_icmp_echo(src_ip, dst_ip, ident, seq, profile="linux_iputils"):
     s = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP)
     try:
         s.bind((src_ip, 0))
-        s.sendto(icmp_echo(ident, seq), (dst_ip, 0))
+        s.sendto(icmp_echo(ident, seq, ping_payload(profile, seq)), (dst_ip, 0))
     finally:
         s.close()
 
@@ -125,18 +143,26 @@ def run_net_worker(plan, ports, outdir, t0, stop_evt, iface="lo"):
     # targets and interval, like an uptime checker) ----
     budget = plan["benign_budget"]["net"]
     mrng = random.Random(plan["seed"] + 17)
+    rng_ping = random.Random(plan["seed"] + 19)
     monitors = []
     for m in pop["monitors"]:
-        monitors.append((m, mrng.sample(SERVER_IPS, mrng.randint(1, 3)), mrng.uniform(5.0, 20.0)))
-    ping_rows = int(sum(len(tg) / iv for _, tg, iv in monitors) * plan["duration_s"])
+        # each monitoring box runs one tool: its payload size, how many echoes
+        # per check, and how often it checks
+        prof = mrng.choice(list(PING_PROFILES))
+        count = mrng.choice([1, 1, 2, 3, 4, 5])
+        monitors.append((m, mrng.sample(SERVER_IPS, mrng.randint(1, 3)), mrng.uniform(5.0, 30.0), prof, count))
+    ping_rows = int(sum(len(x[1]) / x[2] for x in monitors) * plan["duration_s"])
     ping_rows = min(ping_rows, int(budget * 0.6))
 
-    def ping_one(src, dst):
+    def ping_one(src, dst, prof="linux_iputils", count=1):
         rec = {"proto": "ICMP", "src_ip": src, "dst_ip": dst, "dst_port": 0, "service": "icmp"}
         rec["src_port"] = next_ident()
         rec["t_start"] = time.time()
         try:
-            send_icmp_echo(src, dst, rec["src_port"], 1)
+            for seq in range(1, count + 1):
+                send_icmp_echo(src, dst, rec["src_port"], seq, prof)
+                if seq < count:
+                    time.sleep(rng_ping.uniform(0.2, 1.0) if prof in ("fping", "nagios_check_icmp") else 1.0)
         except Exception as e:
             rec["error"] = type(e).__name__
         rec["t_end"] = time.time()
@@ -144,9 +170,9 @@ def run_net_worker(plan, ports, outdir, t0, stop_evt, iface="lo"):
 
     def monitoring_loop():
         made = 0
-        nxt = {m: t0 + mrng.uniform(0, iv) for m, _, iv in monitors}
+        nxt = {x[0]: t0 + mrng.uniform(0, x[2]) for x in monitors}
         while made < ping_rows and not stop_evt.is_set():
-            m, tg, iv = min(monitors, key=lambda x: nxt[x[0]])
+            m, tg, iv, prof, count = min(monitors, key=lambda x: nxt[x[0]])
             delay = nxt[m] - time.time()
             if delay > 0:
                 time.sleep(min(delay, 0.5))
@@ -154,21 +180,39 @@ def run_net_worker(plan, ports, outdir, t0, stop_evt, iface="lo"):
             for dst in tg:
                 if made >= ping_rows:
                     break
-                ping_one(m, dst)
+                sch.pool.submit(sch._safe, ping_one, m, dst, prof, count)
                 made += 1
             nxt[m] += iv * mrng.uniform(0.9, 1.1)
 
     mon_thread = threading.Thread(target=monitoring_loop, daemon=True)
     mon_thread.start()
 
+    def ntp_packet(kind):
+        """48-byte NTP client request as each implementation fills it."""
+        t = time.time() + 2208988800
+        ts = struct.pack(">II", int(t), int((t % 1) * 2**32))
+        if kind == "chrony":     # v4, transmit timestamp is a random cookie
+            return b"\x23" + b"\x00" * 39 + random.getrandbits(64).to_bytes(8, "big")
+        if kind == "ntpd":       # v4, poll 6, precision, transmit time
+            return b"\x23\x00\x06\xe9" + b"\x00" * 36 + ts
+        if kind == "windows":    # v3, poll 10 (w32time)
+            return b"\x1b\x00\x0a\xe9" + b"\x00" * 36 + ts
+        return b"\x23" + b"\x00" * 47   # sntp / systemd-timesyncd
+
     def ntp_query(src):
         rec = {"proto": "UDP", "src_ip": src, "dst_ip": ntp_ip, "dst_port": ntp_port, "service": "ntp"}
         s, sport = _bound_socket(socket.SOCK_DGRAM, src, 2.0)
         rec["src_port"] = sport
         rec["t_start"] = time.time()
+        kind = ["chrony", "ntpd", "windows", "timesyncd"][zlib.crc32(src.encode()) % 4]
+        # at startup / after a gap, chrony and ntpd send a short burst (iburst)
+        burst = random.choice([1, 1, 1, 2, 4]) if kind in ("chrony", "ntpd") else 1
         try:
-            s.sendto(b"\x23" + b"\x00" * 47, (ntp_ip, ntp_port))
-            s.recvfrom(512)
+            for i in range(burst):
+                s.sendto(ntp_packet(kind), (ntp_ip, ntp_port))
+                s.recvfrom(512)
+                if i < burst - 1:
+                    time.sleep(random.uniform(1.5, 2.5))
         except Exception as e:
             rec["error"] = type(e).__name__
         finally:
@@ -177,8 +221,8 @@ def run_net_worker(plan, ports, outdir, t0, stop_evt, iface="lo"):
         sch.record(rec, variant="ntp_sync")
 
     def closed_port(src):
-        dst = plan["servers"]["http"]
-        port = random.choice([3306, 5432, 6379, 8443])
+        dst = random.choice(SERVER_IPS)
+        port = random.choice([3306, 5432, 6379, 8443, 9200, 27017, 11211, 5672, 9092, 2379, 8086, 3000, 5000, 9000])
         rec = {"proto": "TCP", "src_ip": src, "dst_ip": dst, "dst_port": port, "service": "-"}
         s, sport = _bound_socket(socket.SOCK_STREAM, src, 2.0)
         rec["src_port"] = sport

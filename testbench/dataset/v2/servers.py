@@ -237,34 +237,48 @@ def _parse_q(pkt):
     return ".".join(labels), qtype, pos + 4
 
 
+def _rr(qtype, ttl, rdata, name=b"\xc0\x0c"):
+    return name + struct.pack(">HHIH", qtype, 1, ttl, len(rdata)) + rdata
+
+
 def _dns_answer(pkt, rng):
+    """Answers vary like real ones: 1-4 addresses, a CNAME in front for
+    CDN-hosted names, TTLs from 30 s to a day, EDNS echoed when asked."""
     qname, qtype, qend = _parse_q(pkt)
     qid = pkt[:2]
-    rdata = None
-    if qtype == 1:
-        rdata = bytes([203, 0, 113, rng.randint(1, 254)])
-        extra = rng.choice([0, 0, 1, 1, 2, 3])   # popular names often have several A records
-    elif qtype == 28:
-        rdata = bytes.fromhex("20010db8") + os.urandom(12)
+    arcount_q = struct.unpack(">H", pkt[10:12])[0] if len(pkt) >= 12 else 0
+    ttl = rng.choice([30, 60, 60, 300, 300, 300, 600, 1800, 3600, 86400])
+    answers = []
+    if qtype in (1, 28):
+        if rng.random() < 0.3:  # CDN: name -> CNAME -> addresses
+            target = b"\x04edge" + bytes([4]) + b"cdn" + bytes([rng.randint(48, 57)]) + b"\x03net\x00"
+            answers.append(_rr(5, ttl, target))
+        for _ in range(rng.choice([1, 1, 1, 2, 2, 3, 4])):
+            rdata = bytes([203, 0, 113, rng.randint(1, 254)]) if qtype == 1 else \
+                bytes.fromhex("20010db8") + os.urandom(12)
+            answers.append(_rr(qtype, rng.randint(max(1, ttl // 2), ttl), rdata))
     elif qtype == 16:
-        txt = os.urandom(rng.randint(20, 90)).hex()[:rng.randint(20, 180)].encode()
-        rdata = bytes([len(txt)]) + txt
+        for _ in range(rng.choice([1, 1, 2, 3])):
+            txt = os.urandom(rng.randint(10, 90)).hex()[:rng.randint(20, 200)].encode()
+            answers.append(_rr(16, ttl, bytes([len(txt)]) + txt))
     elif qtype == 10:
-        rdata = os.urandom(rng.randint(10, 120))
+        answers.append(_rr(10, ttl, os.urandom(rng.randint(10, 160))))
     elif qtype == 5:
-        target = b"\x04edge\x07example\x03net\x00"
-        rdata = target
+        answers.append(_rr(5, ttl, b"\x04edge\x07example\x03net\x00"))
     elif qtype == 15:
-        rdata = b"\x00\x0a" + b"\x04mail\x07example\x03com\x00"
-    flags = b"\x81\x80"
-    rrs = [rdata] if rdata is not None else []
-    if qtype == 1:
-        rrs += [bytes([203, 0, 113, rng.randint(1, 254)]) for _ in range(extra)]
-    hdr = qid + flags + struct.pack(">HHHH", 1, len(rrs), 0, 0)
-    body = pkt[12:qend]
-    for rd in rrs:
-        body += b"\xc0\x0c" + struct.pack(">HHIH", qtype, 1, rng.choice([60, 300, 600, 3600]), len(rd)) + rd
-    return hdr + body, qname, qtype
+        for pref in rng.sample([10, 20, 30, 40, 50], rng.choice([1, 2, 2, 3])):
+            answers.append(_rr(15, ttl, struct.pack(">H", pref) + b"\x03mx" + str(pref // 10).encode() + b"\x07example\x03com\x00"))
+    elif qtype == 65:
+        answers.append(_rr(65, ttl, b"\x00\x01\x00" + b"\x00\x01\x00\x06\x02h2\x02h3"))
+    rcode = 3 if (qtype == 12 and rng.random() < 0.4) else 0   # some PTRs don't exist
+    flags = struct.pack(">H", 0x8180 | rcode)
+    opt = b""
+    if arcount_q:
+        opt = b"\x00" + struct.pack(">HHIH", 41, 1232, 0, 0)
+    if rcode:
+        answers = []
+    hdr = qid + flags + struct.pack(">HHHH", 1, len(answers), 0, 1 if opt else 0)
+    return hdr + pkt[12:qend] + b"".join(answers) + opt, qname, qtype
 
 
 def run_udp_servers(dns_ip, dns_port, ntp_ip, ntp_port, dns_log, stop_evt, ready_evt):

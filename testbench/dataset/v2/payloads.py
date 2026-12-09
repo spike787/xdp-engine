@@ -250,8 +250,10 @@ def http_benign(rng, scenario, user_seed=0):
             reqs.append({"method": "GET", "path": p, "ua": ua, "think": rng.uniform(0.5, 2.0)})
     elif scenario == "health_check":
         ua = rng.choice(MONITOR_UAS)
-        reqs.append({"method": "GET", "path": rng.choice(["/healthz", "/readyz", "/", "/status"]),
-                     "ua": ua, "think": 0})
+        path = rng.choice(["/healthz", "/readyz", "/livez", "/", "/status", "/api/v1/health",
+                           "/api/v1/health?full=1", "/metrics", f"/product/{product_slug(rng.randint(1, 50))}",
+                           "/static/js/app." + rng.choice(ASSET_HASHES) + ".js"])
+        reqs.append({"method": rng.choice(["GET", "GET", "GET", "HEAD"]), "path": path, "ua": ua, "think": 0})
     else:
         raise ValueError(scenario)
     return reqs
@@ -610,18 +612,33 @@ def leaked_pairs(rng, n):
 # --------------------------------------------------------------------------
 # DNS
 # --------------------------------------------------------------------------
-_SITES = ["example", "shopfront", "newsdaily", "mailhub", "videostream", "mapsnow", "socialnet", "cloudapp",
-          "paygate", "docsly", "chatwave", "fontcdn", "adserve", "analytix", "weatherly", "sportzone",
-          "travelgo", "foodorder", "musicbox", "photostore", "codehost", "learnhub", "bankone", "insureco",
-          "jobboard", "realestate", "carmart", "gamehub", "streamtv", "podcastfm", "techblog", "devdocs",
-          "opensrc", "packagereg", "osupdates", "antivirus", "vpnservice", "timeserver", "captcha", "metrics"]
+_SYL = ["ra", "lo", "ne", "ki", "to", "va", "mi", "zen", "pix", "flo", "dat", "net", "ly", "io", "go", "bit",
+        "cor", "max", "sol", "ver", "nova", "hub", "box", "lab", "mint", "peak", "wave", "cloud", "shop", "mail",
+        "news", "pay", "map", "doc", "chat", "font", "ad", "stat", "sky", "game", "tube", "cast", "code", "learn",
+        "bank", "trip", "food", "home", "car", "job", "fit", "med", "edu", "sec", "dev", "app", "byte", "link"]
+
+
+def _make_sites(n=3000):
+    r = random.Random(20261209)
+    out, seen = [], set()
+    while len(out) < n:
+        s = "".join(r.choice(_SYL) for _ in range(r.choice([2, 2, 2, 3])))
+        if s not in seen and 4 <= len(s) <= 16:
+            seen.add(s)
+            out.append(s)
+    return out
+
+
+# A few thousand sites with skewed popularity: a handful of big sites get
+# most lookups, a long tail gets the rest (as in real resolver logs).
+_SITES = _make_sites()
 _SUBS = ["www", "www", "www", "api", "cdn", "img", "static", "m", "login", "auth", "mail", "smtp", "app",
          "assets", "media", "edge", "s3", "events", "telemetry", "push", "status", "docs", "help", "shop"]
 _TLDS = ["com", "com", "com", "net", "org", "io", "co", "in", "dev", "app"]
 
 
 def _benign_domain(rng):
-    site = rng.choice(_SITES)
+    site = _SITES[min(int(len(_SITES) * rng.random() ** 3), len(_SITES) - 1)]
     tld = _TLDS[sum(map(ord, site)) % len(_TLDS)]   # each site has one TLD, like a real domain
     sub = rng.choice(_SUBS)
     if rng.random() < 0.15:

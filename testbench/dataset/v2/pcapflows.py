@@ -69,7 +69,9 @@ def _ip(b):
 
 
 def iter_packets(path):
-    with open(path, "rb") as f:
+    import gzip
+    opener = gzip.open if path.endswith(".gz") else open
+    with opener(path, "rb") as f:
         gh = f.read(24)
         if len(gh) < 24:
             return
@@ -261,7 +263,11 @@ def build_flows(pcap_paths, on_flow):
 
 def pcap_files(outdir):
     files = glob.glob(os.path.join(outdir, "capture.pcap*"))
+    # prefer the compressed copy if both exist
+    if any(f.endswith(".gz") for f in files):
+        files = [f for f in files if f.endswith(".gz")]
+
     def order(p):
-        suf = p.rsplit("capture.pcap", 1)[1]
+        suf = p.rsplit("capture.pcap", 1)[1].replace(".gz", "")
         return int(suf) if suf.isdigit() else 0
     return sorted(files, key=order)

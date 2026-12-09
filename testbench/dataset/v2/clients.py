@@ -140,13 +140,28 @@ def _qname(domain):
 QTYPE_NAME = {1: "A", 28: "AAAA", 16: "TXT", 10: "NULL", 5: "CNAME", 15: "MX", 12: "PTR", 65: "HTTPS"}
 
 
-def dns_query(src_ip, dst_ip, port, qname, qtype, rng, timeout=2.0):
+def _edns_opt(profile, rng):
+    """EDNS0 OPT record, as most modern resolvers send. profile: 0 none,
+    1 udp 1232 (DNS flag day), 2 udp 4096, 3 udp 1232 + client cookie."""
+    if profile == 0:
+        return b"", 0
+    size = 4096 if profile == 2 else 1232
+    rdata = b""
+    if profile == 3:
+        rdata = struct.pack(">HH", 10, 8) + rng.getrandbits(64).to_bytes(8, "big")
+    return b"\x00" + struct.pack(">HHIH", 41, size, 0x8000 if rng.random() < 0.3 else 0, len(rdata)) + rdata, 1
+
+
+def dns_query(src_ip, dst_ip, port, qname, qtype, rng, timeout=2.0, edns=0):
     rec = {"proto": "UDP", "src_ip": src_ip, "dst_ip": dst_ip, "dst_port": port,
            "service": "dns", "dns_query": qname, "dns_record_type": QTYPE_NAME.get(qtype, str(qtype))}
     s, sport = _bound_socket(socket.SOCK_DGRAM, src_ip, timeout)
     rec["src_port"] = sport
     rec["t_start"] = time.time()
-    pkt = struct.pack(">HHHHHH", rng.getrandbits(16), 0x0100, 1, 0, 0, 0) + _qname(qname) + struct.pack(">HH", qtype, 1)
+    opt, arcount = _edns_opt(edns, rng)
+    flags = 0x0100 if rng.random() < 0.9 else 0x0120   # some stubs also set AD
+    pkt = (struct.pack(">HHHHHH", rng.getrandbits(16), flags, 1, 0, 0, arcount) + _qname(qname)
+           + struct.pack(">HH", qtype, 1) + opt)
     try:
         s.sendto(pkt, (dst_ip, port))
         s.recvfrom(4096)
@@ -276,7 +291,7 @@ def _zipf_pick(rng, items):
 # HTTP worker
 # --------------------------------------------------------------------------
 def run_http_worker(plan, ports, outdir, t0, stop_evt):
-    sch = Scheduler("http", plan, outdir, t0, stop_evt, pool_size=128)
+    sch = Scheduler("http", plan, outdir, t0, stop_evt, pool_size=256)
     srv, port = plan["servers"]["http"], ports["http"]
     pop = plan["population"]
 
@@ -326,7 +341,7 @@ def run_http_worker(plan, ports, outdir, t0, stop_evt):
 # SSH worker
 # --------------------------------------------------------------------------
 def run_ssh_worker(plan, ports, outdir, t0, stop_evt, iface="lo"):
-    sch = Scheduler("ssh", plan, outdir, t0, stop_evt, pool_size=48)
+    sch = Scheduler("ssh", plan, outdir, t0, stop_evt, pool_size=96)
     srv, port = plan["servers"]["ssh"], ports["ssh"]
     pop = plan["population"]
     mix = [("interactive_login", 61), ("password_typo", 18), ("automation", 17), ("office_nat", 4)]
@@ -420,8 +435,9 @@ def run_dns_worker(plan, ports, outdir, t0, stop_evt):
         k = min(rng.randint(1, 4), max_rows)  # a page load triggers a few lookups
         for j in range(k):
             q, qt = P.dns_benign(rng, scen)
-            sch.submit_at(start + j * rng.uniform(0.0, 0.2), lambda ip=ip, q=q, qt=qt, scen=scen, s=rng.getrandbits(32):
-                          sch.record(dns_query(ip, srv, port, q, qt, random.Random(s)), variant=scen))
+            edns = zlib.crc32(ip.encode()) % 4   # each client keeps its resolver's behaviour
+            sch.submit_at(start + j * rng.uniform(0.0, 0.2), lambda ip=ip, q=q, qt=qt, scen=scen, s=rng.getrandbits(32), e=edns:
+                          sch.record(dns_query(ip, srv, port, q, qt, random.Random(s), edns=e), variant=scen))
         return k
 
     def run_incident(inc):

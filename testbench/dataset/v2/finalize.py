@@ -439,6 +439,9 @@ def write_report(out, plan, run, rows, incidents, raw_alerts, alerts, have_engin
     L.append(f"- Packets captured: {fstats['packets']}; flows built: {fstats['flows']}; "
              f"flows not matched to any session or incident (left out): {sum(unmatched.values())}")
     L.append(f"- Client sessions with no captured flow (left out): {missing_sessions}")
+    nc = run.get("network_conditions") or {}
+    L.append(f"- Network conditions: MTU {nc.get('mtu', '-')}, {nc.get('offload', '-')}, "
+             f"latency per client group: {run.get('measured_rtt_ms', '-')} (measured round trip, ms)")
     cs = run.get("capture_stats", {})
     L.append(f"- Capture: {cs.get('packets_written', '-')} packets written; kernel socket drops: "
              f"{cs.get('socket_drops', '-')} (packets lost by the capture itself, should be 0)\n")

@@ -34,8 +34,12 @@ reserved for testing/documentation, so nothing reaches a real network.
 Install the tools once:
 
 ```bash
-sudo dnf install -y nmap tcpdump python3-paramiko
+sudo dnf install -y nmap tcpdump python3-paramiko ethtool iproute-tc kernel-modules-extra
 ```
+
+`kernel-modules-extra` provides `netem` (latency/jitter/loss). If dnf
+installs it for a newer kernel than the one you are running, reboot once.
+Without it the generator still runs, just without added latency, and says so.
 
 Terminal 1, start the engine in detect mode (it alerts and records what it
 would block, but does not block, so attacks are not cut short):
@@ -78,7 +82,7 @@ plan), `--no-engine` (generate without detection), `--skip-finalize`.
 | `manifest.json` | SHA-256 of every file and of the generator source, tool versions, kernel, git commit |
 | `plan.json` | the seeded plan: every incident, its variant, size, start time and source addresses |
 | `run_info.json` | when and where it ran, ports, engine mode, capture statistics |
-| `capture.pcap` | every packet of the run (open it in Wireshark or `tcpdump -r`) |
+| `capture.pcap.gz` | every packet of the run (Wireshark opens it directly; or `zcat capture.pcap.gz \| tcpdump -r -`) |
 | `sessions_*.csv`, `windows_*.csv` | each client's own record of what it did |
 | `ssh_auth.log`, `http_access.log`, `dns_queries.log` | the server logs (the engine read the first two live) |
 
@@ -142,9 +146,12 @@ held-out test set, run the generator again with a different `--seed`
 
 ## Known limits
 
-* All traffic shares one host and loopback, so latencies are tiny compared
-  with the internet. Byte counts, packet counts, flags, states and
-  payloads are real; timing features reflect a fast local network.
+* All traffic shares one host. During a run, loopback is given a 1500-byte
+  MTU with segmentation offload off (real packet sizes and counts) and,
+  with `netem`, internet-like latency, jitter and some loss per client
+  group (home ~40 ms, mobile ~120 ms with 0.5% loss, far ~240 ms, nearby
+  ~4 ms round trip). Everything is restored when the run ends. It is still
+  one machine: no routers, NAT or middleboxes in between.
 * HTTP clients send one request per connection (no keep-alive), so every
   HTTP request is its own row.
 * The SSH server is paramiko, not OpenSSH; the protocol exchange is real,

@@ -176,14 +176,14 @@ def build_plan(rows, attack_ratio, duration_s, seed):
     incidents.sort(key=lambda x: x["start"])
 
     # Benign populations (addresses never used by attackers).
-    n_users = max(200, benign_rows // 80)
+    n_users = max(300, benign_rows // 40)
     population = {
         "users": pool.take(n_users),
-        "monitors": pool.take(4),
-        "crawlers": pool.take(4),
-        "automation": pool.take(3),
+        "monitors": pool.take(10),
+        "crawlers": pool.take(12),
+        "automation": pool.take(6),
         "office_nat": pool.take(2),
-        "mail_servers": pool.take(3),
+        "mail_servers": pool.take(8),
     }
 
     return {

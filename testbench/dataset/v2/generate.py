@@ -78,7 +78,7 @@ def preflight(args):
     except ImportError:
         die("python3 paramiko is missing for root's python. Install: sudo dnf install -y python3-paramiko")
     free = shutil.disk_usage(os.path.dirname(os.path.abspath(args.out)) or ".").free
-    need = args.rows * 3000  # pcap + csvs, generous
+    need = args.rows * 9000  # uncompressed capture (~6 KB/row) + csvs + logs, while running
     if free < need:
         die(f"not enough disk space: {free / 1e9:.1f} GB free, about {need / 1e9:.1f} GB needed.")
     info = {"engine_mode": "none", "engine_db": None}
@@ -179,6 +179,8 @@ def main():
     ap.add_argument("--no-engine", action="store_true")
     ap.add_argument("--allow-enforce", action="store_true")
     ap.add_argument("--skip-finalize", action="store_true")
+    ap.add_argument("--no-netem", action="store_true",
+                    help="don't add internet-like latency/jitter/loss (MTU 1500 is still applied)")
     args = ap.parse_args()
     args.out = os.path.abspath(os.path.expanduser(args.out))
 
@@ -201,6 +203,22 @@ def main():
           f"{duration_s // 60} min, seed {args.seed}")
 
     added = setup_routes()
+    import netconditions
+    nc_state = os.path.join(args.out, ".netconditions_state.json")
+    want_netem = not args.no_netem and netconditions.ensure_modules()
+    if not args.no_netem and not want_netem:
+        print("[generate] WARNING: tc netem is not available, so there will be no internet-like latency.\n"
+              "  On Fedora install it and re-run:  sudo dnf install -y kernel-modules-extra\n"
+              "  (if dnf installs it for a newer kernel than the one running, reboot first)\n"
+              "  Continuing with MTU 1500 only.", flush=True)
+    nc_applied = netconditions.setup(nc_state) if want_netem else {}
+    if not want_netem:
+        nc_applied = netconditions.setup(nc_state)
+        netconditions._sh("tc qdisc del dev lo root")
+        nc_applied["netem"] = "not applied"
+    nc_rtt = netconditions.measure()
+    print(f"[generate] network: MTU {nc_applied.get('mtu')}, {nc_applied.get('offload')}; "
+          f"measured round trip per client group (ms): {nc_rtt}", flush=True)
     ctx = mp.get_context("fork")
     stop_evt = ctx.Event()
     procs = []
@@ -208,7 +226,7 @@ def main():
     cap = None
     run = {"started_iso": datetime.now(timezone.utc).isoformat(), "hostname": socket.gethostname(),
            "user": os.environ.get("SUDO_USER") or getpass.getuser(), "argv": sys.argv,
-           "tools": tool_versions(), **info}
+           "tools": tool_versions(), "network_conditions": nc_applied, "measured_rtt_ms": nc_rtt, **info}
     log_offsets = {p: (os.path.getsize(p) if os.path.exists(p) else 0) for p in (args.auth_log, args.access_log)}
     try:
         ports = pick_ports(plan)
@@ -284,6 +302,7 @@ def main():
             cap.join(timeout=30)
             run["capture_stats"] = st
             print(f"[generate] capture: {st}")
+        netconditions.teardown(nc_state)
         teardown_routes(added)
 
     # copy this run's part of the engine-tailed logs next to the data
@@ -295,6 +314,17 @@ def main():
                 shutil.copyfileobj(fi, fo)
     with open(os.path.join(args.out, "run_info.json"), "w") as f:
         json.dump(run, f, indent=1)
+
+    # The capture is large with a real 1500-byte MTU (about 6 KB per row) but
+    # compresses well. Wireshark opens .pcap.gz directly; for tcpdump use
+    # `zcat capture.pcap.gz | tcpdump -r -`.
+    pcap = os.path.join(args.out, "capture.pcap")
+    if os.path.exists(pcap):
+        print("[generate] compressing the packet capture...", flush=True)
+        import gzip
+        with open(pcap, "rb") as fi, gzip.open(pcap + ".gz", "wb", compresslevel=3) as fo:
+            shutil.copyfileobj(fi, fo, 8 << 20)
+        os.remove(pcap)
 
     if not args.skip_finalize:
         sys.argv = ["finalize.py", "--out", args.out]
