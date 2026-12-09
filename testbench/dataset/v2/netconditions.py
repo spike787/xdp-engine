@@ -27,12 +27,15 @@ import json
 import os
 import subprocess
 
+# `rate` keeps packets in order: netem with jitter but no rate lets packets
+# overtake each other, which caused spurious retransmissions and a reset at
+# the end of most connections (far more reordering than real paths show).
 GROUPS = [
     # (name, netem args)
-    ("home", "delay 20ms 6ms distribution normal"),
-    ("mobile", "delay 60ms 25ms distribution normal loss 0.5%"),
-    ("far", "delay 120ms 15ms distribution normal"),
-    ("near", "delay 2ms 1ms"),
+    ("home", "delay 20ms 6ms distribution normal rate 1gbit"),
+    ("mobile", "delay 60ms 25ms distribution normal loss 0.5% rate 1gbit"),
+    ("far", "delay 120ms 15ms distribution normal rate 1gbit"),
+    ("near", "delay 2ms 1ms rate 1gbit"),
 ]
 
 
