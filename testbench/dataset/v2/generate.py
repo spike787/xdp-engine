@@ -239,9 +239,14 @@ def main():
                                        os.path.join(args.out, "dns_queries.log"), stop_evt, ready[2])))
         for p in procs:
             p.start()
-        for e in ready:
-            if not e.wait(30):
+        deadline = time.time() + 30
+        while not all(e.is_set() for e in ready):
+            dead = [p.name for p in procs if not p.is_alive()]
+            if dead:
+                die(f"server process failed to start: {', '.join(dead)} (see the traceback above)")
+            if time.time() > deadline:
                 die("a server did not start within 30 s")
+            time.sleep(0.2)
         t0 = time.time() + 2.0
         run["t_start"] = t0
         for name, fn in (("http", clients.run_http_worker), ("ssh", clients.run_ssh_worker),

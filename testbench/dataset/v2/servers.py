@@ -24,6 +24,18 @@ from socketserver import ThreadingMixIn
 from payloads import USERNAMES, account_password, PAGES, ASSETS, API
 
 
+def open_append(path):
+    """Append to a log file the engine is tailing. Opens an existing file
+    WITHOUT O_CREAT: with fs.protected_regular=1 (Fedora's default), even
+    root may not O_CREAT-open a file owned by another user in a sticky,
+    world-writable directory like /tmp, and run_demo.sh hands its logs to
+    the invoking user."""
+    if os.path.exists(path):
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND)
+        return os.fdopen(fd, "a", buffering=1)
+    return open(path, "a", buffering=1)
+
+
 def _syslog_ts():
     return time.strftime("%b %d %H:%M:%S", time.localtime())
 
@@ -38,7 +50,7 @@ def run_ssh_server(ip, port, auth_log, server_log, stop_evt, ready_evt):
 
     host_key = paramiko.ECDSAKey.generate(bits=256)
     accounts = {u: account_password(u) for u in USERNAMES}
-    log_fh = open(auth_log, "a", buffering=1)
+    log_fh = open_append(auth_log)
     log_lock = threading.Lock()
     errlog = open(server_log, "a", buffering=1)
 
@@ -124,7 +136,7 @@ KNOWN = set(PAGES) | set(ASSETS) | set(API) | {"/robots.txt", "/sitemap.xml", "/
 
 
 def run_http_server(ip, port, access_log, stop_evt, ready_evt):
-    log_fh = open(access_log, "a", buffering=1)
+    log_fh = open_append(access_log)
     log_lock = threading.Lock()
 
     class H(BaseHTTPRequestHandler):
