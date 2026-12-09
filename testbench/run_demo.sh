@@ -142,6 +142,12 @@ start() {
         chown "$SUDO_USER" "$AUTH_LOG" "$ACCESS_LOG"
     fi
     rm -f engine.db engine.db-wal engine.db-shm
+    # Leftover spoof aliases from a previous run (start without stop) sit on
+    # $IFACE, and the engine auto-allowlists every address on its interface,
+    # so their traffic would skip detection entirely. Remove them first.
+    for ip in "$SPOOF_IP_5" "$SPOOF_IP_6" "$SPOOF_IP_7" "$SPOOF_IP_9"; do
+        ip addr del "$ip/8" dev lo >/dev/null 2>&1 || true
+    done
 
     echo "[demo] cleaning up any previous run on $IFACE..."
     # Kill stray processes from a previous attempt FIRST: bouncer-xdp's

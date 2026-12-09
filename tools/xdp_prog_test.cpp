@@ -459,6 +459,29 @@ int main() {
         check(sink.count_icmp == 0, "ICMP from allowlisted source: no ICMP event");
         bpf_map_delete_elem(allowed_fd, &ka);
     }
+
+    // --- port-scan detection still fires (regression guard) ---
+    {
+        drain();
+        int scans = 0;
+        for (int port = 1; port <= 20; port++) {
+            PktOpts o; o.src = "198.51.100.20";
+            auto pkt = make_pkt(o);
+            // patch dport in the TCP header: eth(14) + ip(20) + 2
+            pkt[14 + 20 + 2] = static_cast<std::uint8_t>(port >> 8);
+            pkt[14 + 20 + 3] = static_cast<std::uint8_t>(port & 0xff);
+            run(prog_fd, pkt);
+        }
+        struct ScanSink { int n = 0; } ss;
+        auto* rb2 = ring_buffer__new(events_fd, [](void* ctx, void* data, size_t len) -> int {
+            if (len >= sizeof(drop_event) && static_cast<drop_event*>(data)->reason == REASON_PORTSCAN)
+                static_cast<ScanSink*>(ctx)->n++;
+            return 0; }, &ss, nullptr);
+        ring_buffer__consume(rb2);
+        ring_buffer__free(rb2);
+        scans = ss.n;
+        check(scans == 1, "SYNs to 20 distinct ports from one source: exactly one PORTSCAN event");
+    }
     ring_buffer__free(rb);
 
     bpf_object__close(obj);
