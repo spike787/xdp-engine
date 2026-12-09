@@ -70,7 +70,14 @@ public:
     // sanitize_utf8 since every value here comes from attacker-reachable
     // log content - and returns true. Leaves `out` untouched on failure
     // (no partial fill).
+    // Lines longer than this are skipped without matching. libstdc++'s
+    // std::regex recurses per character and overflows the stack somewhere
+    // past ~50KB, which would take the whole engine down; syslog and nginx
+    // both cap their own lines well below this anyway.
+    static constexpr std::size_t kMaxLineLength = 16384;
+
     bool parse(const std::string& line, std::unordered_map<std::string, std::string>& out) const {
+        if (line.size() > kMaxLineLength) return false;
         std::smatch m;
         if (!std::regex_search(line, m, pattern_)) return false;
 

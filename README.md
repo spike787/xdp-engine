@@ -103,7 +103,10 @@ order — each later step depends on the one before it.
 cd dashboard && python3 app.py
 ```
 
-Open `http://127.0.0.1:5000/?showcase=1`. The mode badge in the top right
+Open `http://127.0.0.1:5000/?showcase=1`. The dashboard has no login, so
+it listens on `127.0.0.1` only; from another machine use an SSH tunnel
+(`ssh -L 5000:127.0.0.1:5000 <host>`), or set `DASHBOARD_HOST=0.0.0.0` if
+you accept exposing it on the LAN. The mode badge in the top right
 shows **Loading Mode…** until the engine connects, then switches to
 **Detect** (blue) or **Enforce** (red) depending on how the engine was
 started. Below it: a live packet-drop counter and rate meter, currently
@@ -128,6 +131,10 @@ clean it up, and the two alternative bouncers (`bouncer-nft`,
 ```bash
 LOCAL_API_TOKEN=your-secret ./local-api engine.db 8088
 ```
+
+It listens on `127.0.0.1:8088`. For bouncers on other hosts, add
+`LOCAL_API_BIND=0.0.0.0` (a token is then mandatory); see
+[Local API](docs/local-api.md).
 
 **4. The engine itself:**
 

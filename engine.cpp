@@ -19,6 +19,7 @@
 #include <sys/stat.h>
 #include <sys/utsname.h>
 #include <sys/un.h>
+#include <utmpx.h>
 #include <ifaddrs.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -44,6 +45,7 @@
 #include "rule_engine.h"
 #include "storage.h"
 #include "playbook_runner.h"
+#include "ban_guard.h"
 #include "notifier.h"
 #include "http_detector.h"
 #include "log_tailer.h"
@@ -445,7 +447,7 @@ private:
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::cerr << "Usage: sudo " << argv[0] << " <iface> [--enforce] [--allow IP]... [--ttl S] [--threshold N] [--window S] [--auth-log P] [--access-log P]\n";
+        std::cerr << "Usage: sudo " << argv[0] << " <iface> [--enforce] [--allow IP]... [--never-block IP]... [--ttl S] [--threshold N] [--window S] [--auth-log P] [--access-log P]\n";
         std::cerr << "       sudo " << argv[0] << " cleanup <iface>\n";
         std::cerr << "       sudo " << argv[0] << " reset\n";
         std::cerr << "       sudo " << argv[0] << " report\n";
@@ -490,6 +492,7 @@ int main(int argc, char** argv) {
     add_iface_ips(allow, iface);
     add_gateway_ips(allow);
 
+    std::unordered_set<std::uint32_t> extra_never_block;
     std::atomic<bool> enforce_mode{false};
     int ttl = 600;
     int threshold = 5;
@@ -505,6 +508,9 @@ int main(int argc, char** argv) {
         std::string_view arg{argv[i]};
         if (arg == "--allow" && i + 1 < argc) {
             if (auto ip = parse_ipv4_local(argv[++i])) allow.insert(*ip);
+        } else if (arg == "--never-block" && i + 1 < argc) {
+            if (auto ip = parse_ipv4_local(argv[++i])) extra_never_block.insert(*ip);
+            else std::cerr << "WARN: --never-block ignoring invalid IPv4 address " << argv[i] << "\n";
         } else if (arg == "--enforce") {
             enforce_mode = true;
         } else if (arg == "--ttl" && i + 1 < argc) {
@@ -597,6 +603,37 @@ int main(int argc, char** argv) {
 
     if (!all_pass) return 1;
 
+    // Never-block: everything on the kernel allowlist, plus addresses a
+    // spoofed packet would most like to get us to block. These are not
+    // added to the kernel allowlist itself, which would also exempt them
+    // from XDP rate limiting.
+    std::unordered_set<std::uint32_t> never_block = allow;
+    never_block.insert(extra_never_block.begin(), extra_never_block.end());
+    {
+        // systemd-resolved points /etc/resolv.conf at its 127.0.0.53 stub;
+        // the real upstream resolvers are in its own resolv.conf.
+        for (const char* path : {"/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"}) {
+            std::ifstream resolv(path);
+            for (auto ip : parse_resolv_conf_nameservers(resolv)) never_block.insert(ip);
+        }
+        // Remote hosts of logged-in sessions (usually the operator starting
+        // the engine over SSH). utmp only lists sessions that passed
+        // authentication, unlike /proc/net/tcp, which would also hand an
+        // attacker mid-brute-force a free pass.
+        setutxent();
+        while (struct utmpx* u = getutxent()) {
+            if (u->ut_type != USER_PROCESS || u->ut_addr_v6[0] == 0) continue;
+            // IPv4 sessions keep the address in the first word; IPv6 ones
+            // fill the rest, and are out of scope here (ADR-0008).
+            if (u->ut_addr_v6[1] || u->ut_addr_v6[2] || u->ut_addr_v6[3]) continue;
+            never_block.insert(static_cast<std::uint32_t>(u->ut_addr_v6[0]));
+        }
+        endutxent();
+        for (const char* var : {"SSH_CONNECTION", "SSH_CLIENT"}) {
+            if (auto ip = parse_ssh_connection_env(std::getenv(var))) never_block.insert(*ip);
+        }
+    }
+
     std::string mode_str = enforce_mode ? "ENFORCE" : "DETECT";
 
     std::cout << "=== ENGINE STARTUP BANNER ===\n";
@@ -610,6 +647,8 @@ int main(int argc, char** argv) {
     std::cout << "Access Log:" << access_log << "\n";
     std::cout << "Allowed:   ";
     for (auto ip : allow) std::cout << ip_to_string(ip) << " ";
+    std::cout << "\nNeverBlock:";
+    for (auto ip : never_block) std::cout << " " << ip_to_string(ip);
     std::cout << "\nDashboard: http://127.0.0.1:5000/?showcase=1\n";
     std::cout << "=============================\n";
     
@@ -689,6 +728,10 @@ int main(int argc, char** argv) {
         };
         
         PlaybookRunner runner{"playbooks.yaml", "known_ips.txt", "blocklist.txt", block_cb, record_cb, notify_cb, off_cb, rec_off_cb};
+
+        // Never-block list (ban_guard.h), handed over before any watcher
+        // thread starts.
+        for (std::uint32_t ip : never_block) runner.ban_guard().add_never_block(ip);
         
         EventCallback on_event = [&](const Event& e) {
             if (e.type == "ssh_failed") {

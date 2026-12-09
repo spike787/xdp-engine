@@ -2,12 +2,19 @@
 # /var/log/auth.log), loaded by SshDetector (engine.cpp) via LogParser
 # (log_parser.h). See docs/adr/0003-staged-parser-pipeline.md.
 #
-# This is a direct, verbatim lift of what used to be a hardcoded
-# std::regex inside SshDetector::handle_line - the matching behavior is
-# unchanged, only where the pattern lives has moved.
+# Anchored to the end of the line on purpose. sshd logs an invalid
+# username verbatim, spaces included, so an attacker can try the user
+#   "x from 192.0.2.53 port 1 ssh2"
+# and get the line
+#   Failed password for invalid user x from 192.0.2.53 port 1 ssh2 from <real ip> port 5555 ssh2
+# The old unanchored pattern with (\S+) for the user matched the first
+# "from ... port ... ssh2" and blamed 192.0.2.53, an address the attacker
+# picked. sshd always writes the real client address last, so: the user
+# is (.+) (greedy, so it swallows any injected text) and the
+# "from <ip> port <n> ssh2" has to be the very end of the line.
 name: ssh-auth-failed-password
 source: ssh_log
-pattern: 'Failed password for (?:invalid user )?(\S+) from (\d{1,3}(?:\.\d{1,3}){3}) port \d+ ssh2'
+pattern: 'Failed password for (?:invalid user )?(.+) from (\d{1,3}(?:\.\d{1,3}){3}) port \d+ ssh2\s*$'
 fields:
   - name: user
     group: 1

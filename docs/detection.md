@@ -14,7 +14,10 @@ under `parsers/s01-parse/`, not hardcoded in C++ — see
 
 - **`parsers/s01-parse/ssh-auth.yaml`** — matches `Failed password for ...`
   lines from `/var/log/secure`/`/var/log/auth.log`, extracting `user` and
-  `ip`.
+  `ip`. The pattern is anchored to the end of the line, because sshd logs
+  an invalid username verbatim: an unanchored pattern let a username like
+  `x from 192.0.2.53 port 1 ssh2` make the engine blame an address the
+  attacker chose. sshd always writes the real client address last.
 - **`parsers/s01-parse/nginx-access.yaml`** — matches nginx's combined log
   format, extracting `ip`, `path` (URL-decoded), and `user_agent`.
 
@@ -23,7 +26,7 @@ A parser file looks like this:
 ```yaml
 name: ssh-auth-failed-password
 source: ssh_log
-pattern: 'Failed password for (?:invalid user )?(\S+) from (\d{1,3}(?:\.\d{1,3}){3}) port \d+ ssh2'
+pattern: 'Failed password for (?:invalid user )?(.+) from (\d{1,3}(?:\.\d{1,3}){3}) port \d+ ssh2\s*$'
 fields:
   - name: user
     group: 1          # 1-based regex capture group
@@ -156,3 +159,36 @@ asserting it in prose. Not part of `all`/`test`, same reasoning as
 See also: [Testing & attack simulation](testing.md) for exercising this
 pipeline end to end, and the [main README](../README.md) for build
 instructions.
+
+## Spoofable signals and BanGuard
+
+Some event types come from a single packet with no handshake, so their
+source address can be forged: `port_scan`, `icmp_seen`,
+`rate_limit_exceeded` and `xdp_drop`. A rule is *spoofable* when it relies
+only on those (set `spoofable: true|false` in `rules.yaml` to override; a
+sequence rule is spoofable only if every step is). `SCAN_THEN_BRUTE` is
+not, because its `ssh_failed` step needs a completed TCP connection.
+
+`PlaybookRunner` passes every automatic block through `BanGuard`
+(`ban_guard.h`) first:
+
+1. **Never-block list.** Loopback, the interface's own addresses, the
+   default gateway, IPv4 nameservers from `/etc/resolv.conf` and
+   `/run/systemd/resolve/resolv.conf`, the remote hosts of SSH sessions
+   logged in when the engine starts (from utmp), and `--allow` /
+   `--never-block` addresses. Held in engine memory, so `unallow` can't
+   remove an entry, and not added to the kernel allowlist, so these
+   addresses don't skip XDP rate limiting.
+2. **Scoring for spoofable alerts.** Each adds 1 to the source's score
+   (10-minute window). Under 3, nothing is blocked. At 3 or more the block
+   lasts at most 60s, is not recorded as an offense (no ladder
+   escalation), and counts against a separate budget of 10 spoofable
+   blocks per minute, so spoofed scans can't use up the global
+   20-per-minute cap that real blocks rely on.
+3. **Per-/24 cap.** At most 8 automatic blocks per /24 in 10 minutes.
+
+Skipped blocks show in the engine log as `result=skipped: <reason>`
+(`never-block`, `scored (n/3)`, `spoof ratecap`, `subnet cap`), and are
+recorded in the actions table with that reason instead of `block`.
+Manual `block` commands are not affected. The thresholds are the defaults
+in `BanGuardConfig`.

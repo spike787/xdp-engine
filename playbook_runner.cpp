@@ -83,7 +83,17 @@ void PlaybookRunner::execute(Alert& alert) {
     if (last_run_.count(run_key) > 0 && (now - last_run_[run_key]) < std::chrono::seconds(60)) {
         return; // Cooldown active
     }
+    if (last_run_.size() > 50000) {
+        // A spoofed flood creates one key per forged source; drop the ones
+        // whose cooldown is already over so this can't grow without bound.
+        for (auto r = last_run_.begin(); r != last_run_.end();) {
+            r = (now - r->second) >= std::chrono::seconds(60) ? last_run_.erase(r) : std::next(r);
+        }
+    }
     last_run_[run_key] = now;
+    // What the record step writes: stays "block" unless BanGuard said no,
+    // so a scored-only spoofed scan doesn't show up as a block.
+    std::string record_action = "block";
 
     for (const auto& step : it->second) {
         std::string result = "ok";
@@ -104,26 +114,40 @@ void PlaybookRunner::execute(Alert& alert) {
                 break; // Pause playbook
             }
 
-            // Check rate cap
-            while (!recent_blocks_.empty() && (now - recent_blocks_.front()) > std::chrono::seconds(60)) {
-                recent_blocks_.pop_front();
+            // BanGuard first (ban_guard.h): never-block list, then scoring
+            // for spoofable alerts, then the per-/24 cap.
+            int requested = alert.block_seconds;
+            int count = 0;
+            if (!alert.spoofable) {
+                count = offense_cb_ ? offense_cb_(alert.src_ip) : 0;
+                // A known-malicious IP (from enrichment) starts at the top tier.
+                if (alert.label == "in_public_blocklist") count = 2;
+                const auto& ladder = ladders_[alert.rule];
+                if (!ladder.empty()) {
+                    int max_idx = static_cast<int>(ladder.size()) - 1;
+                    requested = ladder[std::min(count, max_idx)];
+                }
             }
-            if (recent_blocks_.size() >= 20) {
+
+            BanDecision guard = guard_.evaluate(alert.src_ip, alert.spoofable, requested, now);
+            if (!alert.spoofable) {
+                while (!recent_blocks_.empty() && (now - recent_blocks_.front()) > std::chrono::seconds(60)) {
+                    recent_blocks_.pop_front();
+                }
+            }
+
+            if (guard.verdict != BanVerdict::Block) {
+                result = std::string("skipped: ") + ban_verdict_name(guard.verdict);
+                record_action = std::string("skipped: ") + ban_verdict_name(guard.verdict);
+                if (guard.verdict == BanVerdict::ScoreOnly) {
+                    result += " (" + std::to_string(guard.score) + "/" +
+                              std::to_string(guard_.config().spoofable_score_threshold) + ")";
+                }
+            } else if (!alert.spoofable && recent_blocks_.size() >= 20) {
                 std::cout << "[PLAYBOOK] rate cap exceeded, pausing blocks" << std::endl;
                 result = "skipped: ratecap";
             } else if (block_cb_) {
-                int count = offense_cb_ ? offense_cb_(alert.src_ip) : 0;
-                
-                // If it's a known malicious IP (from enrichment, maybe), we can skip to highest tier later.
-                // For now, just use the ladder.
-                if (alert.label == "in_public_blocklist") {
-                    count = 2;
-                }
-                
-                int max_idx = ladders_[alert.rule].size() - 1;
-                int idx = std::min(count, max_idx);
-                int duration = ladders_[alert.rule].empty() ? alert.block_seconds : ladders_[alert.rule][idx];
-                
+                int duration = guard.block_seconds;
                 int cb_res = block_cb_(alert.src_ip, alert.rule, duration);
                 if (cb_res == 1) {
                     result = "skipped: allowlisted/dry-run";
@@ -132,17 +156,25 @@ void PlaybookRunner::execute(Alert& alert) {
                     std::cout << "[PLAYBOOK] " << alert.rule << " step=" << step << " result=" << result << std::endl;
                     break; // Stop on failed block
                 } else {
-                    recent_blocks_.push_back(now);
-                    if (record_offense_cb_) record_offense_cb_(alert.src_ip);
-                    std::cout << "[ESCALATE] " << alert.src_ip << " offense=" << (count + 1) << " block=" << duration << "\n";
+                    guard_.record_block(alert.src_ip, alert.spoofable, now);
                     alert.block_seconds = duration; // Update for record step
+                    if (alert.spoofable) {
+                        // Short, unescalated: a forged source must not
+                        // climb the ladder for a later real offense.
+                        std::cout << "[SCORED] " << alert.src_ip << " spoofable score=" << guard.score
+                                  << " short block=" << duration << "\n";
+                    } else {
+                        recent_blocks_.push_back(now);
+                        if (record_offense_cb_) record_offense_cb_(alert.src_ip);
+                        std::cout << "[ESCALATE] " << alert.src_ip << " offense=" << (count + 1) << " block=" << duration << "\n";
+                    }
                 }
             }
         } else if (step == "notify") {
             if (notify_cb_) notify_cb_(alert);
         } else if (step == "record") {
             if (record_cb_) {
-                ActionRecord act{alert.ts_iso, alert.src_ip, "block", alert.rule};
+                ActionRecord act{alert.ts_iso, alert.src_ip, record_action, alert.rule};
                 record_cb_(act);
             }
         }

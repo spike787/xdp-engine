@@ -67,6 +67,11 @@
   mitre: T1046
   action: block
   block_seconds: 300
+  # A SYN needs no handshake, so the source can be forged. Spoofable
+  # alerts only add to the source's score in ban_guard.h and at most cause
+  # a short block; this is also the default for port_scan, so the line is
+  # here for readability.
+  spoofable: true
 
 # icmp_seen events were already being emitted by bouncer-xdp's kernel-side
 # ICMP telemetry (xdp_prog.bpf.c's icmp_state map, rate-limited to at most
@@ -84,6 +89,7 @@
   mitre: T1595.001
   action: block
   block_seconds: 300
+  spoofable: true
 
 - name: SCAN_THEN_BRUTE
   type: sequence
