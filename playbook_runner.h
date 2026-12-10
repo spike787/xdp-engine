@@ -36,6 +36,15 @@ public:
     // before any thread calls execute().
     BanGuard& ban_guard() { return guard_; }
 
+    // rule name -> steps, as loaded (for the config cross-check).
+    const std::unordered_map<std::string, std::vector<std::string>>& playbooks() const { return playbooks_; }
+
+    // Block length for this alert at this offense count. With no explicit
+    // `ladder:` in the playbook, the ladder is the rule's block_seconds
+    // times 1, 6 and 144 (600 s gives the old 10 min / 1 h / 24 h).
+    int ladder_seconds(const Alert& alert, int offense_count) const;
+    static constexpr int kLadderMultipliers[3] = {1, 6, 144};
+
 private:
     struct Pending {
         Alert alert;

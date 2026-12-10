@@ -50,6 +50,7 @@
 #include "http_detector.h"
 #include "log_tailer.h"
 #include "journal_tailer.h"
+#include "config_check.h"
 #include "log_parser.h"
 #include "event_time.h"
 #include "text_util.h"
@@ -457,6 +458,64 @@ private:
     std::unique_ptr<JournalTailer> journal_;
 };
 
+// `engine --check-config [rules.yaml] [playbooks.yaml]`: loads and checks
+// everything the engine would load, without root, BPF or the database.
+static int check_config(const std::string& rules_path, const std::string& playbooks_path) {
+    int problems = 0;
+    auto fail = [&](const std::string& m) {
+        std::cout << "ERROR: " << m << "\n";
+        std::size_t listed = 0;
+        for (std::size_t pos = m.find("\n  "); pos != std::string::npos; pos = m.find("\n  ", pos + 1)) listed++;
+        problems += listed ? static_cast<int>(listed) : 1;
+    };
+    std::unique_ptr<RuleEngine> rules;
+    std::unique_ptr<PlaybookRunner> playbooks;
+    try {
+        rules = std::make_unique<RuleEngine>(rules_path);
+        std::cout << "ok: " << rules_path << " (" << rules->get_rules().size() << " rules)\n";
+    } catch (const std::exception& e) { fail(e.what()); }
+    try {
+        playbooks = std::make_unique<PlaybookRunner>(playbooks_path, "/dev/null", "/dev/null", nullptr, nullptr,
+                                                     nullptr, nullptr, nullptr);
+        std::cout << "ok: " << playbooks_path << " (" << playbooks->playbooks().size() << " playbooks)\n";
+    } catch (const std::exception& e) { fail(e.what()); }
+    for (const char* parser : {"parsers/s01-parse/ssh-auth.yaml", "parsers/s01-parse/nginx-access.yaml"}) {
+        try {
+            LogParser p(parser);
+            std::cout << "ok: " << parser << " (" << p.pattern_count() << " patterns)\n";
+            if (std::string(parser).find("ssh") != std::string::npos) {
+                const auto& known = known_event_types();
+                for (const auto& t : p.emit_types()) {
+                    if (std::find(known.begin(), known.end(), t) == known.end()) {
+                        fail(std::string(parser) + ": emit_type '" + t + "' is not a known event type");
+                    }
+                }
+            }
+        } catch (const std::exception& e) { fail(std::string(parser) + ": " + e.what()); }
+    }
+    if (rules && playbooks) {
+        auto report = cross_check_config(*rules, *playbooks);
+        for (const auto& w : report.warnings) std::cout << "warning: " << w << "\n";
+        for (const auto& e : report.errors) fail(e);
+        for (const auto& r : rules->get_rules()) {
+            std::cout << "  " << r.name << ": " << r.action;
+            if (r.action == "block" && r.spoofable) {
+                std::cout << ", scored first (source can be forged), then at most "
+                          << playbooks->ban_guard().config().spoofable_max_block_seconds << "s, never escalated";
+            } else if (r.action == "block") {
+                Alert a;
+                a.rule = r.name;
+                a.block_seconds = r.block_seconds;
+                std::cout << " " << playbooks->ladder_seconds(a, 0) << "s, then " << playbooks->ladder_seconds(a, 1)
+                          << "s, then " << playbooks->ladder_seconds(a, 2) << "s";
+            }
+            std::cout << "\n";
+        }
+    }
+    std::cout << (problems ? "config has " + std::to_string(problems) + " problem(s)\n" : std::string("config OK\n"));
+    return problems ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
     // Everything the engine creates (engine.db, report.md, exports) holds
     // attacker IPs, usernames and block decisions: owner read/write, group
@@ -468,10 +527,15 @@ int main(int argc, char** argv) {
         std::cerr << "       sudo " << argv[0] << " cleanup <iface>\n";
         std::cerr << "       sudo " << argv[0] << " reset\n";
         std::cerr << "       sudo " << argv[0] << " report\n";
+        std::cerr << "       " << argv[0] << " --check-config [rules.yaml] [playbooks.yaml]\n";
         return 1;
     }
 
     std::string cmd_or_iface = argv[1];
+
+    if (cmd_or_iface == "--check-config" || cmd_or_iface == "check-config") {
+        return check_config(argc > 2 ? argv[2] : "rules.yaml", argc > 3 ? argv[3] : "playbooks.yaml");
+    }
 
     if (cmd_or_iface == "cleanup") {
         // ADR-0002: engine no longer loads/attaches the XDP program - bouncer-xdp
@@ -758,6 +822,15 @@ int main(int argc, char** argv) {
         };
         
         PlaybookRunner runner{"playbooks.yaml", "known_ips.txt", "blocklist.txt", block_cb, record_cb, notify_cb, off_cb, rec_off_cb};
+        {
+            auto report = cross_check_config(rule_engine, runner);
+            for (const auto& w : report.warnings) std::cerr << "[warn] config: " << w << "\n";
+            if (!report.errors.empty()) {
+                std::string msg = "config cross-check failed (run ./engine --check-config):";
+                for (const auto& e : report.errors) msg += "\n  " + e;
+                throw std::runtime_error(msg);
+            }
+        }
 
         // Never-block list (ban_guard.h), handed over before any watcher
         // thread starts.

@@ -41,6 +41,7 @@ Alert make_alert(const std::string& ip) {
     Alert a;
     a.rule = "R";
     a.src_ip = ip;
+    a.action = "block";
     a.block_seconds = 600;
     a.spoofable = false;
     a.ts_iso = "2026-01-01T00:00:00Z";

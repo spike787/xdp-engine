@@ -4,57 +4,160 @@
 #include <arpa/inet.h>
 #include <algorithm>
 #include <iostream>
+#include <regex>
+#include <stdexcept>
 #include "event_time.h"
+
+const std::vector<std::string>& known_event_types() {
+    // Every Event::type something in the engine can emit. Rules may only
+    // match these; a typo would otherwise be a rule that never fires.
+    // tests/test_config_check.cpp keeps this in step with the parsers.
+    static const std::vector<std::string> types = {
+        // parsers/s01-parse/ssh-auth.yaml
+        "ssh_failed", "ssh_invalid_user", "ssh_max_auth", "ssh_preauth_close", "ssh_pam_failure", "ssh_success",
+        // http_classifier.h
+        "http_sqli", "http_traversal", "http_scanner",
+        // XDP ring buffer (engine.cpp)
+        "port_scan", "icmp_seen", "rate_limit_exceeded", "xdp_drop",
+    };
+    return types;
+}
+
+namespace {
+bool is_known_event_type(const std::string& t) {
+    const auto& k = known_event_types();
+    return std::find(k.begin(), k.end(), t) != k.end();
+}
+}  // namespace
 
 RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per_rule)
     : max_tracked_(max_tracked_per_rule ? max_tracked_per_rule : kDefaultMaxTrackedPerRule) {
-    YAML::Node config = YAML::LoadFile(yaml_path);
+    // Every problem in the file is collected and reported together, so one
+    // run of `engine --check-config` shows all of them (review F38).
+    YAML::Node config;
+    try {
+        config = YAML::LoadFile(yaml_path);
+    } catch (const YAML::Exception& ex) {
+        throw std::runtime_error(yaml_path + ": " + ex.what());
+    }
+    if (!config.IsSequence()) throw std::runtime_error(yaml_path + ": expected a list of rules");
+
+    static const std::unordered_set<std::string> allowed_keys = {
+        "name", "type", "match_type", "threshold", "window_seconds", "steps", "within_seconds", "severity",
+        "mitre", "action", "block_seconds", "approval", "patterns", "spoofable"};
+    static const std::unordered_set<std::string> severities = {"low", "medium", "high", "critical"};
+
+    std::vector<std::string> errors;
+    std::unordered_set<std::string> names;
+    int index = 0;
     for (const auto& node : config) {
-        RuleDef r;
-        r.name = node["name"].as<std::string>();
-        if (node["type"]) r.type = node["type"].as<std::string>();
-        if (node["match_type"]) r.match_type = node["match_type"].as<std::string>();
-        
-        if (r.type == "threshold") {
-            r.threshold = node["threshold"].as<std::size_t>();
-            r.window = std::chrono::seconds(node["window_seconds"].as<int>());
-        } else if (r.type == "sequence") {
-            r.steps = node["steps"].as<std::vector<std::string>>();
-            r.window = std::chrono::seconds(node["within_seconds"].as<int>());
-            
-            static const std::unordered_set<std::string> valid = {"port_scan", "ssh_failed", "http_traversal", "http_sqli", "http_scanner"};
-            for (const auto& step : r.steps) {
-                if (valid.find(step) == valid.end()) {
-                    throw std::runtime_error("Unknown step: " + step);
+        index++;
+        std::string where = yaml_path + " rule #" + std::to_string(index);
+        auto err = [&](const std::string& m) { errors.push_back(where + ": " + m); };
+        if (!node.IsMap()) { err("expected a map"); continue; }
+        try {
+            RuleDef r;
+            if (!node["name"] || node["name"].as<std::string>().empty()) { err("missing name"); continue; }
+            r.name = node["name"].as<std::string>();
+            where += " (" + r.name + ")";
+            if (!names.insert(r.name).second) err("duplicate rule name");
+            for (const auto& kv : node) {
+                const std::string key = kv.first.as<std::string>();
+                if (!allowed_keys.count(key)) err("unknown key '" + key + "'");
+            }
+
+            r.type = node["type"] ? node["type"].as<std::string>() : "threshold";
+            if (r.type == "threshold") {
+                if (!node["match_type"]) err("threshold rule needs match_type");
+                else {
+                    r.match_type = node["match_type"].as<std::string>();
+                    if (!is_known_event_type(r.match_type)) err("unknown match_type '" + r.match_type + "'");
+                }
+                if (!node["threshold"]) err("threshold rule needs threshold");
+                else {
+                    long long t = node["threshold"].as<long long>();
+                    if (t < 1) err("threshold must be at least 1");
+                    else r.threshold = static_cast<std::size_t>(t);
+                }
+                if (!node["window_seconds"]) err("threshold rule needs window_seconds");
+                else {
+                    int w = node["window_seconds"].as<int>();
+                    if (w < 1) err("window_seconds must be at least 1");
+                    r.window = std::chrono::seconds(w);
+                }
+                if (r.match_type.rfind("http_", 0) == 0 && !node["patterns"]) {
+                    err(r.match_type + " rule needs patterns (the HTTP classifier matches only these)");
+                }
+            } else if (r.type == "sequence") {
+                if (!node["steps"]) err("sequence rule needs steps");
+                else {
+                    r.steps = node["steps"].as<std::vector<std::string>>();
+                    if (r.steps.size() < 2) err("sequence rule needs at least 2 steps");
+                    for (const auto& step : r.steps) {
+                        if (!is_known_event_type(step)) err("Unknown step: " + step);
+                    }
+                }
+                if (!node["within_seconds"]) err("sequence rule needs within_seconds");
+                else {
+                    int w = node["within_seconds"].as<int>();
+                    if (w < 1) err("within_seconds must be at least 1");
+                    r.window = std::chrono::seconds(w);
+                }
+            } else {
+                err("unknown type '" + r.type + "' (threshold or sequence)");
+            }
+
+            if (!node["severity"]) err("missing severity");
+            else {
+                r.severity = node["severity"].as<std::string>();
+                if (!severities.count(r.severity)) err("severity must be low, medium, high or critical");
+            }
+
+            if (node["mitre"]) {
+                if (node["mitre"].IsSequence()) r.mitre = node["mitre"].as<std::vector<std::string>>();
+                else r.mitre.push_back(node["mitre"].as<std::string>());
+            }
+
+            // action decides whether the playbook's block step runs at all;
+            // block_seconds is the first rung of the escalation ladder.
+            r.action = node["action"] ? node["action"].as<std::string>() : "alert";
+            if (r.action != "alert" && r.action != "block") err("action must be alert or block");
+            r.block_seconds = node["block_seconds"] ? node["block_seconds"].as<int>() : 0;
+            if (r.action == "block" && r.block_seconds <= 0) err("action: block needs block_seconds > 0");
+            if (r.block_seconds < 0) err("block_seconds cannot be negative");
+
+            if (node["approval"]) r.requires_approval = node["approval"].as<bool>();
+            if (node["patterns"]) {
+                r.patterns = node["patterns"].as<std::vector<std::string>>();
+                for (const auto& pat : r.patterns) {
+                    try {
+                        std::regex test(pat, std::regex::icase);
+                    } catch (const std::regex_error&) {
+                        err("pattern is not a valid regex: " + pat);
+                    }
                 }
             }
-        }
-        
-        r.severity = node["severity"].as<std::string>();
-        
-        if (node["mitre"].IsSequence()) {
-            r.mitre = node["mitre"].as<std::vector<std::string>>();
-        } else {
-            r.mitre.push_back(node["mitre"].as<std::string>());
-        }
-        
-        r.action = node["action"].as<std::string>();
-        r.block_seconds = node["block_seconds"] ? node["block_seconds"].as<int>() : 0;
-        if (node["approval"]) r.requires_approval = node["approval"].as<bool>();
-        if (node["patterns"]) r.patterns = node["patterns"].as<std::vector<std::string>>();
 
-        if (node["spoofable"]) {
-            r.spoofable = node["spoofable"].as<bool>();
-        } else if (r.type == "sequence") {
-            // A sequence is only as forgeable as its strongest step: one
-            // handshake-backed step (e.g. ssh_failed) makes it real.
-            r.spoofable = !r.steps.empty();
-            for (const auto& step : r.steps) r.spoofable = r.spoofable && is_spoofable_event_type(step);
-        } else {
-            r.spoofable = is_spoofable_event_type(r.match_type);
+            if (node["spoofable"]) {
+                r.spoofable = node["spoofable"].as<bool>();
+            } else if (r.type == "sequence") {
+                // A sequence is only as forgeable as its strongest step: one
+                // handshake-backed step (e.g. ssh_failed) makes it real.
+                r.spoofable = !r.steps.empty();
+                for (const auto& step : r.steps) r.spoofable = r.spoofable && is_spoofable_event_type(step);
+            } else {
+                r.spoofable = is_spoofable_event_type(r.match_type);
+            }
+
+            rules_.push_back(r);
+        } catch (const YAML::Exception& ex) {
+            err(std::string("bad value: ") + ex.what());
         }
-        
-        rules_.push_back(r);
+    }
+    if (!errors.empty()) {
+        std::string msg = "invalid rules config:";
+        for (const auto& e : errors) msg += "\n  " + e;
+        throw std::runtime_error(msg);
     }
 }
 

@@ -121,6 +121,11 @@ public:
     const std::string& emit_type() const { return patterns_.front().emit_type; }
     int severity() const { return severity_; }
     std::size_t pattern_count() const { return patterns_.size(); }
+    std::vector<std::string> emit_types() const {
+        std::vector<std::string> out;
+        for (const auto& p : patterns_) out.push_back(p.emit_type);
+        return out;
+    }
 
 private:
     struct Pattern {

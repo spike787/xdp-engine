@@ -70,6 +70,9 @@ struct RuleDef {
 // Event types produced from a single packet with no handshake, so the
 // source address is whatever the sender put in the IP header. Everything
 // else (ssh_failed, http_*) comes from a completed TCP connection.
+// Every event type the engine can emit (what rules may match).
+const std::vector<std::string>& known_event_types();
+
 bool is_spoofable_event_type(const std::string& type);
 
 class RuleEngine {
