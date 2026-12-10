@@ -5,6 +5,7 @@
 #include <unistd.h>
 #include <chrono>
 #include <filesystem>
+#include <mutex>
 #include <fstream>
 #include <thread>
 #include <vector>
@@ -168,10 +169,13 @@ TEST(JournalTailer, FollowsJournalctlAndResumesFromSavedCursor) {
     }
     fs::permissions(fake, fs::perms::owner_all);
     auto run_once = [&](std::vector<std::string>& got) {
-        JournalTailer jt([&](const std::string& l) { got.push_back(l); }, t.state(), {"sshd"}, fake);
+        std::mutex mu;
+        JournalTailer jt([&](const std::string& l) { std::lock_guard<std::mutex> g(mu); got.push_back(l); },
+                         t.state(), {"sshd"}, fake);
         std::stop_source ss;
         std::thread th([&] { jt.run(ss.get_token()); });
-        for (int i = 0; i < 50 && got.empty(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        auto have_line = [&] { std::lock_guard<std::mutex> g(mu); return !got.empty(); };
+        for (int i = 0; i < 50 && !have_line(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
         ss.request_stop();
         th.join();
     };
