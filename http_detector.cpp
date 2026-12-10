@@ -12,8 +12,9 @@ static bool is_valid_ip(const std::string& ip) {
     return inet_pton(AF_INET, ip.c_str(), &addr) == 1;
 }
 
-HttpDetector::HttpDetector(const std::string& log_file, const RuleEngine& rule_engine, EventCallback cb)
-    : log_file_{log_file}, cb_{std::move(cb)}, classifier_(rule_engine) {
+HttpDetector::HttpDetector(const std::string& log_file, const RuleEngine& rule_engine, EventCallback cb,
+                           std::string state_dir)
+    : log_file_{log_file}, state_dir_{std::move(state_dir)}, cb_{std::move(cb)}, classifier_(rule_engine) {
     watcher_ = std::jthread([this](std::stop_token st) { watch_loop(st); });
 }
 
@@ -27,7 +28,7 @@ HttpDetector::~HttpDetector() {
 void HttpDetector::watch_loop(std::stop_token st) {
     LogTailer tailer(log_file_, [this](const std::string& line) {
         try { process_line(line); } catch(const std::exception& e) { static auto last_warn = std::chrono::steady_clock::time_point{}; auto now = std::chrono::steady_clock::now(); if (now - last_warn > std::chrono::seconds(5)) { std::cerr << "[WARN] Exception in http_detector: " << e.what() << "\n"; last_warn = now; } }
-    });
+    }, state_dir_);
     tailer.run(st);
 }
 

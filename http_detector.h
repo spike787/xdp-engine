@@ -16,7 +16,8 @@
 class HttpDetector {
 public:
     using EventCallback = std::function<void(const Event&)>;
-    HttpDetector(const std::string& log_file, const RuleEngine& rule_engine, EventCallback cb);
+    HttpDetector(const std::string& log_file, const RuleEngine& rule_engine, EventCallback cb,
+                 std::string state_dir = "");
     ~HttpDetector();
 
     void process_line(const std::string& line);
@@ -30,6 +31,7 @@ private:
     void watch_loop(std::stop_token st);
 
     std::string log_file_;
+    std::string state_dir_;
     EventCallback cb_;
 
     // Envelope parsing (ip/path/user_agent extraction) moved to

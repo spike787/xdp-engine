@@ -49,6 +49,7 @@
 #include "notifier.h"
 #include "http_detector.h"
 #include "log_tailer.h"
+#include "journal_tailer.h"
 #include "log_parser.h"
 #include "event_time.h"
 #include "text_util.h"
@@ -413,12 +414,20 @@ public:
     // The envelope regex used to be hardcoded right here; it now lives in
     // parsers/s01-parse/ssh-auth.yaml (see docs/adr/0003-staged-parser-
     // pipeline.md) and is loaded through LogParser instead.
-    SshDetector(std::string path, EventCallback cb)
+    // `path` is a log file, or "journald" to read sshd's journal entries.
+    // `state_dir` (may be empty) keeps the read position across restarts.
+    SshDetector(std::string path, EventCallback cb, std::string state_dir = "")
         : cb_(std::move(cb)),
-          parser_("parsers/s01-parse/ssh-auth.yaml"),
-          tailer_(std::move(path), [this](const std::string& line) { handle_line(line); }) {}
+          parser_("parsers/s01-parse/ssh-auth.yaml") {
+        auto on_line = [this](const std::string& line) { handle_line(line); };
+        if (path == "journald") journal_ = std::make_unique<JournalTailer>(on_line, state_dir);
+        else tailer_ = std::make_unique<LogTailer>(std::move(path), on_line, state_dir);
+    }
 
-    void run(std::stop_token st) { tailer_.run(st); }
+    void run(std::stop_token st) {
+        if (journal_) journal_->run(st);
+        else tailer_->run(st);
+    }
 
 private:
     void handle_line(const std::string& line) {
@@ -444,7 +453,8 @@ private:
     }
     EventCallback cb_;
     LogParser parser_;
-    LogTailer tailer_;
+    std::unique_ptr<LogTailer> tailer_;
+    std::unique_ptr<JournalTailer> journal_;
 };
 
 int main(int argc, char** argv) {
@@ -454,7 +464,7 @@ int main(int argc, char** argv) {
     umask(027);
 
     if (argc < 2) {
-        std::cerr << "Usage: sudo " << argv[0] << " <iface> [--enforce] [--allow IP]... [--never-block IP]... [--ttl S] [--threshold N] [--window S] [--auth-log P] [--access-log P]\n";
+        std::cerr << "Usage: sudo " << argv[0] << " <iface> [--enforce] [--allow IP]... [--never-block IP]... [--ttl S] [--threshold N] [--window S] [--auth-log P|journald] [--access-log P] [--state-dir D]\n";
         std::cerr << "       sudo " << argv[0] << " cleanup <iface>\n";
         std::cerr << "       sudo " << argv[0] << " reset\n";
         std::cerr << "       sudo " << argv[0] << " report\n";
@@ -504,7 +514,10 @@ int main(int argc, char** argv) {
     int window = 60;
     std::string auth_log;
     if (access("/var/log/secure", R_OK) == 0) auth_log = "/var/log/secure";
-    else auth_log = "/var/log/auth.log";
+    else if (access("/var/log/auth.log", R_OK) == 0) auth_log = "/var/log/auth.log";
+    else auth_log = "journald";  // sshd logging only to the systemd journal
+    // Where log read positions are kept across restarts (review F23).
+    std::string state_dir = "state";
     std::string access_log = "/var/log/nginx/access.log";
 
     use_color = isatty(STDOUT_FILENO);
@@ -526,6 +539,8 @@ int main(int argc, char** argv) {
             window = std::stoi(argv[++i]);
         } else if (arg == "--auth-log" && i + 1 < argc) {
             auth_log = argv[++i];
+        } else if (arg == "--state-dir" && i + 1 < argc) {
+            state_dir = argv[++i];
         } else if (arg == "--access-log" && i + 1 < argc) {
             access_log = argv[++i];
         }
@@ -557,8 +572,19 @@ int main(int argc, char** argv) {
     if (check_process("rsyslogd")) std::cout << "PASS: rsyslogd is running\n";
     else std::cout << "WARN: rsyslogd not running (journal-only setups do not populate /var/log by default)\n";
 
-    if (access(auth_log.c_str(), R_OK) == 0) std::cout << "PASS: " << auth_log << " readable\n";
-    else check_fail(auth_log + " not readable. Fix: ensure rsyslog is logging auth authpriv to it");
+    if (auth_log == "journald") {
+        if (system("command -v journalctl >/dev/null 2>&1") == 0) std::cout << "PASS: reading sshd from journald\n";
+        else check_fail("--auth-log journald but journalctl is not installed");
+    } else if (access(auth_log.c_str(), R_OK) == 0) {
+        std::cout << "PASS: " << auth_log << " readable\n";
+    } else {
+        check_fail(auth_log + " not readable. Fix: ensure rsyslog is logging auth authpriv to it, or use --auth-log journald");
+    }
+    if (!state_dir.empty()) {
+        if (mkdir(state_dir.c_str(), 0700) != 0 && errno != EEXIST) {
+            check_fail("cannot create state dir " + state_dir + " (log positions won't survive restarts)");
+        }
+    }
 
     if (access(access_log.c_str(), R_OK) == 0) std::cout << "PASS: " << access_log << " readable\n";
     else std::cout << "WARN: " << access_log << " not readable\n";
@@ -758,7 +784,7 @@ int main(int argc, char** argv) {
             }
         };
 
-        SshDetector detector{auth_log, on_event};
+        SshDetector detector{auth_log, on_event, state_dir};
         std::jthread watcher{[&detector](std::stop_token st) { detector.run(st); }};
         
         // HttpDetector's own constructor already starts its watch_loop() on an
@@ -767,7 +793,7 @@ int main(int argc, char** argv) {
         // at this call site too, which meant every HTTP access-log line was
         // tailed and processed twice concurrently, by two separate LogTailer
         // instances racing on the same file, doubling every HTTP-driven alert.
-        HttpDetector http_detector{access_log, rule_engine, on_event};
+        HttpDetector http_detector{access_log, rule_engine, on_event, state_dir};
 
         auto handle_event = [](void* ctx, void* data, size_t size) -> int {
             if (size < sizeof(drop_event)) return 0;

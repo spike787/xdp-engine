@@ -105,7 +105,7 @@ TEST(SshParserCoverage, RecognisesEveryRelevantSshdLine) {
         ASSERT_TRUE(p.parse_line(c.line, r, T0)) << c.line;
         EXPECT_EQ(r.emit_type, c.type) << c.line;
         EXPECT_EQ(r.fields["ip"], c.ip) << c.line;
-        if (c.user) EXPECT_EQ(r.fields["user"], c.user) << c.line;
+        if (c.user) { EXPECT_EQ(r.fields["user"], c.user) << c.line; }
         EXPECT_GT(r.event_time_ms, 0) << c.line;
     }
     ParsedLine r;
