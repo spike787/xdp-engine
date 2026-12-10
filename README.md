@@ -68,7 +68,7 @@ and [`ROADMAP.md`](ROADMAP.md) for where this project is headed next
 
 ```bash
 sudo dnf install -y clang llvm libbpf-devel elfutils-libelf-devel \
-    sqlite-devel yaml-cpp-devel libcurl-devel gtest-devel python3-flask make gcc-c++
+    sqlite-devel yaml-cpp-devel libcurl-devel gtest-devel re2-devel python3-flask make gcc-c++
 ```
 
 ### Ubuntu / Debian
@@ -76,7 +76,7 @@ sudo dnf install -y clang llvm libbpf-devel elfutils-libelf-devel \
 ```bash
 sudo apt update
 sudo apt install -y clang llvm libbpf-dev libelf-dev libsqlite3-dev \
-    libyaml-cpp-dev libcurl4-openssl-dev libgtest-dev python3-flask make g++
+    libyaml-cpp-dev libcurl4-openssl-dev libgtest-dev libre2-dev python3-flask make g++
 ```
 
 ## Building
@@ -151,7 +151,8 @@ Useful options:
 
 - `./engine --check-config` checks `rules.yaml`, `playbooks.yaml` and the
   parsers (no root needed) and prints each rule's block lengths.
-- `--auth-log PATH|journald` and `--access-log PATH` pick the logs to read;
+- `--auth-log PATH|journald`, `--access-log PATH` and `--dns-log PATH`
+  (optional, dnsmasq query log) pick the logs to read;
   `--state-dir DIR` (default `./state`) keeps read positions across restarts.
 - `--log-level debug|info|warn|error` and `--log-format text|json`. Every
   line is flushed as it's written; with `json`, stdout is one JSON object
