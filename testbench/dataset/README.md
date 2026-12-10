@@ -1,5 +1,11 @@
 # Real-traffic detection-evaluation dataset
 
+> **Newer generator:** `v2/` builds a much larger dataset (default 500,000
+> rows) with one row per real connection measured from captured packets,
+> incident-level labels (`incident_id`, `attack_variant`), hard negatives,
+> and live-engine scoring. See [`v2/README.md`](v2/README.md). This page
+> documents the original pipeline.
+
 Replaces `synthetic_network_attack_logs.csv` (AI-generated, 100 rows, no
 real system behind it) with a real, labeled, flow-level dataset generated
 by actually running real traffic against real services and the real
