@@ -19,6 +19,8 @@ const std::vector<std::string>& known_event_types() {
         "http_sqli", "http_xss", "http_traversal", "http_scanner",
         // http_events.h, one per access-log line (not stored), for rate and 404 rules
         "http_request",
+        // http_events.h, a request with protocol/encoding oddities, scored
+        "http_anomaly",
         // XDP ring buffer (engine.cpp)
         "port_scan", "icmp_seen", "rate_limit_exceeded", "xdp_drop",
     };
@@ -47,7 +49,7 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
     static const std::unordered_set<std::string> allowed_keys = {
         "name", "type", "match_type", "threshold", "window_seconds", "steps", "within_seconds", "severity",
         "mitre", "action", "block_seconds", "approval", "patterns", "spoofable", "group_by", "distinct",
-        "detail_contains", "status", "cooldown_seconds", "reset_on"};
+        "detail_contains", "status", "cooldown_seconds", "reset_on", "sum"};
     static const std::unordered_set<std::string> severities = {"low", "medium", "high", "critical"};
 
     std::vector<std::string> errors;
@@ -113,6 +115,11 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
                     int c = node["cooldown_seconds"].as<int>();
                     if (c < 0) err("cooldown_seconds can't be negative");
                     r.cooldown_ms = static_cast<int64_t>(c) * 1000;
+                }
+                if (node["sum"]) {
+                    if (node["sum"].as<std::string>() != "score") err("sum: the only value is score");
+                    r.sum_score = true;
+                    if (node["distinct"]) err("sum and distinct can't be combined");
                 }
                 if (node["reset_on"]) {
                     r.reset_on = node["reset_on"].IsSequence() ? node["reset_on"].as<std::vector<std::string>>()
@@ -259,6 +266,8 @@ std::vector<Alert> RuleEngine::process(const Event& e) {
                 if (w != windows_.end()) w->second.erase(k);
                 auto d = distinct_.find(rule.name);
                 if (d != distinct_.end()) d->second.erase(k);
+                auto sc = scored_.find(rule.name);
+                if (sc != scored_.end()) sc->second.erase(k);
                 continue;
             }
             if (rule.match_type != e.type) continue;
@@ -276,7 +285,32 @@ std::vector<Alert> RuleEngine::process(const Event& e) {
                 }
             }
             bool fire = false;
-            if (rule.distinct.empty()) {
+            if (rule.sum_score) {
+                auto& key_map = scored_[rule.name];
+                auto it = key_map.find(key);
+                if (it == key_map.end()) {
+                    if (key_map.size() >= max_tracked_) {
+                        sweep_locked(watermark_ms_);
+                        if (key_map.size() >= max_tracked_) { overflow_++; continue; }
+                    }
+                    it = key_map.emplace(key, std::vector<std::pair<int64_t, int>>{}).first;
+                }
+                auto& v = it->second;
+                std::pair<int64_t, int> item{t, std::max(0, e.score)};
+                v.insert(std::upper_bound(v.begin(), v.end(), item,
+                                          [](const auto& a, const auto& b) { return a.first < b.first; }),
+                         item);
+                const int64_t newest = v.back().first;
+                v.erase(v.begin(), std::find_if(v.begin(), v.end(), [&](const auto& x) { return x.first >= newest - win; }));
+                long long total = 0;
+                for (const auto& x : v) total += x.second;
+                if (total >= static_cast<long long>(rule.threshold)) {
+                    fire = true;
+                    key_map.erase(it);
+                } else if (v.size() > 4096) {
+                    v.erase(v.begin(), v.end() - 4096);  // bound memory; total is then a lower bound
+                }
+            } else if (rule.distinct.empty()) {
                 auto& ip_map = windows_[rule.name];
                 auto it = ip_map.find(key);
                 if (it == ip_map.end()) {
@@ -372,6 +406,12 @@ void RuleEngine::sweep_locked(int64_t now_ms) {
                     else ++it;
                 }
             }
+            auto sc = scored_.find(rule.name);
+            if (sc != scored_.end()) {
+                for (auto it = sc->second.begin(); it != sc->second.end();) {
+                    it = (it->second.empty() || now_ms - it->second.back().first > win) ? sc->second.erase(it) : std::next(it);
+                }
+            }
             auto d = distinct_.find(rule.name);
             if (d != distinct_.end()) {
                 for (auto it = d->second.begin(); it != d->second.end();) {
@@ -403,6 +443,7 @@ std::size_t RuleEngine::tracked_sources() {
     for (const auto& [_, m] : windows_) n += m.size();
     for (const auto& [_, m] : seq_states_) n += m.size();
     for (const auto& [_, m] : distinct_) n += m.size();
+    for (const auto& [_, m] : scored_) n += m.size();
     return n;
 }
 

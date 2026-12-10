@@ -77,6 +77,9 @@ struct RuleDef {
     //   reset_on   event types that clear this key's count (a successful
     //              login ends a run of a user's typos)
     std::vector<std::string> reset_on;
+    //   sum: score   the threshold is on the sum of the events' scores in
+    //                the window, not on how many there were
+    bool sum_score = false;
 
     // For sequence rules
     std::vector<std::string> steps;
@@ -123,6 +126,8 @@ private:
     std::unordered_map<std::string, std::unordered_map<std::string, std::vector<int64_t>>> windows_;
     // distinct rules: rule -> key -> value -> last seen
     std::unordered_map<std::string, std::unordered_map<std::string, std::unordered_map<std::string, int64_t>>> distinct_;
+    // `sum: score` rules: rule -> key -> (time, score), sorted by time
+    std::unordered_map<std::string, std::unordered_map<std::string, std::vector<std::pair<int64_t, int>>>> scored_;
     // rule -> key -> no alerts before this time
     std::unordered_map<std::string, std::unordered_map<std::string, int64_t>> cooldowns_;
 

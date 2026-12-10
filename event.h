@@ -26,6 +26,8 @@ struct Event {
     // false: feeds the rule engine but is not stored or printed (one
     // http_request event per access-log line would swamp the events table).
     bool persist = true;
+    // Points this event adds to rules with `sum: score` (anomaly scoring).
+    int score = 1;
 
     nlohmann::json to_json() const {
         return nlohmann::json{

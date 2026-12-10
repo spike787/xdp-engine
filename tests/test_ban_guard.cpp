@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include <gtest/gtest.h>
+#include <fstream>
+#include <unistd.h>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -177,8 +179,19 @@ namespace {
 struct RunnerHarness {
     std::vector<std::pair<std::string, int>> blocks;
     std::vector<ActionRecord> actions;
+    // Its own playbooks: PORT_SCAN is alert-only in the shipped config, but
+    // a block step for it is what exercises BanGuard's spoofable scoring.
+    static std::string playbook_path() {
+        static std::string p = [] {
+            std::string path = "/tmp/banguard_playbooks_" + std::to_string(getpid()) + ".yaml";
+            std::ofstream(path) << "PORT_SCAN:\n  - step: block\n  - step: record\n"
+                                   "SSH_BRUTE_FORCE:\n  - step: block\n  - step: record\n";
+            return path;
+        }();
+        return p;
+    }
     PlaybookRunner runner{
-        "playbooks.yaml", "/nonexistent/known_ips.txt", "/nonexistent/blocklist.txt",
+        playbook_path(), "/nonexistent/known_ips.txt", "/nonexistent/blocklist.txt",
         [this](const std::string& ip, const std::string&, int secs) {
             blocks.emplace_back(ip, secs);
             return 0;

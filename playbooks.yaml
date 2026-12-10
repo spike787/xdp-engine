@@ -40,12 +40,10 @@ HTTP_SCANNER:
 
 PORT_SCAN:
   - step: enrich
-  - step: block
   - step: record
 
 ICMP_SWEEP:
   - step: enrich
-  - step: block
   - step: record
 
 SCAN_THEN_BRUTE:
@@ -67,5 +65,10 @@ HTTP_RECON:
 HTTP_FLOOD:
   - step: enrich
   - step: block
+  - step: notify
+  - step: record
+
+HTTP_ANOMALY:
+  - step: enrich
   - step: notify
   - step: record

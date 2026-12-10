@@ -238,7 +238,7 @@ run_scenario() {
             cat testbench/logs/04_path_traversal.log >> "$ACCESS_LOG"
             ;;
         5)
-            echo "[demo] Scenario 5: port scan (PORT_SCAN - expect a fire + kernel enforcement)"
+            echo "[demo] Scenario 5: port scan (PORT_SCAN - expect an alert; no block, the source can be forged)"
             ensure_spoof_alias "$SPOOF_IP_5"
             sudo ./testbench/lab_scenarios/port_scan.sh "$TARGET" "$SPOOF_IP_5" "$IFACE"
             ;;
@@ -274,7 +274,7 @@ run_scenario() {
             cat testbench/logs/08_web_scanner.log >> "$ACCESS_LOG"
             ;;
         9)
-            echo "[demo] Scenario 9: ICMP sweep (ICMP_SWEEP - expect a fire, takes ~18s)"
+            echo "[demo] Scenario 9: ICMP sweep (ICMP_SWEEP - expect an alert, takes ~18s; no block)"
             ensure_spoof_alias "$SPOOF_IP_9"
             sudo ./testbench/lab_scenarios/icmp_sweep.sh "$TARGET" "$SPOOF_IP_9"
             ;;

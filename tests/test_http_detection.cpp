@@ -294,3 +294,30 @@ TEST(RuleOptions, ResetOnClearsTheCount) {
     re->process(ev("ssh_failed", "10.0.0.1", T + 4000));
     EXPECT_EQ(re->process(ev("ssh_failed", "10.0.0.1", T + 5000)).size(), 1u);
 }
+
+TEST(RuleOptions, SumOfScores) {
+    auto re = engine_with(
+        "- {name: ANOM, type: threshold, match_type: http_anomaly, sum: score, threshold: 10, window_seconds: 60,"
+        " severity: medium, action: alert}\n");
+    Event e = ev("http_anomaly", "10.0.0.1", T);
+    e.score = 4;
+    EXPECT_TRUE(re->process(e).empty());
+    e.event_time_ms = T + 1000;
+    EXPECT_TRUE(re->process(e).empty());  // 8
+    e.event_time_ms = T + 120000;         // the first two have aged out
+    EXPECT_TRUE(re->process(e).empty());
+    e.event_time_ms = T + 121000;
+    EXPECT_TRUE(re->process(e).empty());  // 8 again
+    e.event_time_ms = T + 122000;
+    EXPECT_EQ(re->process(e).size(), 1u); // 12
+}
+
+TEST(HttpAnomaly, ScoresOddRequestsNotNormalOnes) {
+    EXPECT_EQ(http_anomaly_score(make_http_request("GET", "/index.html?a=1", 200, "Mozilla/5.0", "-")).first, 0);
+    auto [s1, why1] = http_anomaly_score(make_http_request("GET", "/a/%252e%252e/%c0%ae/x", 404, "", "-"));
+    EXPECT_GE(s1, 3 + 5 + 2);
+    EXPECT_NE(why1.find("double encoding"), std::string::npos);
+    EXPECT_NE(why1.find("overlong UTF-8"), std::string::npos);
+    EXPECT_NE(why1.find("no User-Agent"), std::string::npos);
+    EXPECT_EQ(http_anomaly_score(make_http_request("TRACE", "/", 405, "curl/8", "-")).first, 3 + 1);
+}

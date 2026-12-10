@@ -35,6 +35,32 @@ inline Event event_from_typed_line(const ParsedLine& p, const std::string& sourc
     return e;
 }
 
+// Points for things ordinary clients almost never do. Each is weak alone;
+// a source that keeps doing them is probing or evading (HTTP_ANOMALY sums
+// these per source).
+inline std::pair<int, std::string> http_anomaly_score(const HttpRequest& r) {
+    int score = 0;
+    std::string why;
+    auto add = [&](int pts, const char* what) {
+        score += pts;
+        if (!why.empty()) why += ", ";
+        why += what;
+    };
+    if (r.extra_decode_layers >= 1) add(3, "double encoding");
+    if (r.overlong_utf8) add(5, "overlong UTF-8");
+    if (r.null_byte) add(5, "NUL byte");
+    if (r.backslash) add(2, "backslash");
+    if (r.bad_encoding) add(2, "invalid % encoding");
+    static const char* kNormalMethods[] = {"GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"};
+    bool normal_method = false;
+    for (const char* m : kNormalMethods) normal_method = normal_method || r.method == m;
+    if (!normal_method) add(3, "unusual method");
+    if (r.user_agent.empty() || r.user_agent == "-") add(2, "no User-Agent");
+    if (r.status == 400 || r.status == 405 || r.status == 414 || r.status == 431) add(1, "rejected by the server");
+    if (r.query.size() > 1024) add(1, "very long query");
+    return {score, why};
+}
+
 // `fallback_ms` is used when the line has no parseable time.
 inline std::vector<Event> http_events_from_line(const ParsedLine& p, const HttpClassifier& classifier,
                                                 const std::string& source, int64_t fallback_ms,
@@ -70,6 +96,16 @@ inline std::vector<Event> http_events_from_line(const ParsedLine& p, const HttpC
         e.detail = f.where + (f.detail.empty() ? "" : ": " + f.detail);
         if (e.detail.size() > 200) e.detail.resize(200);
         events.push_back(std::move(e));
+    }
+    if (classifier.enabled("http_anomaly")) {
+        auto [score, why] = http_anomaly_score(req);
+        if (score > 0) {
+            Event e = base("http_anomaly");
+            e.score = score;
+            e.detail = why;
+            e.persist = false;
+            events.push_back(std::move(e));
+        }
     }
     if (classifier.enabled("http_request")) {
         // Every request, for rate and 404 rules; not stored.
