@@ -50,6 +50,7 @@
 #include "http_detector.h"
 #include "log_tailer.h"
 #include "log_parser.h"
+#include "event_time.h"
 #include "text_util.h"
 #include "utils.h"
 
@@ -421,20 +422,23 @@ public:
 
 private:
     void handle_line(const std::string& line) {
-        std::unordered_map<std::string, std::string> fields;
-        if (!parser_.parse(line, fields)) return;
+        ParsedLine p;
+        if (!parser_.parse_line(line, p)) return;
 
-        auto ip_it = fields.find("ip");
-        if (ip_it == fields.end() || !parse_ipv4_local(ip_it->second)) return;
+        auto ip_it = p.fields.find("ip");
+        // IPv4 only for now (IPv6 parity is a later phase): v6 sources parse
+        // but are not turned into events.
+        if (ip_it == p.fields.end() || !parse_ipv4_local(ip_it->second)) return;
 
         Event e;
-        e.ts_iso = get_iso_time_str();
+        e.event_time_ms = p.event_time_ms > 0 ? p.event_time_ms : evtime::now_ms();
+        e.ts_iso = evtime::to_iso(e.event_time_ms);
         e.source = parser_.source();
-        e.type = parser_.emit_type();
+        e.type = p.emit_type;
         e.src_ip = ip_it->second;
-        auto user_it = fields.find("user");
-        e.user = (user_it != fields.end()) ? sanitize_utf8(user_it->second, kDisplayFieldCap) : "";
-        e.severity = parser_.severity();
+        auto user_it = p.fields.find("user");
+        e.user = (user_it != p.fields.end()) ? sanitize_utf8(user_it->second, kDisplayFieldCap) : "";
+        e.severity = p.severity;
 
         if (cb_) cb_(e);
     }
@@ -736,6 +740,8 @@ int main(int argc, char** argv) {
         EventCallback on_event = [&](const Event& e) {
             if (e.type == "ssh_failed") {
                 print_log("[AUTH]", "SSH failure from " + e.src_ip + " (" + e.user + ")", "\x1b[33m");
+            } else if (e.type == "ssh_invalid_user" || e.type == "ssh_max_auth") {
+                print_log("[AUTH]", e.type + " from " + e.src_ip + " (" + e.user + ")", "\x1b[33m");
             } else if (e.type == "port_scan") {
                 print_log("[SCAN]", "Port scan from " + e.src_ip, "\x1b[33m");
             } else if (e.type.find("http_") == 0) {
@@ -778,7 +784,11 @@ int main(int argc, char** argv) {
             }
             auto* on_event_ptr = static_cast<EventCallback*>(ctx);
             Event e;
-            e.ts_iso = get_iso_time_str();
+            // Kernel timestamps are monotonic (bpf_ktime_get_ns); the ring
+            // buffer is drained within milliseconds, so wall-clock now is
+            // the event time to well within rule resolution.
+            e.event_time_ms = evtime::now_ms();
+            e.ts_iso = evtime::to_iso(e.event_time_ms);
             e.source = "xdp";
             if (d->reason == REASON_RATELIMIT) e.type = "rate_limit_exceeded";
             else if (d->reason == REASON_PORTSCAN) e.type = "port_scan";

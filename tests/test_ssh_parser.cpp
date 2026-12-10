@@ -63,9 +63,15 @@ TEST(SshParserTest, UsernameCannotForgeSourceIp) {
 TEST(SshParserTest, FakeFailureEmbeddedInAnotherMessageIsIgnored) {
     std::unordered_map<std::string, std::string> f;
     // sshd logs "Invalid user <name> from <ip> port <n>" for unknown users; the
-    // name here smuggles in a complete fake "Failed password" record.
-    EXPECT_FALSE(parse_ssh(
-        "Nov 29 10:00:00 host sshd[1]: Invalid user Failed password for root from 8.8.8.8 port 1 ssh2 from 203.0.113.50 port 40000", f));
+    // name here smuggles in a complete fake "Failed password" record. It must
+    // be read as what it is - an invalid-user record from the real source -
+    // never as a failed login from 8.8.8.8.
+    static LogParser parser("parsers/s01-parse/ssh-auth.yaml");
+    ParsedLine p;
+    ASSERT_TRUE(parser.parse_line(
+        "Nov 29 10:00:00 host sshd[1]: Invalid user Failed password for root from 8.8.8.8 port 1 ssh2 from 203.0.113.50 port 40000", p));
+    EXPECT_EQ(p.emit_type, "ssh_invalid_user");
+    EXPECT_EQ(p.fields["ip"], "203.0.113.50");
     EXPECT_FALSE(parse_ssh(
         "Nov 29 10:00:00 host cron[7]: note Failed password for root from 8.8.8.8 port 1 ssh2", f));
     EXPECT_FALSE(parse_ssh("Failed password for root from 8.8.8.8 port 1 ssh2", f));

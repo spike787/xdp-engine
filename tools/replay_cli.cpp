@@ -85,6 +85,7 @@ int main(int argc, char** argv) {
             out["lines_read"] = result.lines_read;
             out["lines_matched"] = result.lines_matched;
             if (needs_classifier) out["lines_classified"] = result.lines_classified;
+            out["lines_without_time"] = result.lines_without_time;
             out["alert_count"] = result.alerts.size();
             nlohmann::json alerts = nlohmann::json::array();
             for (const auto& a : result.alerts) alerts.push_back(a.to_json());
@@ -98,6 +99,10 @@ int main(int argc, char** argv) {
             if (needs_classifier) {
                 std::cout << "  lines classified: " << result.lines_classified
                           << " (matched an http_traversal/http_sqli/http_scanner pattern)\n";
+            }
+            if (result.lines_without_time > 0) {
+                std::cout << "  lines without a parseable timestamp: " << result.lines_without_time
+                          << " (timed by the replay clock instead)\n";
             }
             std::cout << "  alerts fired:     " << result.alerts.size() << "\n";
             for (const auto& a : result.alerts) {

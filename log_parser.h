@@ -2,6 +2,7 @@
 #ifndef LOG_PARSER_H
 #define LOG_PARSER_H
 
+#include <cstdint>
 #include <regex>
 #include <stdexcept>
 #include <string>
@@ -10,28 +11,45 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include "event_time.h"
 #include "text_util.h"
 
-// Phase 2 of ROADMAP.md ("detection content as data"): before this, the
-// line-format regex for each log source (the nginx combined-log pattern in
-// http_detector.cpp, the "Failed password" pattern in engine.cpp's
-// SshDetector) was hardcoded in C++. Adding a new log source meant a
-// rebuild. LogParser moves that specific step - raw line in, named fields
-// out - into a versioned YAML file instead.
+// LogParser: raw log line in, event type + named fields + event time out.
+// The line formats live in YAML files under parsers/ instead of C++ (see
+// docs/adr/0003-staged-parser-pipeline.md).
 //
-// Deliberately narrow scope: a LogParser only replaces *envelope* parsing
-// (recognizing a line belongs to this source and extracting named fields
-// by regex capture group). What happens with those fields afterwards -
-// e.g. HttpDetector testing `path`/`user_agent` against the
-// http_traversal/http_sqli/http_scanner pattern lists - is unchanged,
-// because that classification data already lived in rules.yaml as data
-// before this phase. Duplicating those patterns into parser YAML too
-// would just create a second, driftable source of truth for the same
-// thing, not actually unlock anything new.
+// A parser file holds either one pattern (the original format):
+//
+//   name: ...  source: ...  emit_type: ssh_failed  severity: 3
+//   pattern: '...'
+//   fields: [{name: ip, group: 2}, ...]
+//
+// or several, tried in order, each emitting its own event type:
+//
+//   name: ...  source: ...  severity: 3
+//   timestamp: {field: ts, format: auto}     # optional, see event_time.h
+//   patterns:
+//     - name: failed
+//       emit_type: ssh_failed
+//       pattern: '...'
+//       fields: [...]
+//
+// If a `ts` field (or the field named under `timestamp:`) is captured, it is
+// parsed into event_time_ms so rule windows run on the time the log line
+// says the event happened, not the time it was read (review F21).
+
 struct FieldCapture {
     std::string name;
     int group = 0;        // 1-based std::regex capture group index
     bool url_decode = false;
+};
+
+struct ParsedLine {
+    std::string pattern_name;
+    std::string emit_type;     // empty: the caller classifies (HTTP)
+    int severity = 3;
+    int64_t event_time_ms = 0; // 0 if the line carried no parseable time
+    std::unordered_map<std::string, std::string> fields;
 };
 
 class LogParser {
@@ -41,71 +59,113 @@ public:
 
         name_ = config["name"].as<std::string>();
         source_ = config["source"].as<std::string>();
-        pattern_ = std::regex(config["pattern"].as<std::string>());
-        if (config["emit_type"]) emit_type_ = config["emit_type"].as<std::string>();
         if (config["severity"]) severity_ = config["severity"].as<int>();
-
-        if (!config["fields"] || !config["fields"].IsSequence() || config["fields"].size() == 0) {
-            throw std::runtime_error("log parser '" + name_ + "' (" + yaml_path +
-                                      "): 'fields' must be a non-empty list");
+        if (config["timestamp"]) {
+            if (config["timestamp"]["field"]) ts_field_ = config["timestamp"]["field"].as<std::string>();
+            if (config["timestamp"]["format"]) ts_format_ = config["timestamp"]["format"].as<std::string>();
         }
 
-        for (const auto& f : config["fields"]) {
+        if (config["patterns"]) {
+            if (!config["patterns"].IsSequence() || config["patterns"].size() == 0) {
+                throw std::runtime_error("log parser '" + name_ + "' (" + yaml_path +
+                                         "): 'patterns' must be a non-empty list");
+            }
+            for (const auto& p : config["patterns"]) {
+                patterns_.push_back(load_pattern(p, yaml_path));
+            }
+        } else {
+            patterns_.push_back(load_pattern(config, yaml_path));
+        }
+    }
+
+    static constexpr std::size_t kMaxLineLength = 16384;
+
+    // Tries each pattern in order; on the first match fills `out`. Field
+    // values are url-decoded if asked, then always passed through
+    // sanitize_utf8 (every value here is attacker-reachable). `ref_ms`
+    // anchors the year for syslog timestamps (0 = now).
+    bool parse_line(const std::string& line, ParsedLine& out, int64_t ref_ms = 0) const {
+        if (line.size() > kMaxLineLength) return false;
+        for (const auto& p : patterns_) {
+            std::smatch m;
+            if (!std::regex_search(line, m, p.re)) continue;
+            ParsedLine r;
+            r.pattern_name = p.name;
+            r.emit_type = p.emit_type;
+            r.severity = p.severity;
+            for (const auto& f : p.fields) {
+                if (static_cast<std::size_t>(f.group) >= m.size() || !m[f.group].matched) continue;
+                std::string value = m[f.group].str();
+                if (f.url_decode) value = url_decode(value);
+                r.fields[f.name] = sanitize_utf8(value, kDetectionFieldCap);
+            }
+            auto ts = r.fields.find(ts_field_);
+            if (ts != r.fields.end()) r.event_time_ms = evtime::parse(ts->second, ts_format_, ref_ms);
+            out = std::move(r);
+            return true;
+        }
+        return false;
+    }
+
+    // Original interface: fields of the first matching pattern.
+    bool parse(const std::string& line, std::unordered_map<std::string, std::string>& out) const {
+        ParsedLine r;
+        if (!parse_line(line, r)) return false;
+        out = std::move(r.fields);
+        return true;
+    }
+
+    const std::string& name() const { return name_; }
+    const std::string& source() const { return source_; }
+    // Event type of the first pattern (the only one for single-pattern files).
+    const std::string& emit_type() const { return patterns_.front().emit_type; }
+    int severity() const { return severity_; }
+    std::size_t pattern_count() const { return patterns_.size(); }
+
+private:
+    struct Pattern {
+        std::string name;
+        std::string emit_type;
+        int severity = 3;
+        std::regex re;
+        std::vector<FieldCapture> fields;
+    };
+
+    Pattern load_pattern(const YAML::Node& node, const std::string& yaml_path) const {
+        Pattern p;
+        p.name = node["name"] ? node["name"].as<std::string>() : name_;
+        if (node["emit_type"]) p.emit_type = node["emit_type"].as<std::string>();
+        p.severity = node["severity"] ? node["severity"].as<int>() : severity_;
+        if (!node["pattern"]) {
+            throw std::runtime_error("log parser '" + name_ + "' (" + yaml_path + "): pattern '" +
+                                     p.name + "' has no 'pattern'");
+        }
+        p.re = std::regex(node["pattern"].as<std::string>());
+        if (!node["fields"] || !node["fields"].IsSequence() || node["fields"].size() == 0) {
+            throw std::runtime_error("log parser '" + name_ + "' (" + yaml_path +
+                                     "): 'fields' must be a non-empty list");
+        }
+        for (const auto& f : node["fields"]) {
             FieldCapture fc;
             fc.name = f["name"].as<std::string>();
             fc.group = f["group"].as<int>();
             if (f["url_decode"]) fc.url_decode = f["url_decode"].as<bool>();
             if (fc.group < 1) {
                 throw std::runtime_error("log parser '" + name_ + "': field '" + fc.name +
-                                          "' has group " + std::to_string(fc.group) +
-                                          " - capture groups are 1-based");
+                                         "' has group " + std::to_string(fc.group) +
+                                         " - capture groups are 1-based");
             }
-            fields_.push_back(std::move(fc));
+            p.fields.push_back(std::move(fc));
         }
+        return p;
     }
 
-    // Tries to match `line` against this parser's pattern. On success,
-    // fills `out` with each configured field's extracted value - url-
-    // decoded first if the field asks for it, then always passed through
-    // sanitize_utf8 since every value here comes from attacker-reachable
-    // log content - and returns true. Leaves `out` untouched on failure
-    // (no partial fill).
-    // Lines longer than this are skipped without matching. libstdc++'s
-    // std::regex recurses per character and overflows the stack somewhere
-    // past ~50KB, which would take the whole engine down; syslog and nginx
-    // both cap their own lines well below this anyway.
-    static constexpr std::size_t kMaxLineLength = 16384;
-
-    bool parse(const std::string& line, std::unordered_map<std::string, std::string>& out) const {
-        if (line.size() > kMaxLineLength) return false;
-        std::smatch m;
-        if (!std::regex_search(line, m, pattern_)) return false;
-
-        std::unordered_map<std::string, std::string> extracted;
-        for (const auto& f : fields_) {
-            if (static_cast<std::size_t>(f.group) >= m.size()) continue; // group didn't participate
-            std::string value = m[f.group].str();
-            if (f.url_decode) value = url_decode(value);
-            extracted[f.name] = sanitize_utf8(value, kDetectionFieldCap);
-        }
-        out = std::move(extracted);
-        return true;
-    }
-
-    const std::string& name() const { return name_; }
-    const std::string& source() const { return source_; }
-    // Empty when classification happens downstream (e.g. HTTP, where the
-    // event type depends on which rules.yaml pattern list matches).
-    const std::string& emit_type() const { return emit_type_; }
-    int severity() const { return severity_; }
-
-private:
     std::string name_;
     std::string source_;
-    std::string emit_type_;
     int severity_ = 3;
-    std::regex pattern_;
-    std::vector<FieldCapture> fields_;
+    std::string ts_field_ = "ts";
+    std::string ts_format_ = "auto";
+    std::vector<Pattern> patterns_;
 };
 
 #endif // LOG_PARSER_H

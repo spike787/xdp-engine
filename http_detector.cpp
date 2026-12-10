@@ -52,8 +52,9 @@ void HttpDetector::process_line(const std::string& line) {
     // parsers/s01-parse/nginx-access.yaml, loaded via parser_ - see
     // docs/adr/0003-staged-parser-pipeline.md. url_decode/sanitize_utf8
     // are applied inside LogParser::parse() itself now.
-    std::unordered_map<std::string, std::string> fields;
-    if (!parser_.parse(line, fields)) return;
+    ParsedLine parsed;
+    if (!parser_.parse_line(line, parsed)) return;
+    auto& fields = parsed.fields;
 
     auto ip_it = fields.find("ip");
     if (ip_it == fields.end() || !is_valid_ip(ip_it->second)) return;
@@ -63,16 +64,15 @@ void HttpDetector::process_line(const std::string& line) {
     std::string path = (path_it != fields.end()) ? path_it->second : "";
     std::string ua = (ua_it != fields.end()) ? ua_it->second : "";
 
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    char time_buf[32];
-    strftime(time_buf, sizeof(time_buf), "%Y-%m-%dT%H:%M:%SZ", gmtime(&ts.tv_sec));
+    // Event time from nginx's $time_local; wall clock if the line has none.
+    const int64_t t = parsed.event_time_ms > 0 ? parsed.event_time_ms : evtime::now_ms();
 
     std::string type = classifier_.classify(path, ua);
     if (type.empty()) return;
 
     Event e;
-    e.ts_iso = time_buf;
+    e.event_time_ms = t;
+    e.ts_iso = evtime::to_iso(t);
     e.source = parser_.source();
     e.type = type;
     e.src_ip = ip;

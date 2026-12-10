@@ -11,13 +11,19 @@
 # externalized before this phase.
 name: nginx-combined-access
 source: http_log
-pattern: '^(\S+)\s+\S+\s+\S+\s+\[.*?\]\s+"(?:[A-Z]+)\s+(\S+)\s+.*?"\s+\d+\s+\d+\s+"(?:[^"]*)"\s+"([^"]*)"'
+# nginx $time_local, e.g. 09/Dec/2026:17:23:01 +0530; becomes the event time
+timestamp:
+  field: ts
+  format: nginx
+pattern: '^(\S+)\s+\S+\s+\S+\s+\[(.*?)\]\s+"(?:[A-Z]+)\s+(\S+)\s+.*?"\s+\d+\s+\d+\s+"(?:[^"]*)"\s+"([^"]*)"'
 fields:
   - name: ip
     group: 1
-  - name: path
+  - name: ts
     group: 2
+  - name: path
+    group: 3
     url_decode: true
   - name: user_agent
-    group: 3
+    group: 4
 severity: 3

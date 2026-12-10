@@ -2,6 +2,7 @@
 #ifndef RULE_ENGINE_H
 #define RULE_ENGINE_H
 
+#include <cstdint>
 #include <string>
 #include <vector>
 #include <chrono>
@@ -72,31 +73,52 @@ bool is_spoofable_event_type(const std::string& type);
 
 class RuleEngine {
 public:
-    RuleEngine(const std::string& yaml_path);
+    // Upper bound on sources tracked per rule (threshold windows or
+    // sequence states). Past it, new sources are not tracked until the
+    // sweep frees room, and tracking_overflow() counts the misses: memory
+    // stays bounded even under a flood of spoofed addresses (review F15).
+    static constexpr std::size_t kDefaultMaxTrackedPerRule = 200000;
+
+    RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per_rule = kDefaultMaxTrackedPerRule);
     std::vector<Alert> process(const Event& e);
     const std::vector<RuleDef>& get_rules() const { return rules_; }
     void override_rules(int threshold, int window);
 
+    // Drop state whose window has passed, as of event time `now_ms`.
+    // process() calls this itself periodically; exposed for tests.
+    void sweep(int64_t now_ms);
+    std::size_t tracked_sources();
+    uint64_t tracking_overflow() const { return overflow_; }
+
 private:
     std::vector<RuleDef> rules_;
-    using TimePoint = std::chrono::steady_clock::time_point;
-    // rule_name -> (ip -> deque of timestamps)
-    std::unordered_map<std::string, std::unordered_map<std::string, std::deque<TimePoint>>> windows_;
+    std::size_t max_tracked_;
+    // All times are event-time Unix milliseconds (Event::event_time_ms, or
+    // the wall clock when an event has none), so windows mean the same thing
+    // live and in replay (review F21).
+    // rule_name -> (ip -> sorted event times inside the window). A vector,
+    // not a deque: thresholds are small, and an empty-ish deque costs ~600 B.
+    std::unordered_map<std::string, std::unordered_map<std::string, std::vector<int64_t>>> windows_;
 
     struct SeqState {
         std::size_t next_step_idx = 0;
-        TimePoint start_time;
+        int64_t start_ms = 0;
     };
-    // rule_name -> (ip -> SeqState)
+    // rule_name -> (ip -> SeqState); an entry exists only once step 0 matched
     std::unordered_map<std::string, std::unordered_map<std::string, SeqState>> seq_states_;
 
+    int64_t watermark_ms_ = 0;     // latest event time seen
+    int64_t last_sweep_ms_ = 0;
+    uint64_t since_sweep_ = 0;
+    uint64_t overflow_ = 0;
+
+    Alert make_alert(const RuleDef& rule, const Event& e, int64_t t) const;
+    void sweep_locked(int64_t now_ms);
+
     // process() is called concurrently from the SSH-watcher, HTTP-watcher,
-    // and XDP ring-buffer-poller threads (see engine.cpp's on_event). It
-    // mutates windows_/seq_states_ (insertion, erase, deque mutation), none
-    // of which is safe to do unsynchronized from multiple threads - this
-    // guards every call to process() with a single mutex. rules_ is only
-    // ever written in the constructor, before any of those threads start,
-    // so reading it in process() needs no lock.
+    // and XDP ring-buffer-poller threads (see engine.cpp's on_event); one
+    // mutex guards all mutable state. rules_ is only written in the
+    // constructor, before any of those threads start.
     std::mutex mutex_;
 };
 
