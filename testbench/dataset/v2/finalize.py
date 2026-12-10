@@ -92,6 +92,30 @@ def load_engine(db_path, t_min, t_max):
     return alerts, blocks, raw_alerts, True
 
 
+def snapshot_engine(db_path, out, t_min, t_max):
+    """Copy this run's alerts and block decisions out of engine.db, so the
+    run can be scored later even after the engine prunes or reuses its db."""
+    if not db_path or not os.path.exists(db_path):
+        return
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    for table, cols in (("alerts", "ts, rule, src_ip, severity, action"), ("actions", "ts, src_ip, action, reason")):
+        have = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+        sel = cols + (", ts_ms" if "ts_ms" in have else ", NULL AS ts_ms")
+        rows = []
+        dst = os.path.join(out, f"engine_{table}.csv")
+        for r in con.execute(f"SELECT {sel} FROM {table}"):
+            t = r[-1] / 1000.0 if r[-1] else parse_iso(r[0] or "")
+            if t is not None and t_min - 5 <= t <= t_max + 3600:
+                rows.append(list(r[:-1]) + [int(round(t * 1000))])
+        if not rows and os.path.exists(dst) and os.path.getsize(dst) > 100:
+            continue  # engine.db was reset since; keep the earlier snapshot
+        with open(dst, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow([c.strip() for c in cols.split(",")] + ["ts_ms"])
+            w.writerows(rows)
+    con.close()
+
+
 def _any_in(sorted_ts, lo, hi, key=None):
     i = bisect.bisect_left(sorted_ts, lo)
     return i < len(sorted_ts) and sorted_ts[i] <= hi
@@ -138,6 +162,7 @@ def main():
     service_of = {(plan["servers"][svc], int(ports[svc])): svc for svc in ("ssh", "http", "dns", "ntp")}
     t_run0, t_run1 = run["t_start"], run.get("t_end", time.time())
     alerts, blocks, raw_alerts, have_engine = load_engine(engine_db, t_run0, t_run1)
+    snapshot_engine(engine_db, out, t_run0, t_run1)
     alert_ts = {ip: [t for t, _ in v] for ip, v in alerts.items()}
 
     # ---------------- flows -> labeled rows ----------------
@@ -454,7 +479,9 @@ def write_report(out, plan, run, rows, incidents, raw_alerts, alerts, have_engin
 
     if have_engine:
         L.append("\n## Detection: overall\n")
-        L.append("A row counts as detected when firewall_action is BLOCK or ALERT.\n")
+        L.append("A row counts as detected when firewall_action is BLOCK or ALERT. Row-level numbers depend on "
+                 "this run's 80/20 mix and on how big each attack was; for numbers that don't, see "
+                 "score_report.md (`score.py`).\n")
         L.append(f"- Row level: precision {_f(prec)}, recall {_f(rec)}, F1 {_f(f1)}, accuracy {_f(acc)} "
                  f"(TP {tp}, FN {fn}, FP {fp}, TN {tn})")
         L.append(f"- Incident level: {inc_det} of {inc_total} attack incidents raised at least one alert "

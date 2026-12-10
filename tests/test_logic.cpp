@@ -163,7 +163,7 @@ TEST(RuleEngineTest, SequenceRules) {
 TEST(HttpDetectorTest, PatternMatchingAndCap) {
     std::string yaml_path = "/tmp/http_rules.yaml";
     std::ofstream out(yaml_path);
-    out << "- name: SQLI\n  type: signature\n  match_type: http_sqli\n  patterns: [\"UNION SELECT\", \"' OR 1=1\"]\n  severity: high\n  mitre: [T1190]\n  action: block\n  block_seconds: 600\n";
+    out << "- name: SQLI\n  type: threshold\n  threshold: 1\n  window_seconds: 60\n  match_type: http_sqli\n  patterns: [\"UNION SELECT\", \"' OR 1=1\"]\n  severity: high\n  mitre: [T1190]\n  action: block\n  block_seconds: 600\n";
     out.close();
     
     RuleEngine engine(yaml_path);

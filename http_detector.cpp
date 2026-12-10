@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "http_detector.h"
+#include "logger.h"
 #include <fstream>
 #include <iostream>
 #include <unordered_map>
@@ -12,8 +13,9 @@ static bool is_valid_ip(const std::string& ip) {
     return inet_pton(AF_INET, ip.c_str(), &addr) == 1;
 }
 
-HttpDetector::HttpDetector(const std::string& log_file, const RuleEngine& rule_engine, EventCallback cb)
-    : log_file_{log_file}, cb_{std::move(cb)}, classifier_(rule_engine) {
+HttpDetector::HttpDetector(const std::string& log_file, const RuleEngine& rule_engine, EventCallback cb,
+                           std::string state_dir)
+    : log_file_{log_file}, state_dir_{std::move(state_dir)}, cb_{std::move(cb)}, classifier_(rule_engine) {
     watcher_ = std::jthread([this](std::stop_token st) { watch_loop(st); });
 }
 
@@ -26,8 +28,8 @@ HttpDetector::~HttpDetector() {
 
 void HttpDetector::watch_loop(std::stop_token st) {
     LogTailer tailer(log_file_, [this](const std::string& line) {
-        try { process_line(line); } catch(const std::exception& e) { static auto last_warn = std::chrono::steady_clock::time_point{}; auto now = std::chrono::steady_clock::now(); if (now - last_warn > std::chrono::seconds(5)) { std::cerr << "[WARN] Exception in http_detector: " << e.what() << "\n"; last_warn = now; } }
-    });
+        try { process_line(line); } catch(const std::exception& e) { static auto last_warn = std::chrono::steady_clock::time_point{}; auto now = std::chrono::steady_clock::now(); if (now - last_warn > std::chrono::seconds(5)) { xlog::warn("HTTP", std::string("exception in http_detector: ") + e.what()); last_warn = now; } }
+    }, state_dir_);
     tailer.run(st);
 }
 
@@ -41,8 +43,8 @@ void HttpDetector::process_line(const std::string& line) {
         static auto last_warn = std::chrono::steady_clock::time_point{};
         auto now = std::chrono::steady_clock::now();
         if (now - last_warn > std::chrono::seconds(5)) {
-            std::cerr << "[WARN] http_detector: dropped oversized log line (" << line.size()
-                      << " bytes; total dropped " << oversized_dropped_.load() << ")\n";
+            xlog::warn("HTTP", "dropped oversized log line (" + std::to_string(line.size()) +
+                                   " bytes; total dropped " + std::to_string(oversized_dropped_.load()) + ")");
             last_warn = now;
         }
         return;
@@ -52,8 +54,9 @@ void HttpDetector::process_line(const std::string& line) {
     // parsers/s01-parse/nginx-access.yaml, loaded via parser_ - see
     // docs/adr/0003-staged-parser-pipeline.md. url_decode/sanitize_utf8
     // are applied inside LogParser::parse() itself now.
-    std::unordered_map<std::string, std::string> fields;
-    if (!parser_.parse(line, fields)) return;
+    ParsedLine parsed;
+    if (!parser_.parse_line(line, parsed)) return;
+    auto& fields = parsed.fields;
 
     auto ip_it = fields.find("ip");
     if (ip_it == fields.end() || !is_valid_ip(ip_it->second)) return;
@@ -63,16 +66,15 @@ void HttpDetector::process_line(const std::string& line) {
     std::string path = (path_it != fields.end()) ? path_it->second : "";
     std::string ua = (ua_it != fields.end()) ? ua_it->second : "";
 
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    char time_buf[32];
-    strftime(time_buf, sizeof(time_buf), "%Y-%m-%dT%H:%M:%SZ", gmtime(&ts.tv_sec));
+    // Event time from nginx's $time_local; wall clock if the line has none.
+    const int64_t t = parsed.event_time_ms > 0 ? parsed.event_time_ms : evtime::now_ms();
 
     std::string type = classifier_.classify(path, ua);
     if (type.empty()) return;
 
     Event e;
-    e.ts_iso = time_buf;
+    e.event_time_ms = t;
+    e.ts_iso = evtime::to_iso(t);
     e.source = parser_.source();
     e.type = type;
     e.src_ip = ip;

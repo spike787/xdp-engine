@@ -1,24 +1,95 @@
-# Envelope parser for SSH auth log lines (/var/log/secure or
-# /var/log/auth.log), loaded by SshDetector (engine.cpp) via LogParser
-# (log_parser.h). See docs/adr/0003-staged-parser-pipeline.md.
+# SSH authentication events from sshd's log lines (/var/log/secure,
+# /var/log/auth.log, or journald - the journald input rebuilds the same
+# "<time> <host> sshd[pid]: <message>" form before parsing).
 #
-# The pattern is anchored at BOTH ends:
-#  * the line must start with a syslog timestamp, a host and "sshd[pid]:" -
-#    so text an attacker controls elsewhere in a log line (a username, a
-#    banner string) cannot be mistaken for a "Failed password" record;
-#  * it must end with "from <ip> port <n>" - sshd appends that part itself,
-#    after the username, so the greedy (.*) user group always stops at the
-#    LAST " from ", and a username that contains a fake
-#    " from 8.8.8.8 port 1 ssh2" cannot make the engine blame another IP.
-# Covers password, publickey and keyboard-interactive failures, both the
-# classic "Mon DD HH:MM:SS" and the ISO-8601 timestamp styles.
-name: ssh-auth-failed
+# Every pattern is anchored at BOTH ends:
+#  * start: a syslog (or ISO 8601) timestamp, a host and "sshd[pid]:", so
+#    text an attacker controls elsewhere in a line can't pass for an sshd
+#    record;
+#  * end: "from <ip> port <n>", which sshd appends itself after the
+#    username. The greedy user group stops at the LAST " from ", so a
+#    username containing a fake " from 8.8.8.8 port 1" can't change the
+#    attributed source.
+# The timestamp is captured as `ts` and becomes the event time.
+#
+# Event types:
+#   ssh_failed         a failed authentication attempt (password, key, kbd-int)
+#   ssh_invalid_user   a connection naming a user that doesn't exist
+#   ssh_max_auth       "maximum authentication attempts exceeded"
+#   ssh_preauth_close  the client gave up / was cut off before authenticating
+#   ssh_pam_failure    PAM's own failure record (accompanies ssh_failed)
+#   ssh_success        a successful login (needed for "success after failures")
+# SSH_BRUTE_FORCE counts ssh_failed only, so one attempt is counted once.
+name: ssh-auth
 source: ssh_log
-pattern: '^(?:\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+sshd(?:-session)?\[\d+\]:\s+Failed (?:password|publickey|keyboard-interactive/pam) for (?:invalid user )?(.*) from (\d{1,3}(?:\.\d{1,3}){3}) port \d+(?: ssh2)?\s*$'
-fields:
-  - name: user
-    group: 1
-  - name: ip
-    group: 2
-emit_type: ssh_failed
 severity: 3
+timestamp:
+  field: ts
+  format: auto
+patterns:
+  - name: failed
+    emit_type: ssh_failed
+    severity: 3
+    pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+sshd(?:-session)?\[\d+\]:\s+Failed (?:password|publickey|keyboard-interactive/pam|none|hostbased) for (?:invalid user )?(.*) from ([0-9A-Fa-f.:]+) port \d+(?: ssh2(?:: .*)?)?\s*$'
+    fields:
+      - name: ts
+        group: 1
+      - name: user
+        group: 2
+      - name: ip
+        group: 3
+  - name: invalid_user
+    emit_type: ssh_invalid_user
+    severity: 3
+    pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+sshd(?:-session)?\[\d+\]:\s+Invalid user (.*) from ([0-9A-Fa-f.:]+) port \d+\s*$'
+    fields:
+      - name: ts
+        group: 1
+      - name: user
+        group: 2
+      - name: ip
+        group: 3
+  - name: max_auth
+    emit_type: ssh_max_auth
+    severity: 4
+    pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+sshd(?:-session)?\[\d+\]:\s+(?:error: )?maximum authentication attempts exceeded for (?:invalid user )?(.*) from ([0-9A-Fa-f.:]+) port \d+(?: ssh2)?(?: \[preauth\])?\s*$'
+    fields:
+      - name: ts
+        group: 1
+      - name: user
+        group: 2
+      - name: ip
+        group: 3
+  - name: preauth_close
+    emit_type: ssh_preauth_close
+    severity: 2
+    pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+sshd(?:-session)?\[\d+\]:\s+(?:Connection (?:closed|reset)|Disconnected|Received disconnect) (?:by|from) (?:(?:invalid|authenticating) user (.*) )?([0-9A-Fa-f.:]+) port \d+(?::\d+: .*)? \[preauth\]\s*$'
+    fields:
+      - name: ts
+        group: 1
+      - name: user
+        group: 2
+      - name: ip
+        group: 3
+  - name: pam_failure
+    emit_type: ssh_pam_failure
+    severity: 2
+    pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+sshd(?:-session)?\[\d+\]:\s+pam_unix\(sshd:auth\): authentication failure; logname=\S* uid=\d+ euid=\d+ tty=\S+ ruser=\S* rhost=([0-9A-Fa-f.:]+)(?:\s+user=(\S+))?\s*$'
+    fields:
+      - name: ts
+        group: 1
+      - name: ip
+        group: 2
+      - name: user
+        group: 3
+  - name: accepted
+    emit_type: ssh_success
+    severity: 1
+    pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+sshd(?:-session)?\[\d+\]:\s+Accepted (?:password|publickey|keyboard-interactive/pam|gssapi-with-mic|hostbased) for (.*) from ([0-9A-Fa-f.:]+) port \d+(?: ssh2(?:: .*)?)?\s*$'
+    fields:
+      - name: ts
+        group: 1
+      - name: user
+        group: 2
+      - name: ip
+        group: 3

@@ -4,10 +4,61 @@
 #include <iostream>
 #include <fstream>
 #include <sstream>
+#include <cctype>
+#include <climits>
 #include <ctime>
+#include <stdexcept>
 #include <nlohmann/json.hpp>
+#include "event_time.h"
+#include "logger.h"
 
-Storage::Storage(const std::string& db_path) {
+namespace {
+// Unix ms for a row: the event time if known, else its ISO string, else now.
+int64_t row_ms(int64_t known, const std::string& iso) {
+    if (known > 0) return known;
+    if (!iso.empty()) {
+        int64_t t = evtime::parse_iso8601(iso);
+        if (t > 0) return t;
+    }
+    return evtime::now_ms();
+}
+
+bool has_column(sqlite3* db, const char* table, const char* column) {
+    std::string sql = std::string("PRAGMA table_info(") + table + ")";
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &st, nullptr) != SQLITE_OK) return false;
+    bool found = false;
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        const unsigned char* name = sqlite3_column_text(st, 1);
+        if (name && std::string(reinterpret_cast<const char*>(name)) == column) found = true;
+    }
+    sqlite3_finalize(st);
+    return found;
+}
+
+void exec_or_throw(sqlite3* db, const std::string& sql) {
+    char* err = nullptr;
+    if (sqlite3_exec(db, sql.c_str(), nullptr, nullptr, &err) != SQLITE_OK) {
+        std::string e = err ? err : "unknown error";
+        sqlite3_free(err);
+        throw std::runtime_error("sqlite: " + e + " (sql: " + sql.substr(0, 120) + ")");
+    }
+}
+
+// Export bounds: ISO 8601, a bare date, or Unix seconds. Empty = open.
+int64_t parse_bound_ms(const std::string& s, bool upper) {
+    if (s.empty()) return upper ? INT64_MAX : INT64_MIN;
+    bool digits = true;
+    for (char c : s) digits = digits && std::isdigit(static_cast<unsigned char>(c));
+    if (digits && s.size() <= 12) return std::stoll(s) * 1000;
+    int64_t t = evtime::parse_iso8601(s);
+    if (t == 0 && s.size() == 10) t = evtime::parse_iso8601(s + "T00:00:00Z");
+    if (t == 0) throw std::invalid_argument("bad time bound '" + s + "' (use ISO 8601, YYYY-MM-DD or Unix seconds)");
+    return t;
+}
+}  // namespace
+
+Storage::Storage(const std::string& db_path, std::size_t queue_limit) : queue_limit_(queue_limit) {
     sqlite3* db_raw = nullptr;
     if (sqlite3_open(db_path.c_str(), &db_raw) != SQLITE_OK) {
         throw std::runtime_error("failed to open sqlite db");
@@ -15,6 +66,7 @@ Storage::Storage(const std::string& db_path) {
     db_.reset(db_raw);
     
     exec_schema();
+    migrate();
 
     // sqlite3_prepare_v2 can fail (e.g. a future migration forgetting a
     // column/table), and an unchecked failure leaves the corresponding
@@ -34,13 +86,13 @@ Storage::Storage(const std::string& db_path) {
     };
 
     insert_event_stmt_.reset(prepare(
-        "INSERT INTO events(ts, source, type, src_ip, user, severity) VALUES(?, ?, ?, ?, ?, ?)"));
+        "INSERT INTO events(ts, source, type, src_ip, user, severity, ts_ms) VALUES(?, ?, ?, ?, ?, ?, ?)"));
 
     insert_alert_stmt_.reset(prepare(
-        "INSERT INTO alerts(ts, rule, src_ip, severity, mitre, action, block_seconds, label) VALUES(?, ?, ?, ?, ?, ?, ?, ?)"));
+        "INSERT INTO alerts(ts, rule, src_ip, severity, mitre, action, block_seconds, label, ts_ms) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)"));
 
     insert_action_stmt_.reset(prepare(
-        "INSERT INTO actions(ts, src_ip, action, reason) VALUES(?, ?, ?, ?)"));
+        "INSERT INTO actions(ts, src_ip, action, reason, ts_ms) VALUES(?, ?, ?, ?, ?)"));
 
     get_alerts_stmt_.reset(prepare(
         "SELECT a.ts, a.rule, a.src_ip, a.action, a.label, o.offense_count FROM alerts a LEFT JOIN offenders o ON a.src_ip = o.ip ORDER BY a.id DESC LIMIT ?"));
@@ -59,7 +111,8 @@ Storage::Storage(const std::string& db_path) {
     reset_offense_stmt_.reset(prepare("UPDATE offenders SET offense_count = 0 WHERE ip = ?"));
 
     insert_decision_stmt_.reset(prepare(
-        "INSERT INTO decisions(ts, ip, action, reason, rule, expires_at_unix, ttl_seconds, host) VALUES(datetime('now'), ?, ?, ?, ?, ?, ?, ?)"));
+        "INSERT INTO decisions(ts, ip, action, reason, rule, expires_at_unix, ttl_seconds, host, ts_ms) "
+        "VALUES(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), ?, ?, ?, ?, ?, ?, ?, ?)"));
 
     // Latest row per IP wins; only a still-active "block" is served.
     get_active_decisions_stmt_.reset(prepare(
@@ -129,43 +182,204 @@ void Storage::exec_schema() {
     sqlite3_exec(db_.get(), "ALTER TABLE events ADD COLUMN host TEXT DEFAULT 'local'", nullptr, nullptr, nullptr);
 }
 
-void Storage::insert_event(const Event& e) {
-    std::lock_guard<std::mutex> lock(db_mutex_);
-    sqlite3_reset(insert_event_stmt_.get());
-    sqlite3_bind_text(insert_event_stmt_.get(), 1, e.ts_iso.c_str(), -1, SQLITE_STATIC);
-    sqlite3_bind_text(insert_event_stmt_.get(), 2, e.source.c_str(), -1, SQLITE_STATIC);
-    sqlite3_bind_text(insert_event_stmt_.get(), 3, e.type.c_str(), -1, SQLITE_STATIC);
-    sqlite3_bind_text(insert_event_stmt_.get(), 4, e.src_ip.c_str(), -1, SQLITE_STATIC);
-    sqlite3_bind_text(insert_event_stmt_.get(), 5, e.user.c_str(), -1, SQLITE_STATIC);
-    sqlite3_bind_int(insert_event_stmt_.get(), 6, e.severity);
-    sqlite3_step(insert_event_stmt_.get());
+// Schema v2 (review F34/F35): every history table gets an integer ts_ms
+// (Unix ms, UTC) next to the human-readable ts text, backfilled from ts for
+// existing rows, plus the indexes the dashboard, the Local API and pruning
+// query by. The ts text column stays so existing readers keep working.
+void Storage::migrate() {
+    sqlite3* db = db_.get();
+    exec_or_throw(db, "BEGIN IMMEDIATE");
+    try {
+        int version = 0;
+        sqlite3_stmt* st = nullptr;
+        if (sqlite3_prepare_v2(db, "PRAGMA user_version", -1, &st, nullptr) == SQLITE_OK) {
+            if (sqlite3_step(st) == SQLITE_ROW) version = sqlite3_column_int(st, 0);
+            sqlite3_finalize(st);
+        }
+        if (version < 2) {
+            for (const char* t : {"events", "alerts", "actions", "decisions"}) {
+                if (!has_column(db, t, "ts_ms")) {
+                    exec_or_throw(db, std::string("ALTER TABLE ") + t + " ADD COLUMN ts_ms INTEGER");
+                }
+                exec_or_throw(db, std::string("UPDATE ") + t +
+                                      " SET ts_ms = CAST(ROUND((julianday(ts) - 2440587.5) * 86400000.0) AS INTEGER)"
+                                      " WHERE ts_ms IS NULL AND julianday(ts) IS NOT NULL");
+            }
+        }
+        exec_or_throw(db, R"(
+            CREATE INDEX IF NOT EXISTS idx_events_ts      ON events(ts_ms);
+            CREATE INDEX IF NOT EXISTS idx_events_ip_ts   ON events(src_ip, ts_ms);
+            CREATE INDEX IF NOT EXISTS idx_alerts_ts      ON alerts(ts_ms);
+            CREATE INDEX IF NOT EXISTS idx_alerts_ip_ts   ON alerts(src_ip, ts_ms);
+            CREATE INDEX IF NOT EXISTS idx_actions_ts     ON actions(ts_ms);
+            CREATE INDEX IF NOT EXISTS idx_actions_ip_ts  ON actions(src_ip, ts_ms);
+            CREATE INDEX IF NOT EXISTS idx_decisions_ip   ON decisions(ip, id);
+            CREATE INDEX IF NOT EXISTS idx_decisions_ts   ON decisions(ts_ms);
+            CREATE INDEX IF NOT EXISTS idx_metrics_ts     ON metrics(ts);
+        )");
+        if (version < kSchemaVersion) {
+            exec_or_throw(db, "PRAGMA user_version = " + std::to_string(kSchemaVersion));
+        }
+        exec_or_throw(db, "COMMIT");
+    } catch (...) {
+        sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
+        throw;
+    }
 }
 
-void Storage::insert_alert(const Alert& a) {
-    std::lock_guard<std::mutex> lock(db_mutex_);
-    sqlite3_reset(insert_alert_stmt_.get());
-    sqlite3_bind_text(insert_alert_stmt_.get(), 1, a.ts_iso.c_str(), -1, SQLITE_STATIC);
-    sqlite3_bind_text(insert_alert_stmt_.get(), 2, a.rule.c_str(), -1, SQLITE_STATIC);
-    sqlite3_bind_text(insert_alert_stmt_.get(), 3, a.src_ip.c_str(), -1, SQLITE_STATIC);
-    sqlite3_bind_text(insert_alert_stmt_.get(), 4, a.severity.c_str(), -1, SQLITE_STATIC);
-    sqlite3_bind_text(insert_alert_stmt_.get(), 5, a.mitre.c_str(), -1, SQLITE_STATIC);
-    sqlite3_bind_text(insert_alert_stmt_.get(), 6, a.action.c_str(), -1, SQLITE_STATIC);
-    sqlite3_bind_int(insert_alert_stmt_.get(), 7, a.block_seconds);
-    sqlite3_bind_text(insert_alert_stmt_.get(), 8, a.label.c_str(), -1, SQLITE_STATIC);
-    sqlite3_step(insert_alert_stmt_.get());
+Storage::~Storage() {
+    {
+        std::lock_guard<std::mutex> l(q_mutex_);
+        stopping_ = true;
+    }
+    q_cv_.notify_all();
+    if (writer_.joinable()) writer_.join();
 }
 
-void Storage::insert_action(const ActionRecord& act) {
-    std::lock_guard<std::mutex> lock(db_mutex_);
-    sqlite3_reset(insert_action_stmt_.get());
-    sqlite3_bind_text(insert_action_stmt_.get(), 1, act.ts_iso.c_str(), -1, SQLITE_STATIC);
-    sqlite3_bind_text(insert_action_stmt_.get(), 2, act.src_ip.c_str(), -1, SQLITE_STATIC);
-    sqlite3_bind_text(insert_action_stmt_.get(), 3, act.action.c_str(), -1, SQLITE_STATIC);
-    sqlite3_bind_text(insert_action_stmt_.get(), 4, act.reason.c_str(), -1, SQLITE_STATIC);
-    sqlite3_step(insert_action_stmt_.get());
+void Storage::enqueue(QueuedRow row) {
+    {
+        std::lock_guard<std::mutex> l(q_mutex_);
+        if (queue_.size() >= queue_limit_) {
+            dropped_.fetch_add(1);
+            return;
+        }
+        queue_.push_back(std::move(row));
+        enqueued_seq_++;
+        if (!writer_.joinable()) writer_ = std::thread([this] { writer_loop(); });
+    }
+    q_cv_.notify_one();
 }
+
+void Storage::flush() {
+    std::unique_lock<std::mutex> l(q_mutex_);
+    const uint64_t target = enqueued_seq_;
+    q_done_cv_.wait(l, [&] { return written_seq_ >= target; });
+}
+
+void Storage::writer_loop() {
+    constexpr std::size_t kBatch = 1024;
+    // First prune a minute after start, then once a minute. Retention is by
+    // event time, so rows older than the policy go on the next prune.
+    int64_t last_prune = evtime::now_ms();
+    std::vector<QueuedRow> batch;
+    batch.reserve(kBatch);
+    for (;;) {
+        {
+            std::unique_lock<std::mutex> l(q_mutex_);
+            q_cv_.wait_for(l, std::chrono::seconds(1), [&] { return stopping_ || !queue_.empty(); });
+            if (queue_.empty() && stopping_) return;
+            while (!queue_.empty() && batch.size() < kBatch) {
+                batch.push_back(std::move(queue_.front()));
+                queue_.pop_front();
+            }
+        }
+        const int64_t now = evtime::now_ms();
+        {
+            std::lock_guard<std::mutex> db_lock(db_mutex_);
+            if (!batch.empty()) {
+                sqlite3_exec(db_.get(), "BEGIN", nullptr, nullptr, nullptr);
+                for (const auto& row : batch) write_row_locked(row);
+                if (sqlite3_exec(db_.get(), "COMMIT", nullptr, nullptr, nullptr) != SQLITE_OK) {
+                    xlog::error("STORAGE", std::string("batch commit failed: ") + sqlite3_errmsg(db_.get()));
+                    sqlite3_exec(db_.get(), "ROLLBACK", nullptr, nullptr, nullptr);
+                } else {
+                    written_.fetch_add(batch.size());
+                }
+            }
+            if (now - last_prune >= 60000) {
+                last_prune = now;
+                prune_locked(now);
+            }
+        }
+        {
+            std::lock_guard<std::mutex> l(q_mutex_);
+            written_seq_ += batch.size();
+        }
+        batch.clear();
+        q_done_cv_.notify_all();
+    }
+}
+
+void Storage::write_row_locked(const QueuedRow& row) {
+    if (const Event* e = std::get_if<Event>(&row)) {
+        sqlite3_stmt* st = insert_event_stmt_.get();
+        sqlite3_reset(st);
+        sqlite3_bind_text(st, 1, e->ts_iso.c_str(), -1, SQLITE_STATIC);
+        sqlite3_bind_text(st, 2, e->source.c_str(), -1, SQLITE_STATIC);
+        sqlite3_bind_text(st, 3, e->type.c_str(), -1, SQLITE_STATIC);
+        sqlite3_bind_text(st, 4, e->src_ip.c_str(), -1, SQLITE_STATIC);
+        sqlite3_bind_text(st, 5, e->user.c_str(), -1, SQLITE_STATIC);
+        sqlite3_bind_int(st, 6, e->severity);
+        sqlite3_bind_int64(st, 7, row_ms(e->event_time_ms, e->ts_iso));
+        sqlite3_step(st);
+        sqlite3_reset(st);
+    } else if (const Alert* a = std::get_if<Alert>(&row)) {
+        sqlite3_stmt* st = insert_alert_stmt_.get();
+        sqlite3_reset(st);
+        sqlite3_bind_text(st, 1, a->ts_iso.c_str(), -1, SQLITE_STATIC);
+        sqlite3_bind_text(st, 2, a->rule.c_str(), -1, SQLITE_STATIC);
+        sqlite3_bind_text(st, 3, a->src_ip.c_str(), -1, SQLITE_STATIC);
+        sqlite3_bind_text(st, 4, a->severity.c_str(), -1, SQLITE_STATIC);
+        sqlite3_bind_text(st, 5, a->mitre.c_str(), -1, SQLITE_STATIC);
+        sqlite3_bind_text(st, 6, a->action.c_str(), -1, SQLITE_STATIC);
+        sqlite3_bind_int(st, 7, a->block_seconds);
+        sqlite3_bind_text(st, 8, a->label.c_str(), -1, SQLITE_STATIC);
+        sqlite3_bind_int64(st, 9, row_ms(a->ts_ms, a->ts_iso));
+        sqlite3_step(st);
+        sqlite3_reset(st);
+    } else if (const ActionRecord* act = std::get_if<ActionRecord>(&row)) {
+        sqlite3_stmt* st = insert_action_stmt_.get();
+        sqlite3_reset(st);
+        sqlite3_bind_text(st, 1, act->ts_iso.c_str(), -1, SQLITE_STATIC);
+        sqlite3_bind_text(st, 2, act->src_ip.c_str(), -1, SQLITE_STATIC);
+        sqlite3_bind_text(st, 3, act->action.c_str(), -1, SQLITE_STATIC);
+        sqlite3_bind_text(st, 4, act->reason.c_str(), -1, SQLITE_STATIC);
+        sqlite3_bind_int64(st, 5, row_ms(0, act->ts_iso));
+        sqlite3_step(st);
+        sqlite3_reset(st);
+    }
+}
+
+long long Storage::prune(int64_t now_ms) {
+    flush();
+    std::lock_guard<std::mutex> l(db_mutex_);
+    return prune_locked(now_ms);
+}
+
+long long Storage::prune_locked(int64_t now_ms) {
+    sqlite3* db = db_.get();
+    long long deleted = 0;
+    auto run = [&](const char* sql, int64_t a, int64_t b = 0, bool two = false) {
+        sqlite3_stmt* st = nullptr;
+        if (sqlite3_prepare_v2(db, sql, -1, &st, nullptr) != SQLITE_OK) return;
+        sqlite3_bind_int64(st, 1, a);
+        if (two) sqlite3_bind_int64(st, 2, b);
+        if (sqlite3_step(st) == SQLITE_DONE) deleted += sqlite3_changes(db);
+        sqlite3_finalize(st);
+    };
+    run("DELETE FROM events WHERE ts_ms < ?", now_ms - retention_.events_ms);
+    run("DELETE FROM alerts WHERE ts_ms < ?", now_ms - retention_.alerts_ms);
+    run("DELETE FROM actions WHERE ts_ms < ?", now_ms - retention_.actions_ms);
+    // Old decisions go, except the row that is currently enforcing a block
+    // for its IP (latest row per IP, a block, not yet expired or permanent).
+    run("DELETE FROM decisions WHERE ts_ms < ?1 AND id NOT IN ("
+        "  SELECT id FROM ("
+        "    SELECT id, action, expires_at_unix,"
+        "           ROW_NUMBER() OVER (PARTITION BY ip ORDER BY id DESC) AS rn"
+        "    FROM decisions)"
+        "  WHERE rn = 1 AND action = 'block' AND (expires_at_unix = 0 OR expires_at_unix > ?2))",
+        now_ms - retention_.decisions_ms, now_ms / 1000, true);
+    // Offense counts reset after 7 days anyway (get_offense_count).
+    run("DELETE FROM offenders WHERE last_offense < ?", now_ms / 1000 - 7 * 24 * 3600);
+    return deleted;
+}
+
+void Storage::insert_event(const Event& e) { enqueue(e); }
+void Storage::insert_alert(const Alert& a) { enqueue(a); }
+void Storage::insert_action(const ActionRecord& act) { enqueue(act); }
 
 void Storage::print_last_alerts(int limit, std::function<void(const std::string&)> out) {
+    flush();
     std::lock_guard<std::mutex> lock(db_mutex_);
     sqlite3_reset(get_alerts_stmt_.get());
     sqlite3_bind_int(get_alerts_stmt_.get(), 1, limit);
@@ -210,7 +424,7 @@ void Storage::insert_metrics(uint64_t ts, uint64_t dropped, uint64_t passed, uin
     sqlite3_bind_int(insert_metrics_stmt_.get(), 8, syn_limit);
     sqlite3_bind_text(insert_metrics_stmt_.get(), 9, xdp_mode.c_str(), -1, SQLITE_STATIC);
     if (sqlite3_step(insert_metrics_stmt_.get()) != SQLITE_DONE) {
-        std::cerr << "[error] metrics insert failed: " << sqlite3_errmsg(db_.get()) << "\n";
+        xlog::error("STORAGE", std::string("metrics insert failed: ") + sqlite3_errmsg(db_.get()));
     }
     
     // Delete old metrics (> 1 hour old)
@@ -218,19 +432,6 @@ void Storage::insert_metrics(uint64_t ts, uint64_t dropped, uint64_t passed, uin
     sqlite3_reset(delete_metrics_stmt_.get());
     sqlite3_bind_int64(delete_metrics_stmt_.get(), 1, cutoff);
     sqlite3_step(delete_metrics_stmt_.get());
-    
-    // Prune old events, alerts, and actions (older than 24h) periodically
-    static int prune_ticks = 0;
-    if (++prune_ticks >= 30) { // every ~60 seconds (since metrics are polled every 2s)
-        prune_ticks = 0;
-        char* err = nullptr;
-        sqlite3_exec(db_.get(), "DELETE FROM events WHERE ts < datetime('now', '-24 hours');", nullptr, nullptr, &err);
-        if (err) sqlite3_free(err);
-        sqlite3_exec(db_.get(), "DELETE FROM alerts WHERE ts < datetime('now', '-24 hours');", nullptr, nullptr, &err);
-        if (err) sqlite3_free(err);
-        sqlite3_exec(db_.get(), "DELETE FROM actions WHERE ts < datetime('now', '-24 hours');", nullptr, nullptr, &err);
-        if (err) sqlite3_free(err);
-    }
 }
 
 int Storage::get_offense_count(const std::string& ip) {
@@ -276,6 +477,7 @@ static std::string escape_md(const std::string& text) {
 }
 
 void Storage::generate_report(const std::string& path) {
+    flush();
     std::lock_guard<std::mutex> lock(db_mutex_);
     std::ofstream out(path);
     if (!out) return;
@@ -361,8 +563,9 @@ void Storage::insert_decision(const Decision& d) {
     sqlite3_bind_int64(insert_decision_stmt_.get(), 5, d.expires_at_unix);
     sqlite3_bind_int(insert_decision_stmt_.get(), 6, d.ttl_seconds);
     sqlite3_bind_text(insert_decision_stmt_.get(), 7, d.host.c_str(), -1, SQLITE_STATIC);
+    sqlite3_bind_int64(insert_decision_stmt_.get(), 8, evtime::now_ms());
     if (sqlite3_step(insert_decision_stmt_.get()) != SQLITE_DONE) {
-        std::cerr << "[error] decision insert failed: " << sqlite3_errmsg(db_.get()) << "\n";
+        xlog::error("STORAGE", std::string("decision insert failed: ") + sqlite3_errmsg(db_.get()));
     }
 }
 
@@ -391,6 +594,7 @@ std::vector<Decision> Storage::get_active_decisions() {
 }
 
 MetricsSummary Storage::get_metrics_summary() {
+    flush();
     MetricsSummary m;
     {
         // Scoped deliberately: get_active_decisions() below takes
@@ -479,7 +683,8 @@ std::string csv_escape(const std::string& field) {
 // Serializes whatever columns `sql` selects into CSV or JSON, generically —
 // this is what lets export_alerts/export_events share one code path despite
 // having different schemas.
-std::string Storage::run_export(const std::string& sql, const std::vector<std::string>& binds, const std::string& format) {
+std::string Storage::run_export(const std::string& sql, const std::vector<int64_t>& binds, const std::string& format) {
+    flush();
     std::lock_guard<std::mutex> lock(db_mutex_);
     sqlite3_stmt* raw_stmt = nullptr;
     if (sqlite3_prepare_v2(db_.get(), sql.c_str(), -1, &raw_stmt, nullptr) != SQLITE_OK) {
@@ -487,7 +692,7 @@ std::string Storage::run_export(const std::string& sql, const std::vector<std::s
     }
     StmtPtr stmt(raw_stmt);
     for (size_t i = 0; i < binds.size(); ++i) {
-        sqlite3_bind_text(stmt.get(), static_cast<int>(i + 1), binds[i].c_str(), -1, SQLITE_STATIC);
+        sqlite3_bind_int64(stmt.get(), static_cast<int>(i + 1), binds[i]);
     }
 
     const int cols = sqlite3_column_count(stmt.get());
@@ -535,18 +740,18 @@ std::string Storage::run_export(const std::string& sql, const std::vector<std::s
 
 std::string Storage::export_alerts(const std::string& format, const std::string& since_iso, const std::string& until_iso) {
     std::string sql = "SELECT id, ts, host, rule, src_ip, severity, mitre, action, block_seconds, label FROM alerts WHERE 1=1";
-    std::vector<std::string> binds;
-    if (!since_iso.empty()) { sql += " AND ts >= ?"; binds.push_back(since_iso); }
-    if (!until_iso.empty()) { sql += " AND ts <= ?"; binds.push_back(until_iso); }
+    std::vector<int64_t> binds;
+    if (!since_iso.empty()) { sql += " AND ts_ms >= ?"; binds.push_back(parse_bound_ms(since_iso, false)); }
+    if (!until_iso.empty()) { sql += " AND ts_ms <= ?"; binds.push_back(parse_bound_ms(until_iso, true)); }
     sql += " ORDER BY id ASC";
     return run_export(sql, binds, format);
 }
 
 std::string Storage::export_events(const std::string& format, const std::string& since_iso, const std::string& until_iso) {
     std::string sql = "SELECT id, ts, host, source, type, src_ip, user, severity FROM events WHERE 1=1";
-    std::vector<std::string> binds;
-    if (!since_iso.empty()) { sql += " AND ts >= ?"; binds.push_back(since_iso); }
-    if (!until_iso.empty()) { sql += " AND ts <= ?"; binds.push_back(until_iso); }
+    std::vector<int64_t> binds;
+    if (!since_iso.empty()) { sql += " AND ts_ms >= ?"; binds.push_back(parse_bound_ms(since_iso, false)); }
+    if (!until_iso.empty()) { sql += " AND ts_ms <= ?"; binds.push_back(parse_bound_ms(until_iso, true)); }
     sql += " ORDER BY id ASC";
     return run_export(sql, binds, format);
 }

@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <unistd.h>
 #include "../storage.h"
+#include "../event_time.h"
 
 namespace {
 
@@ -211,5 +212,139 @@ TEST(StorageMetricsTest, SummaryReflectsEachNewRowAcrossSeparateConnections) {
     EXPECT_EQ(third.packets.passed, 300u) << "reader did not pick up the third insert_metrics() call either";
     EXPECT_EQ(third.packets.icmp, 40u);
 
+    std::filesystem::remove(path);
+}
+
+// ---------------- Phase B4: integer timestamps, indexes, retention, writer ----------------
+#include <sqlite3.h>
+
+namespace {
+long long scalar(const std::string& path, const std::string& sql) {
+    sqlite3* db = nullptr;
+    sqlite3_open(path.c_str(), &db);
+    sqlite3_stmt* st = nullptr;
+    long long v = -1;
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &st, nullptr) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW) {
+        v = sqlite3_column_int64(st, 0);
+    }
+    sqlite3_finalize(st);
+    sqlite3_close(db);
+    return v;
+}
+void exec(const std::string& path, const std::string& sql) {
+    sqlite3* db = nullptr;
+    sqlite3_open(path.c_str(), &db);
+    sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr);
+    sqlite3_close(db);
+}
+Event ev(const std::string& ip, int64_t ms) {
+    Event e;
+    e.source = "test"; e.type = "ssh_failed"; e.src_ip = ip; e.severity = 3;
+    e.event_time_ms = ms; e.ts_iso = evtime::to_iso(ms);
+    return e;
+}
+}  // namespace
+
+TEST(StorageSchemaV2, OldDatabaseIsMigratedAndBackfilled) {
+    auto path = fresh_db_path();
+    std::filesystem::remove(path);
+    // A database as the previous release wrote it: text timestamps only,
+    // decisions stamped by datetime('now') (space separator).
+    exec(path, R"(
+        CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, source TEXT, type TEXT, src_ip TEXT, user TEXT, severity INTEGER);
+        CREATE TABLE alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, rule TEXT, src_ip TEXT, severity TEXT, mitre TEXT, action TEXT, block_seconds INTEGER, label TEXT);
+        CREATE TABLE actions (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, src_ip TEXT, action TEXT, reason TEXT);
+        CREATE TABLE decisions (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, ip TEXT, action TEXT, reason TEXT, rule TEXT, expires_at_unix INTEGER, ttl_seconds INTEGER, host TEXT);
+        INSERT INTO events(ts, src_ip) VALUES('2026-12-09T17:54:18Z', '1.2.3.4');
+        INSERT INTO alerts(ts, rule) VALUES('2026-12-09T17:54:19Z', 'R');
+        INSERT INTO decisions(ts, ip, action, expires_at_unix) VALUES('2026-12-09 17:54:20', '1.2.3.4', 'block', 0);
+    )");
+    { Storage s(path); }
+    EXPECT_EQ(scalar(path, "PRAGMA user_version"), Storage::kSchemaVersion);
+    EXPECT_EQ(scalar(path, "SELECT ts_ms FROM events"), 1796838858000LL);
+    EXPECT_EQ(scalar(path, "SELECT ts_ms FROM alerts"), 1796838859000LL);
+    EXPECT_EQ(scalar(path, "SELECT ts_ms FROM decisions"), 1796838860000LL);
+    EXPECT_EQ(scalar(path, "SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_decisions_ip'"), 1);
+    EXPECT_EQ(scalar(path, "SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_events_ip_ts'"), 1);
+    { Storage s(path); }  // reopening is a no-op
+    EXPECT_EQ(scalar(path, "SELECT count(*) FROM events"), 1);
+    std::filesystem::remove(path);
+}
+
+TEST(StorageSchemaV2, RowsCarryEventTimeNotWriteTime) {
+    auto path = fresh_db_path();
+    std::filesystem::remove(path);
+    Storage s(path);
+    s.insert_event(ev("5.5.5.5", 1700000000123LL));
+    s.flush();
+    EXPECT_EQ(scalar(path, "SELECT ts_ms FROM events"), 1700000000123LL);
+    s.insert_decision({"5.5.5.5", "block", "r", "R", 0, 0, "local"});
+    long long d = scalar(path, "SELECT ts_ms FROM decisions");
+    EXPECT_NEAR(static_cast<double>(d), static_cast<double>(evtime::now_ms()), 5000.0);
+    std::filesystem::remove(path);
+}
+
+TEST(StorageRetention, PruneKeepsActiveDecisionsAndRecentHistory) {
+    auto path = fresh_db_path();
+    std::filesystem::remove(path);
+    Storage s(path);
+    const int64_t now = evtime::now_ms();
+    const int64_t day = 24LL * 3600 * 1000;
+    s.insert_event(ev("1.1.1.1", now - 2 * day));   // old
+    s.insert_event(ev("1.1.1.1", now - 1000));      // recent
+    s.insert_decision({"7.7.7.7", "block", "permanent", "R", 0, 0, "local"});
+    s.insert_decision({"8.8.8.8", "block", "expired", "R", now / 1000 - 10, 60, "local"});
+    s.insert_decision({"9.9.9.9", "block", "superseded", "R", 0, 0, "local"});
+    s.insert_decision({"9.9.9.9", "unblock", "manual", "", 0, 0, "local"});
+    exec(path, "UPDATE decisions SET ts_ms = " + std::to_string(now - 30 * day));  // all old
+    RetentionPolicy r;
+    r.events_ms = day;
+    r.decisions_ms = 7 * day;
+    s.set_retention(r);
+    EXPECT_GT(s.prune(now), 0);
+    EXPECT_EQ(scalar(path, "SELECT count(*) FROM events"), 1);
+    EXPECT_EQ(scalar(path, "SELECT count(*) FROM decisions"), 1);
+    auto active = s.get_active_decisions();
+    ASSERT_EQ(active.size(), 1u);
+    EXPECT_EQ(active[0].ip, "7.7.7.7");  // still enforced after pruning
+    std::filesystem::remove(path);
+}
+
+TEST(StorageWriter, QueueIsBoundedAndCountsDrops) {
+    auto path = fresh_db_path();
+    std::filesystem::remove(path);
+    {
+        Storage s(path, /*queue_limit=*/50);
+        for (int i = 0; i < 20000; i++) s.insert_event(ev("3.3.3.3", 1700000000000LL + i));
+        s.flush();
+        EXPECT_EQ(s.written_rows() + s.dropped_rows(), 20000u);
+        EXPECT_EQ(static_cast<uint64_t>(scalar(path, "SELECT count(*) FROM events")), s.written_rows());
+    }
+    std::filesystem::remove(path);
+}
+
+TEST(StorageWriter, DestructorWritesEverythingQueued) {
+    auto path = fresh_db_path();
+    std::filesystem::remove(path);
+    {
+        Storage s(path);
+        for (int i = 0; i < 5000; i++) s.insert_event(ev("4.4.4.4", 1700000000000LL + i));
+        ActionRecord a{"2026-12-09T17:54:18Z", "4.4.4.4", "block", "test"};
+        s.insert_action(a);
+    }
+    EXPECT_EQ(scalar(path, "SELECT count(*) FROM events"), 5000);
+    EXPECT_EQ(scalar(path, "SELECT ts_ms FROM actions"), 1796838858000LL);
+    std::filesystem::remove(path);
+}
+
+TEST(StorageExportTest, BoundsAcceptDatesAndUnixSecondsAndRejectJunk) {
+    auto path = fresh_db_path();
+    std::filesystem::remove(path);
+    Storage s(path);
+    s.insert_event(ev("6.6.6.6", 1796838858000LL));  // 2026-12-09T17:54:18Z
+    EXPECT_EQ(nlohmann::json::parse(s.export_events("json", "2026-12-09", "")).size(), 1u);
+    EXPECT_EQ(nlohmann::json::parse(s.export_events("json", "2026-12-10", "")).size(), 0u);
+    EXPECT_EQ(nlohmann::json::parse(s.export_events("json", "", "1796838857")).size(), 0u);
+    EXPECT_THROW(s.export_events("json", "yesterday", ""), std::invalid_argument);
     std::filesystem::remove(path);
 }

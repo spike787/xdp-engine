@@ -68,6 +68,23 @@ sudo python3 testbench/dataset/v2/generate.py --out ~/xdp_dataset --rows 500000 
 When it finishes, stop the engine with Ctrl+C in terminal 1 and run
 `sudo ./testbench/run_demo.sh stop`.
 
+Then score it by incident (live engine alerts, plus a replay of the
+run's own logs through `tools/replay-cli`):
+
+```bash
+python3 testbench/dataset/v2/score.py --out ~/xdp_dataset
+```
+
+This writes `score_report.md` and `score.json`: incident recall per
+attack type and variant, time to detect, alert precision over alerts,
+false alarms per benign source per day, and the precision you'd get if
+50%, 10% or 1% of sources were hostile. It also compares live and replay
+alerts for the rules that read logs; they should match exactly, and every
+difference is listed. Ground truth comes only from the generator, never
+from the engine. `finalize.py` saves this run's alerts as
+`engine_alerts.csv` / `engine_actions.csv`, so scoring doesn't need
+`engine.db` later.
+
 Options: `--attack-ratio` (default 0.20), `--seed` (same seed gives the same
 plan), `--no-engine` (generate without detection), `--skip-finalize`.
 `finalize.py --out DIR` can be re-run on a finished directory at any time.
@@ -79,6 +96,8 @@ plan), `--no-engine` (generate without detection), `--skip-finalize`.
 | `dataset.csv` | the dataset, one row per connection |
 | `incidents.csv` | one row per attack incident: variant, size, time span, detected or not, latency, rules |
 | `metrics_report.md` | composition, detection per attack type and variant, false alarms per benign scenario |
+| `score_report.md`, `score.json` | from `score.py`: incident-based scores for live and replay, and live-vs-replay differences |
+| `engine_alerts.csv`, `engine_actions.csv` | the engine's alerts and block decisions during the run |
 | `manifest.json` | SHA-256 of every file and of the generator source, tool versions, kernel, git commit |
 | `plan.json` | the seeded plan: every incident, its variant, size, start time and source addresses |
 | `run_info.json` | when and where it ran, ports, engine mode, capture statistics |

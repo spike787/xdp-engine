@@ -49,7 +49,11 @@
 #include "notifier.h"
 #include "http_detector.h"
 #include "log_tailer.h"
+#include "journal_tailer.h"
+#include "config_check.h"
+#include "logger.h"
 #include "log_parser.h"
+#include "event_time.h"
 #include "text_util.h"
 #include "utils.h"
 
@@ -67,14 +71,14 @@ std::string get_iso_time_str() {
     return std::string(buf);
 }
 
-void print_log(std::string tag, const std::string& msg, const std::string& color_code = "") {
-    std::string reset = use_color ? "\x1b[0m" : "";
-    std::string color = use_color ? color_code : "";
-    while (tag.length() < 10) tag += " ";
-    std::cout << get_iso_time_str() << " " << color << tag << reset << " " << msg << "\n";
+// All runtime output goes through logger.h: one flushed line per call,
+// levels, and --log-format json (review F39).
+void print_log(std::string tag, const std::string& msg, const std::string& color_code = "", xlog::Fields fields = {}) {
+    if (tag.size() >= 2 && tag.front() == '[' && tag.back() == ']') tag = tag.substr(1, tag.size() - 2);
+    xlog::Logger::get().write(xlog::Level::Info, tag, msg, fields, color_code);
 }
-void log_info(const std::string& msg) { print_log("[INFO]", msg); }
-void log_warn(const std::string& msg) { print_log("[WARN]", msg, "\x1b[33m"); }
+void log_info(const std::string& msg) { xlog::info("INFO", msg); }
+void log_warn(const std::string& msg) { xlog::warn("WARN", msg); }
 void log(const std::string& msg) { log_info(msg); } // Compatibility
 
 std::string ip_to_string(std::uint32_t ip_net) {
@@ -213,7 +217,8 @@ public:
 
         std::string label = manual ? "manual" : "automatic";
         print_log("[BLOCKED]", ip_to_string(ip) + " ttl=" + std::to_string(duration.count()) + "s " + label +
-                   " (decision recorded, bouncer-xdp will enforce)", "\x1b[31m");
+                   " (decision recorded, bouncer-xdp will enforce)", "\x1b[31m",
+                  {{"ip", ip_to_string(ip)}, {"ttl", std::to_string(duration.count())}, {"kind", label}});
 
         long long expires_unix = (duration.count() > 0)
             ? static_cast<long long>(std::time(nullptr)) + duration.count()
@@ -412,52 +417,129 @@ public:
     // The envelope regex used to be hardcoded right here; it now lives in
     // parsers/s01-parse/ssh-auth.yaml (see docs/adr/0003-staged-parser-
     // pipeline.md) and is loaded through LogParser instead.
-    SshDetector(std::string path, EventCallback cb)
+    // `path` is a log file, or "journald" to read sshd's journal entries.
+    // `state_dir` (may be empty) keeps the read position across restarts.
+    SshDetector(std::string path, EventCallback cb, std::string state_dir = "")
         : cb_(std::move(cb)),
-          parser_("parsers/s01-parse/ssh-auth.yaml"),
-          tailer_(std::move(path), [this](const std::string& line) { handle_line(line); }) {}
+          parser_("parsers/s01-parse/ssh-auth.yaml") {
+        auto on_line = [this](const std::string& line) { handle_line(line); };
+        if (path == "journald") journal_ = std::make_unique<JournalTailer>(on_line, state_dir);
+        else tailer_ = std::make_unique<LogTailer>(std::move(path), on_line, state_dir);
+    }
 
-    void run(std::stop_token st) { tailer_.run(st); }
+    void run(std::stop_token st) {
+        if (journal_) journal_->run(st);
+        else tailer_->run(st);
+    }
 
 private:
     void handle_line(const std::string& line) {
-        std::unordered_map<std::string, std::string> fields;
-        if (!parser_.parse(line, fields)) return;
+        ParsedLine p;
+        if (!parser_.parse_line(line, p)) return;
 
-        auto ip_it = fields.find("ip");
-        if (ip_it == fields.end() || !parse_ipv4_local(ip_it->second)) return;
+        auto ip_it = p.fields.find("ip");
+        // IPv4 only for now (IPv6 parity is a later phase): v6 sources parse
+        // but are not turned into events.
+        if (ip_it == p.fields.end() || !parse_ipv4_local(ip_it->second)) return;
 
         Event e;
-        e.ts_iso = get_iso_time_str();
+        e.event_time_ms = p.event_time_ms > 0 ? p.event_time_ms : evtime::now_ms();
+        e.ts_iso = evtime::to_iso(e.event_time_ms);
         e.source = parser_.source();
-        e.type = parser_.emit_type();
+        e.type = p.emit_type;
         e.src_ip = ip_it->second;
-        auto user_it = fields.find("user");
-        e.user = (user_it != fields.end()) ? sanitize_utf8(user_it->second, kDisplayFieldCap) : "";
-        e.severity = parser_.severity();
+        auto user_it = p.fields.find("user");
+        e.user = (user_it != p.fields.end()) ? sanitize_utf8(user_it->second, kDisplayFieldCap) : "";
+        e.severity = p.severity;
 
         if (cb_) cb_(e);
     }
     EventCallback cb_;
     LogParser parser_;
-    LogTailer tailer_;
+    std::unique_ptr<LogTailer> tailer_;
+    std::unique_ptr<JournalTailer> journal_;
 };
+
+// `engine --check-config [rules.yaml] [playbooks.yaml]`: loads and checks
+// everything the engine would load, without root, BPF or the database.
+static int check_config(const std::string& rules_path, const std::string& playbooks_path) {
+    int problems = 0;
+    auto fail = [&](const std::string& m) {
+        std::cout << "ERROR: " << m << "\n";
+        std::size_t listed = 0;
+        for (std::size_t pos = m.find("\n  "); pos != std::string::npos; pos = m.find("\n  ", pos + 1)) listed++;
+        problems += listed ? static_cast<int>(listed) : 1;
+    };
+    std::unique_ptr<RuleEngine> rules;
+    std::unique_ptr<PlaybookRunner> playbooks;
+    try {
+        rules = std::make_unique<RuleEngine>(rules_path);
+        std::cout << "ok: " << rules_path << " (" << rules->get_rules().size() << " rules)\n";
+    } catch (const std::exception& e) { fail(e.what()); }
+    try {
+        playbooks = std::make_unique<PlaybookRunner>(playbooks_path, "/dev/null", "/dev/null", nullptr, nullptr,
+                                                     nullptr, nullptr, nullptr);
+        std::cout << "ok: " << playbooks_path << " (" << playbooks->playbooks().size() << " playbooks)\n";
+    } catch (const std::exception& e) { fail(e.what()); }
+    for (const char* parser : {"parsers/s01-parse/ssh-auth.yaml", "parsers/s01-parse/nginx-access.yaml"}) {
+        try {
+            LogParser p(parser);
+            std::cout << "ok: " << parser << " (" << p.pattern_count() << " patterns)\n";
+            if (std::string(parser).find("ssh") != std::string::npos) {
+                const auto& known = known_event_types();
+                for (const auto& t : p.emit_types()) {
+                    if (std::find(known.begin(), known.end(), t) == known.end()) {
+                        fail(std::string(parser) + ": emit_type '" + t + "' is not a known event type");
+                    }
+                }
+            }
+        } catch (const std::exception& e) { fail(std::string(parser) + ": " + e.what()); }
+    }
+    if (rules && playbooks) {
+        auto report = cross_check_config(*rules, *playbooks);
+        for (const auto& w : report.warnings) std::cout << "warning: " << w << "\n";
+        for (const auto& e : report.errors) fail(e);
+        for (const auto& r : rules->get_rules()) {
+            std::cout << "  " << r.name << ": " << r.action;
+            if (r.action == "block" && r.spoofable) {
+                std::cout << ", scored first (source can be forged), then at most "
+                          << playbooks->ban_guard().config().spoofable_max_block_seconds << "s, never escalated";
+            } else if (r.action == "block") {
+                Alert a;
+                a.rule = r.name;
+                a.block_seconds = r.block_seconds;
+                std::cout << " " << playbooks->ladder_seconds(a, 0) << "s, then " << playbooks->ladder_seconds(a, 1)
+                          << "s, then " << playbooks->ladder_seconds(a, 2) << "s";
+            }
+            std::cout << "\n";
+        }
+    }
+    std::cout << (problems ? "config has " + std::to_string(problems) + " problem(s)\n" : std::string("config OK\n"));
+    return problems ? 1 : 0;
+}
 
 int main(int argc, char** argv) {
     // Everything the engine creates (engine.db, report.md, exports) holds
     // attacker IPs, usernames and block decisions: owner read/write, group
     // read, nothing for "other". (The control socket is tightened further below.)
     umask(027);
+    // Anything still written with std::cout (CLI replies) leaves at once.
+    std::cout << std::unitbuf;
 
     if (argc < 2) {
-        std::cerr << "Usage: sudo " << argv[0] << " <iface> [--enforce] [--allow IP]... [--never-block IP]... [--ttl S] [--threshold N] [--window S] [--auth-log P] [--access-log P]\n";
+        std::cerr << "Usage: sudo " << argv[0] << " <iface> [--enforce] [--allow IP]... [--never-block IP]... [--auth-log P|journald] [--access-log P] [--state-dir D] [--log-level L] [--log-format text|json]\n";
         std::cerr << "       sudo " << argv[0] << " cleanup <iface>\n";
         std::cerr << "       sudo " << argv[0] << " reset\n";
         std::cerr << "       sudo " << argv[0] << " report\n";
+        std::cerr << "       " << argv[0] << " --check-config [rules.yaml] [playbooks.yaml]\n";
         return 1;
     }
 
     std::string cmd_or_iface = argv[1];
+
+    if (cmd_or_iface == "--check-config" || cmd_or_iface == "check-config") {
+        return check_config(argc > 2 ? argv[2] : "rules.yaml", argc > 3 ? argv[3] : "playbooks.yaml");
+    }
 
     if (cmd_or_iface == "cleanup") {
         // ADR-0002: engine no longer loads/attaches the XDP program - bouncer-xdp
@@ -495,15 +577,17 @@ int main(int argc, char** argv) {
 
     std::unordered_set<std::uint32_t> extra_never_block;
     std::atomic<bool> enforce_mode{false};
-    int ttl = 600;
-    int threshold = 5;
-    int window = 60;
     std::string auth_log;
     if (access("/var/log/secure", R_OK) == 0) auth_log = "/var/log/secure";
-    else auth_log = "/var/log/auth.log";
+    else if (access("/var/log/auth.log", R_OK) == 0) auth_log = "/var/log/auth.log";
+    else auth_log = "journald";  // sshd logging only to the systemd journal
+    // Where log read positions are kept across restarts (review F23).
+    std::string state_dir = "state";
     std::string access_log = "/var/log/nginx/access.log";
 
     use_color = isatty(STDOUT_FILENO);
+    xlog::Level log_level = xlog::Level::Info;
+    bool log_json = false;
 
     for (int i = 2; i < argc; i++) {
         std::string_view arg{argv[i]};
@@ -514,18 +598,39 @@ int main(int argc, char** argv) {
             else std::cerr << "WARN: --never-block ignoring invalid IPv4 address " << argv[i] << "\n";
         } else if (arg == "--enforce") {
             enforce_mode = true;
-        } else if (arg == "--ttl" && i + 1 < argc) {
-            ttl = std::stoi(argv[++i]);
-        } else if (arg == "--threshold" && i + 1 < argc) {
-            threshold = std::stoi(argv[++i]);
-        } else if (arg == "--window" && i + 1 < argc) {
-            window = std::stoi(argv[++i]);
+        } else if ((arg == "--ttl" || arg == "--threshold" || arg == "--window") && i + 1 < argc) {
+            // Never had an effect: thresholds, windows and block lengths
+            // come from rules.yaml (see ./engine --check-config).
+            std::cerr << "WARN: " << arg << " is ignored; set it per rule in rules.yaml\n";
+            ++i;
+        } else if (arg == "--log-level" && i + 1 < argc) {
+            if (!xlog::parse_level(argv[++i], log_level)) {
+                std::cerr << "error: --log-level must be debug, info, warn or error\n";
+                return 1;
+            }
+        } else if (arg == "--log-format" && i + 1 < argc) {
+            std::string f = argv[++i];
+            if (f != "text" && f != "json") {
+                std::cerr << "error: --log-format must be text or json\n";
+                return 1;
+            }
+            log_json = (f == "json");
         } else if (arg == "--auth-log" && i + 1 < argc) {
             auth_log = argv[++i];
+        } else if (arg == "--state-dir" && i + 1 < argc) {
+            state_dir = argv[++i];
         } else if (arg == "--access-log" && i + 1 < argc) {
             access_log = argv[++i];
+        } else {
+            std::cerr << "error: unknown option " << arg << " (run without arguments for usage)\n";
+            return 1;
         }
     }
+
+    xlog::Logger::get().configure(log_level, log_json, use_color);
+    // Startup checks and the banner are for a person at a terminal; with
+    // JSON logs they go to stderr so stdout stays one JSON object per line.
+    std::ostream& diag = log_json ? std::cerr : std::cout;
 
     bool all_pass = true;
     auto check_fail = [&](const std::string& msg) {
@@ -534,30 +639,41 @@ int main(int argc, char** argv) {
     };
 
     if (getuid() != 0) check_fail("Not running as root. Fix: use sudo");
-    else std::cout << "PASS: Running as root\n";
+    else diag << "PASS: Running as root\n";
 
     struct utsname buffer;
-    if (uname(&buffer) == 0) std::cout << "PASS: Kernel " << buffer.release << "\n";
+    if (uname(&buffer) == 0) diag << "PASS: Kernel " << buffer.release << "\n";
     else check_fail("uname failed");
     
-    if (access("/sys/kernel/btf/vmlinux", R_OK) == 0) std::cout << "PASS: BTF file found\n";
+    if (access("/sys/kernel/btf/vmlinux", R_OK) == 0) diag << "PASS: BTF file found\n";
     else check_fail("BTF file missing. Fix: install kernel headers");
 
     unsigned int ifindex = if_nametoindex(iface.c_str());
-    if (ifindex > 0) std::cout << "PASS: Interface " << iface << " exists\n";
+    if (ifindex > 0) diag << "PASS: Interface " << iface << " exists\n";
     else check_fail("Interface " + iface + " not found");
 
-    if (check_process("sshd")) std::cout << "PASS: sshd is running\n";
+    if (check_process("sshd")) diag << "PASS: sshd is running\n";
     else check_fail("sshd not running. Fix: sudo systemctl start sshd");
 
-    if (check_process("rsyslogd")) std::cout << "PASS: rsyslogd is running\n";
-    else std::cout << "WARN: rsyslogd not running (journal-only setups do not populate /var/log by default)\n";
+    if (check_process("rsyslogd")) diag << "PASS: rsyslogd is running\n";
+    else diag << "WARN: rsyslogd not running (journal-only setups do not populate /var/log by default)\n";
 
-    if (access(auth_log.c_str(), R_OK) == 0) std::cout << "PASS: " << auth_log << " readable\n";
-    else check_fail(auth_log + " not readable. Fix: ensure rsyslog is logging auth authpriv to it");
+    if (auth_log == "journald") {
+        if (system("command -v journalctl >/dev/null 2>&1") == 0) diag << "PASS: reading sshd from journald\n";
+        else check_fail("--auth-log journald but journalctl is not installed");
+    } else if (access(auth_log.c_str(), R_OK) == 0) {
+        diag << "PASS: " << auth_log << " readable\n";
+    } else {
+        check_fail(auth_log + " not readable. Fix: ensure rsyslog is logging auth authpriv to it, or use --auth-log journald");
+    }
+    if (!state_dir.empty()) {
+        if (mkdir(state_dir.c_str(), 0700) != 0 && errno != EEXIST) {
+            check_fail("cannot create state dir " + state_dir + " (log positions won't survive restarts)");
+        }
+    }
 
-    if (access(access_log.c_str(), R_OK) == 0) std::cout << "PASS: " << access_log << " readable\n";
-    else std::cout << "WARN: " << access_log << " not readable\n";
+    if (access(access_log.c_str(), R_OK) == 0) diag << "PASS: " << access_log << " readable\n";
+    else diag << "WARN: " << access_log << " not readable\n";
 
     auto check_ssh_conf = [&](const std::string& p) {
         std::ifstream f(p);
@@ -577,8 +693,8 @@ int main(int argc, char** argv) {
         }
         }
     }
-    if (pwd_auth.find("yes") != std::string::npos) std::cout << "PASS: " << pwd_auth << "\n";
-    else std::cout << "WARN: PasswordAuth not explicitly 'yes'. Failed password lines will not appear in logs if disabled!\n";
+    if (pwd_auth.find("yes") != std::string::npos) diag << "PASS: " << pwd_auth << "\n";
+    else diag << "WARN: PasswordAuth not explicitly 'yes'. Failed password lines will not appear in logs if disabled!\n";
 
     if (ifindex > 0) {
         // Post-ADR-0002, bouncer-xdp - not engine - owns attaching the XDP
@@ -594,7 +710,7 @@ int main(int argc, char** argv) {
         // ever did.
         std::string link_pin = std::string(XDP_ENGINE_PIN_DIR) + "/link_xdp_firewall";
         if (access(link_pin.c_str(), F_OK) == 0) {
-            std::cout << "PASS: bouncer-xdp is attached to " << iface
+            diag << "PASS: bouncer-xdp is attached to " << iface
                       << " (pinned maps found under " << XDP_ENGINE_PIN_DIR << ")\n";
         } else {
             check_fail("bouncer-xdp is not attached to " + iface + " yet - no pinned link found under " +
@@ -637,21 +753,21 @@ int main(int argc, char** argv) {
 
     std::string mode_str = enforce_mode ? "ENFORCE" : "DETECT";
 
-    std::cout << "=== ENGINE STARTUP BANNER ===\n";
-    std::cout << "Interface: " << iface << "\n";
-    std::cout << "XDP Mode:  Auto\n";
-    std::cout << "Mode:      " << mode_str << "\n";
-    std::cout << "TTL:       " << ttl << "s\n";
-    std::cout << "Threshold: " << threshold << "\n";
-    std::cout << "Window:    " << window << "s\n";
-    std::cout << "Auth Log:  " << auth_log << "\n";
-    std::cout << "Access Log:" << access_log << "\n";
-    std::cout << "Allowed:   ";
-    for (auto ip : allow) std::cout << ip_to_string(ip) << " ";
-    std::cout << "\nNeverBlock:";
-    for (auto ip : never_block) std::cout << " " << ip_to_string(ip);
-    std::cout << "\nDashboard: http://127.0.0.1:5000/?showcase=1\n";
-    std::cout << "=============================\n";
+    diag << "=== ENGINE STARTUP BANNER ===\n";
+    diag << "Interface: " << iface << "\n";
+    diag << "XDP Mode:  Auto\n";
+    diag << "Mode:      " << mode_str << "\n";
+    diag << "Rules:     rules.yaml (thresholds, windows and block lengths; see --check-config)\n";
+    diag << "State dir: " << state_dir << "\n";
+    diag << "Logging:   " << xlog::level_name(log_level) << ", " << (log_json ? "json" : "text") << "\n";
+    diag << "Auth Log:  " << auth_log << "\n";
+    diag << "Access Log:" << access_log << "\n";
+    diag << "Allowed:   ";
+    for (auto ip : allow) diag << ip_to_string(ip) << " ";
+    diag << "\nNeverBlock:";
+    for (auto ip : never_block) diag << " " << ip_to_string(ip);
+    diag << "\nDashboard: http://127.0.0.1:5000/?showcase=1\n";
+    diag << "=============================\n";
     
     struct sigaction sa{};
     sa.sa_handler = [](int) { g_running = false; };
@@ -704,7 +820,8 @@ int main(int argc, char** argv) {
             if (blocklist.is_allowed(*ip)) return 1;
             
             if (!enforce_mode) {
-                print_log("[DETECTED]", "would block " + ip_str + " (detect mode)", "\x1b[34m");
+                print_log("[DETECTED]", "would block " + ip_str + " for " + std::to_string(seconds) + "s (detect mode)",
+                          "\x1b[34m", {{"ip", ip_str}, {"rule", rule}, {"ttl", std::to_string(seconds)}});
                 storage.insert_action({get_iso_time_str(), ip_str, "detected", rule});
                 return 1;
             }
@@ -728,31 +845,49 @@ int main(int argc, char** argv) {
         };
         
         PlaybookRunner runner{"playbooks.yaml", "known_ips.txt", "blocklist.txt", block_cb, record_cb, notify_cb, off_cb, rec_off_cb};
+        {
+            auto report = cross_check_config(rule_engine, runner);
+            for (const auto& w : report.warnings) xlog::warn("CONFIG", w);
+            if (!report.errors.empty()) {
+                std::string msg = "config cross-check failed (run ./engine --check-config):";
+                for (const auto& e : report.errors) msg += "\n  " + e;
+                throw std::runtime_error(msg);
+            }
+        }
 
         // Never-block list (ban_guard.h), handed over before any watcher
         // thread starts.
         for (std::uint32_t ip : never_block) runner.ban_guard().add_never_block(ip);
         
         EventCallback on_event = [&](const Event& e) {
+            xlog::Fields ef = {{"ip", e.src_ip}, {"type", e.type}, {"user", e.user}, {"event_ts", e.ts_iso}};
             if (e.type == "ssh_failed") {
-                print_log("[AUTH]", "SSH failure from " + e.src_ip + " (" + e.user + ")", "\x1b[33m");
+                print_log("[AUTH]", "SSH failure from " + e.src_ip + " (" + e.user + ")", "\x1b[33m", ef);
+            } else if (e.type == "ssh_invalid_user" || e.type == "ssh_max_auth") {
+                print_log("[AUTH]", e.type + " from " + e.src_ip + " (" + e.user + ")", "\x1b[33m", ef);
             } else if (e.type == "port_scan") {
-                print_log("[SCAN]", "Port scan from " + e.src_ip, "\x1b[33m");
+                print_log("[SCAN]", "Port scan from " + e.src_ip, "\x1b[33m", ef);
             } else if (e.type.find("http_") == 0) {
-                print_log("[WEB]", e.type + " from " + e.src_ip, "\x1b[33m");
+                print_log("[WEB]", e.type + " from " + e.src_ip, "\x1b[33m", ef);
             } else if (e.type == "rate_limit_exceeded") {
-                print_log("[FLOOD]", "SYN rate limit exceeded from " + e.src_ip, "\x1b[33m");
+                print_log("[FLOOD]", "SYN rate limit exceeded from " + e.src_ip, "\x1b[33m", ef);
+            } else {
+                xlog::debug("EVENT", e.type + " from " + e.src_ip, ef);
             }
             storage.insert_event(e);
-            
+
             auto alerts = rule_engine.process(e);
-            for (auto a : alerts) { 
-                runner.execute(a); 
+            for (auto a : alerts) {
+                print_log("[ALERT]", a.rule + " from " + a.src_ip + " (" + a.severity + ", action " + a.action + ")",
+                          "\x1b[35m",
+                          {{"rule", a.rule}, {"ip", a.src_ip}, {"severity", a.severity}, {"action", a.action},
+                           {"mitre", a.mitre}, {"event_ts", a.ts_iso}});
+                runner.execute(a);
                 storage.insert_alert(a);
             }
         };
 
-        SshDetector detector{auth_log, on_event};
+        SshDetector detector{auth_log, on_event, state_dir};
         std::jthread watcher{[&detector](std::stop_token st) { detector.run(st); }};
         
         // HttpDetector's own constructor already starts its watch_loop() on an
@@ -761,7 +896,7 @@ int main(int argc, char** argv) {
         // at this call site too, which meant every HTTP access-log line was
         // tailed and processed twice concurrently, by two separate LogTailer
         // instances racing on the same file, doubling every HTTP-driven alert.
-        HttpDetector http_detector{access_log, rule_engine, on_event};
+        HttpDetector http_detector{access_log, rule_engine, on_event, state_dir};
 
         auto handle_event = [](void* ctx, void* data, size_t size) -> int {
             if (size < sizeof(drop_event)) return 0;
@@ -778,7 +913,11 @@ int main(int argc, char** argv) {
             }
             auto* on_event_ptr = static_cast<EventCallback*>(ctx);
             Event e;
-            e.ts_iso = get_iso_time_str();
+            // Kernel timestamps are monotonic (bpf_ktime_get_ns); the ring
+            // buffer is drained within milliseconds, so wall-clock now is
+            // the event time to well within rule resolution.
+            e.event_time_ms = evtime::now_ms();
+            e.ts_iso = evtime::to_iso(e.event_time_ms);
             e.source = "xdp";
             if (d->reason == REASON_RATELIMIT) e.type = "rate_limit_exceeded";
             else if (d->reason == REASON_PORTSCAN) e.type = "port_scan";
@@ -1075,6 +1214,12 @@ int main(int argc, char** argv) {
         log_info("shutting down, detaching XDP");
         storage.insert_metrics(0, 0, 0, 0, 0, 0, 0, 0, "OFFLINE");
         storage.insert_action({get_iso_time_str(), "", "engine_stop", "shutdown"});
+        storage.flush();
+        if (storage.dropped_rows() > 0) {
+            xlog::warn("STORAGE", "queue was full " + std::to_string(storage.dropped_rows()) +
+                                      " times; those events/alerts/actions were not saved",
+                       {{"dropped", std::to_string(storage.dropped_rows())}});
+        }
     } catch (const std::exception& e) {
         std::cerr << "fatal: " << e.what() << "\n";
         return 1;

@@ -192,3 +192,35 @@ Skipped blocks show in the engine log as `result=skipped: <reason>`
 recorded in the actions table with that reason instead of `block`.
 Manual `block` commands are not affected. The thresholds are the defaults
 in `BanGuardConfig`.
+
+## Rules and playbooks: what each setting does
+
+- `action: block` lets the playbook's `block` step run. `action: alert`
+  records the alert and skips the block step, even if the playbook has one.
+- `block_seconds` is the first block length. A repeat offender gets 6x,
+  then 144x (600 s becomes 10 min, 1 h, 24 h). A `ladder: [..]` on the
+  playbook's block step replaces this for that rule. Approved blocks
+  (`approval: true`) use the same ladder and count as an offense.
+- Spoofable rules don't use the ladder; see BanGuard above.
+
+`./engine --check-config` loads `rules.yaml`, `playbooks.yaml` and the
+parsers without root, lists every problem (unknown type or `match_type`,
+typos in keys, zero thresholds, duplicate names, bad regexes, a `block`
+rule with no playbook block step, a playbook for a rule that doesn't
+exist), and prints the block lengths each rule will get. The engine runs
+the same checks at startup and refuses to start on an error.
+
+## Event time and log positions
+
+Rule windows count time from the log lines themselves (syslog, ISO 8601
+or nginx timestamps), not from when the engine read them. A backlog read
+in one burst is judged by when it happened, and `replay-cli` gives the
+same alerts as the live engine did.
+
+Each tailed file's device, inode and offset are saved under `--state-dir`
+(default `./state`). After a restart the engine reads what was written
+while it was down; if the file was rotated meanwhile, the rotated copy
+(`file.1` or `file-DATE`) is found by inode and finished first.
+`--auth-log journald` reads sshd from the systemd journal instead, with a
+saved cursor; it's the default when neither `/var/log/secure` nor
+`/var/log/auth.log` exists.
