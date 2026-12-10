@@ -25,3 +25,6 @@ leak-*
 timeout-*
 fuzz/corpus/*/[0-9a-f]*
 testbench/logs/*.log
+
+# engine log read positions (--state-dir)
+/state/
