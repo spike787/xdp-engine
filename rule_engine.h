@@ -38,6 +38,7 @@ struct Alert {
             {"action", action},
             {"block_seconds", block_seconds},
             {"ts_iso", ts_iso},
+            {"ts_ms", ts_ms},
             {"label", label},
             {"requires_approval", requires_approval}
         };

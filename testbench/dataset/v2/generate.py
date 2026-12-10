@@ -224,7 +224,10 @@ def main():
     procs = []
     workers = []
     cap = None
+    # The SSH log has syslog timestamps (local time, no zone); score.py
+    # needs the zone to replay it with the right event times.
     run = {"started_iso": datetime.now(timezone.utc).isoformat(), "hostname": socket.gethostname(),
+           "utc_offset": time.strftime("%z"), "tz_env": os.environ.get("TZ", ""),
            "user": os.environ.get("SUDO_USER") or getpass.getuser(), "argv": sys.argv,
            "tools": tool_versions(), "network_conditions": nc_applied, "measured_rtt_ms": nc_rtt, **info}
     log_offsets = {p: (os.path.getsize(p) if os.path.exists(p) else 0) for p in (args.auth_log, args.access_log)}
