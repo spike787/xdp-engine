@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "http_detector.h"
+#include "logger.h"
 #include <fstream>
 #include <iostream>
 #include <unordered_map>
@@ -27,7 +28,7 @@ HttpDetector::~HttpDetector() {
 
 void HttpDetector::watch_loop(std::stop_token st) {
     LogTailer tailer(log_file_, [this](const std::string& line) {
-        try { process_line(line); } catch(const std::exception& e) { static auto last_warn = std::chrono::steady_clock::time_point{}; auto now = std::chrono::steady_clock::now(); if (now - last_warn > std::chrono::seconds(5)) { std::cerr << "[WARN] Exception in http_detector: " << e.what() << "\n"; last_warn = now; } }
+        try { process_line(line); } catch(const std::exception& e) { static auto last_warn = std::chrono::steady_clock::time_point{}; auto now = std::chrono::steady_clock::now(); if (now - last_warn > std::chrono::seconds(5)) { xlog::warn("HTTP", std::string("exception in http_detector: ") + e.what()); last_warn = now; } }
     }, state_dir_);
     tailer.run(st);
 }
@@ -42,8 +43,8 @@ void HttpDetector::process_line(const std::string& line) {
         static auto last_warn = std::chrono::steady_clock::time_point{};
         auto now = std::chrono::steady_clock::now();
         if (now - last_warn > std::chrono::seconds(5)) {
-            std::cerr << "[WARN] http_detector: dropped oversized log line (" << line.size()
-                      << " bytes; total dropped " << oversized_dropped_.load() << ")\n";
+            xlog::warn("HTTP", "dropped oversized log line (" + std::to_string(line.size()) +
+                                   " bytes; total dropped " + std::to_string(oversized_dropped_.load()) + ")");
             last_warn = now;
         }
         return;

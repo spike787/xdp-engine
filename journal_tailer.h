@@ -37,6 +37,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "logger.h"
 
 #include <nlohmann/json.hpp>
 
@@ -169,8 +170,8 @@ private:
         child_ = pid;
         pipe_ = fds[0];
         if (!announced_) {
-            std::cout << "[journal] reading sshd entries from journald"
-                      << (cursor_.empty() ? " (from now)" : " (resuming after saved cursor)") << "\n" << std::flush;
+            xlog::info("JOURNAL", std::string("reading sshd entries from journald") +
+                                      (cursor_.empty() ? " (from now)" : " (resuming after saved cursor)"));
             announced_ = true;
         }
         return true;

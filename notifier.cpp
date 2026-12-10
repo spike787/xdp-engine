@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "notifier.h"
+#include "logger.h"
 #include <cstdlib>
 #include <iostream>
 #include <curl/curl.h>
@@ -23,10 +24,9 @@ Notifier::~Notifier() {
 
 void Notifier::notify(const Alert& alert) {
     // Console notifier always on
-    std::cout << "[NOTIFY] Alert triggered: Rule=" << alert.rule 
-              << ", IP=" << alert.src_ip 
-              << ", Severity=" << alert.severity 
-              << ", BlockDuration=" << alert.block_seconds << "s\n";
+    xlog::info("NOTIFY", "Alert triggered: Rule=" + alert.rule + ", IP=" + alert.src_ip + ", Severity=" +
+                             alert.severity + ", BlockDuration=" + std::to_string(alert.block_seconds) + "s",
+               {{"rule", alert.rule}, {"ip", alert.src_ip}, {"severity", alert.severity}});
 
     if (webhook_url_.empty()) {
         return;
@@ -82,7 +82,7 @@ void Notifier::worker_loop(std::stop_token st) {
 
         CURLcode res = curl_easy_perform(curl);
         if (res != CURLE_OK) {
-            std::cerr << "[error] Webhook failed: " << curl_easy_strerror(res) << "\n";
+            xlog::error("NOTIFY", std::string("webhook failed: ") + curl_easy_strerror(res));
         }
     }
 

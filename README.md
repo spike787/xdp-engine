@@ -147,6 +147,16 @@ sudo ./engine wlp8s0 --enforce
 If this fails with "could not open pinned maps", `bouncer-xdp` isn't
 running on that interface yet — go back to step 2.
 
+Useful options:
+
+- `./engine --check-config` checks `rules.yaml`, `playbooks.yaml` and the
+  parsers (no root needed) and prints each rule's block lengths.
+- `--auth-log PATH|journald` and `--access-log PATH` pick the logs to read;
+  `--state-dir DIR` (default `./state`) keeps read positions across restarts.
+- `--log-level debug|info|warn|error` and `--log-format text|json`. Every
+  line is flushed as it's written; with `json`, stdout is one JSON object
+  per line and the startup checks go to stderr.
+
 A block decided by the rule engine, or typed via `block <IP>`, takes
 effect once the bouncer applies it on its next poll (default every 2s),
 not instantly — `list` shows `[pending]` vs `[enforced]` so you can see

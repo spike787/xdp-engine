@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <nlohmann/json.hpp>
 #include "event_time.h"
+#include "logger.h"
 
 namespace {
 // Unix ms for a row: the event time if known, else its ISO string, else now.
@@ -279,7 +280,7 @@ void Storage::writer_loop() {
                 sqlite3_exec(db_.get(), "BEGIN", nullptr, nullptr, nullptr);
                 for (const auto& row : batch) write_row_locked(row);
                 if (sqlite3_exec(db_.get(), "COMMIT", nullptr, nullptr, nullptr) != SQLITE_OK) {
-                    std::cerr << "[error] storage batch commit failed: " << sqlite3_errmsg(db_.get()) << "\n";
+                    xlog::error("STORAGE", std::string("batch commit failed: ") + sqlite3_errmsg(db_.get()));
                     sqlite3_exec(db_.get(), "ROLLBACK", nullptr, nullptr, nullptr);
                 } else {
                     written_.fetch_add(batch.size());
@@ -423,7 +424,7 @@ void Storage::insert_metrics(uint64_t ts, uint64_t dropped, uint64_t passed, uin
     sqlite3_bind_int(insert_metrics_stmt_.get(), 8, syn_limit);
     sqlite3_bind_text(insert_metrics_stmt_.get(), 9, xdp_mode.c_str(), -1, SQLITE_STATIC);
     if (sqlite3_step(insert_metrics_stmt_.get()) != SQLITE_DONE) {
-        std::cerr << "[error] metrics insert failed: " << sqlite3_errmsg(db_.get()) << "\n";
+        xlog::error("STORAGE", std::string("metrics insert failed: ") + sqlite3_errmsg(db_.get()));
     }
     
     // Delete old metrics (> 1 hour old)
@@ -564,7 +565,7 @@ void Storage::insert_decision(const Decision& d) {
     sqlite3_bind_text(insert_decision_stmt_.get(), 7, d.host.c_str(), -1, SQLITE_STATIC);
     sqlite3_bind_int64(insert_decision_stmt_.get(), 8, evtime::now_ms());
     if (sqlite3_step(insert_decision_stmt_.get()) != SQLITE_DONE) {
-        std::cerr << "[error] decision insert failed: " << sqlite3_errmsg(db_.get()) << "\n";
+        xlog::error("STORAGE", std::string("decision insert failed: ") + sqlite3_errmsg(db_.get()));
     }
 }
 

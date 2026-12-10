@@ -30,6 +30,7 @@
 #include <iostream>
 #include <string>
 #include <thread>
+#include "logger.h"
 
 class LogTailer {
 public:
@@ -61,7 +62,7 @@ public:
             return;
         } else if (st.st_ino != ino_ || st.st_dev != dev_) {
             drain();  // rotated: finish the old file before switching
-            std::cout << "[tail] rotation detected on " << path_ << "\n" << std::flush;
+            xlog::info("TAIL", "rotation detected on " + path_, {{"path", path_}});
             close_fd();
             fd_ = ::open(path_.c_str(), O_RDONLY | O_CLOEXEC);
             if (fd_ < 0) return;
@@ -70,7 +71,7 @@ public:
             offset_ = 0;
             carry_.clear();
         } else if (st.st_size < offset_) {
-            std::cout << "[tail] truncation detected on " << path_ << "\n" << std::flush;
+            xlog::warn("TAIL", "truncation detected on " + path_, {{"path", path_}});
             offset_ = 0;
             carry_.clear();
         }
@@ -163,8 +164,9 @@ private:
             if (s.ok && s.dev == st.st_dev && s.ino == st.st_ino && s.off <= st.st_size) {
                 offset_ = s.off;  // same file: resume where we stopped
                 if (s.off < st.st_size) {
-                    std::cout << "[tail] resuming " << path_ << " at offset " << s.off << " ("
-                              << (st.st_size - s.off) << " bytes written while stopped)\n" << std::flush;
+                    xlog::info("TAIL", "resuming " + path_ + " at offset " + std::to_string(s.off) + " (" +
+                                           std::to_string(st.st_size - s.off) + " bytes written while stopped)",
+                               {{"path", path_}, {"offset", std::to_string(s.off)}});
                 }
                 return;
             }
@@ -176,7 +178,8 @@ private:
                 if (!old.empty()) {
                     int ofd = ::open(old.c_str(), O_RDONLY | O_CLOEXEC);
                     if (ofd >= 0) {
-                        std::cout << "[tail] draining rotated " << old << " from offset " << s.off << "\n" << std::flush;
+                        xlog::info("TAIL", "draining rotated " + old + " from offset " + std::to_string(s.off),
+                                   {{"path", old}, {"offset", std::to_string(s.off)}});
                         int keep = fd_;
                         off_t keep_off = 0;
                         fd_ = ofd;

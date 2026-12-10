@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "playbook_runner.h"
+#include "logger.h"
 #include <yaml-cpp/yaml.h>
 #include <algorithm>
 #include <fstream>
@@ -153,14 +154,17 @@ void PlaybookRunner::execute(Alert& alert) {
                 // rules.yaml says this rule only alerts (review F37).
                 result = "skipped: action=" + alert.action;
                 record_action = "alert";
-                std::cout << "[PLAYBOOK] " << alert.rule << " step=" << step << " result=" << result << std::endl;
+                xlog::info("PLAYBOOK", alert.rule + " step=" + step + " result=" + result,
+                           {{"rule", alert.rule}, {"ip", alert.src_ip}, {"step", step}, {"result", result}});
                 continue;
             }
             if (alert.requires_approval) {
                 std::lock_guard<std::mutex> lock(approval_mutex_);
                 int id = next_approval_id_++;
                 pending_approvals_[id] = {alert, now + std::chrono::minutes(2)};
-                std::cout << "[PLAYBOOK] " << alert.rule << " step=" << step << " result=pending (id=" << id << ")" << std::endl;
+                xlog::info("PLAYBOOK", alert.rule + " step=" + step + " result=pending (id=" + std::to_string(id) + ")",
+                           {{"rule", alert.rule}, {"ip", alert.src_ip}, {"step", step}, {"result", "pending"},
+                            {"approval_id", std::to_string(id)}});
                 break; // Pause playbook
             }
 
@@ -190,7 +194,7 @@ void PlaybookRunner::execute(Alert& alert) {
                               std::to_string(guard_.config().spoofable_score_threshold) + ")";
                 }
             } else if (!alert.spoofable && recent_blocks_.size() >= 20) {
-                std::cout << "[PLAYBOOK] rate cap exceeded, pausing blocks" << std::endl;
+                xlog::warn("PLAYBOOK", "rate cap exceeded, pausing blocks", {{"ip", alert.src_ip}, {"rule", alert.rule}});
                 result = "skipped: ratecap";
                 record_action = result;
             } else if (block_cb_) {
@@ -201,7 +205,8 @@ void PlaybookRunner::execute(Alert& alert) {
                     record_action = result;
                 } else if (cb_res == -1) {
                     result = "failed";
-                    std::cout << "[PLAYBOOK] " << alert.rule << " step=" << step << " result=" << result << std::endl;
+                    xlog::error("PLAYBOOK", alert.rule + " step=" + step + " result=" + result,
+                                {{"rule", alert.rule}, {"ip", alert.src_ip}, {"step", step}, {"result", result}});
                     // The playbook stops here, so write the audit record now:
                     // a failed block must leave a trace, not silence.
                     if (record_cb_) record_cb_({alert.ts_iso, alert.src_ip, "block_failed", alert.rule});
@@ -213,12 +218,14 @@ void PlaybookRunner::execute(Alert& alert) {
                     if (alert.spoofable) {
                         // Short, unescalated: a forged source must not
                         // climb the ladder for a later real offense.
-                        std::cout << "[SCORED] " << alert.src_ip << " spoofable score=" << guard.score
-                                  << " short block=" << duration << "\n";
+                        xlog::info("SCORED", alert.src_ip + " spoofable score=" + std::to_string(guard.score) +
+                                                 " short block=" + std::to_string(duration),
+                                   {{"ip", alert.src_ip}, {"score", std::to_string(guard.score)}, {"ttl", std::to_string(duration)}});
                     } else {
                         recent_blocks_.push_back(now);
                         if (record_offense_cb_) record_offense_cb_(alert.src_ip);
-                        std::cout << "[ESCALATE] " << alert.src_ip << " offense=" << (count + 1) << " block=" << duration << "\n";
+                        xlog::info("ESCALATE", alert.src_ip + " offense=" + std::to_string(count + 1) + " block=" + std::to_string(duration),
+                                   {{"ip", alert.src_ip}, {"offense", std::to_string(count + 1)}, {"ttl", std::to_string(duration)}});
                     }
                 }
             }
@@ -231,7 +238,8 @@ void PlaybookRunner::execute(Alert& alert) {
             }
         }
         
-        std::cout << "[PLAYBOOK] " << alert.rule << " step=" << step << " result=" << result << std::endl;
+        xlog::info("PLAYBOOK", alert.rule + " step=" + step + " result=" + result,
+                   {{"rule", alert.rule}, {"ip", alert.src_ip}, {"step", step}, {"result", result}});
     }
 }
 
@@ -241,13 +249,13 @@ void PlaybookRunner::approve(int id) {
         std::lock_guard<std::mutex> lock(approval_mutex_);
         auto it = pending_approvals_.find(id);
         if (it == pending_approvals_.end()) {
-            std::cout << "[PLAYBOOK] Invalid or expired approval id " << id << std::endl;
+            xlog::warn("PLAYBOOK", "invalid or expired approval id " + std::to_string(id));
             return;
         }
         alert = it->second.alert;
         pending_approvals_.erase(it);
     }
-    std::cout << "[PLAYBOOK] approved block for " << alert.src_ip << std::endl;
+    xlog::info("PLAYBOOK", "approved block for " + alert.src_ip, {{"ip", alert.src_ip}, {"rule", alert.rule}});
 
     // Same length and escalation as an automatic block (review F37).
     int count = 0;
@@ -265,7 +273,8 @@ void PlaybookRunner::approve(int id) {
             if (!alert.spoofable) recent_blocks_.push_back(now);
         }
         if (!alert.spoofable && record_offense_cb_) record_offense_cb_(alert.src_ip);
-        std::cout << "[ESCALATE] " << alert.src_ip << " offense=" << (count + 1) << " block=" << duration << "\n";
+        xlog::info("ESCALATE", alert.src_ip + " offense=" + std::to_string(count + 1) + " block=" + std::to_string(duration),
+                   {{"ip", alert.src_ip}, {"offense", std::to_string(count + 1)}, {"ttl", std::to_string(duration)}});
         if (record_cb_) {
             ActionRecord act{alert.ts_iso, alert.src_ip, "block", alert.rule};
             record_cb_(act);
@@ -279,13 +288,13 @@ void PlaybookRunner::deny(int id) {
         std::lock_guard<std::mutex> lock(approval_mutex_);
         auto it = pending_approvals_.find(id);
         if (it == pending_approvals_.end()) {
-            std::cout << "[PLAYBOOK] Invalid or expired approval id " << id << std::endl;
+            xlog::warn("PLAYBOOK", "invalid or expired approval id " + std::to_string(id));
             return;
         }
         alert = it->second.alert;
         pending_approvals_.erase(it);
     }
-    std::cout << "[PLAYBOOK] denied block for " << alert.src_ip << std::endl;
+    xlog::info("PLAYBOOK", "denied block for " + alert.src_ip, {{"ip", alert.src_ip}, {"rule", alert.rule}});
     if (record_cb_) {
         ActionRecord act{alert.ts_iso, alert.src_ip, "deny", alert.rule};
         record_cb_(act);
@@ -297,7 +306,7 @@ void PlaybookRunner::check_expiries() {
     auto now = std::chrono::steady_clock::now();
     for (auto it = pending_approvals_.begin(); it != pending_approvals_.end(); ) {
         if (now > it->second.expiry) {
-            std::cout << "[PLAYBOOK] auto-denied block for " << it->second.alert.src_ip << std::endl;
+            xlog::info("PLAYBOOK", "auto-denied block for " + it->second.alert.src_ip, {{"ip", it->second.alert.src_ip}});
             if (record_cb_) {
                 ActionRecord act{it->second.alert.ts_iso, it->second.alert.src_ip, "auto-deny", it->second.alert.rule};
                 record_cb_(act);
