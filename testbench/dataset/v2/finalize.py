@@ -102,11 +102,14 @@ def snapshot_engine(db_path, out, t_min, t_max):
         have = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
         sel = cols + (", ts_ms" if "ts_ms" in have else ", NULL AS ts_ms")
         rows = []
+        dst = os.path.join(out, f"engine_{table}.csv")
         for r in con.execute(f"SELECT {sel} FROM {table}"):
             t = r[-1] / 1000.0 if r[-1] else parse_iso(r[0] or "")
             if t is not None and t_min - 5 <= t <= t_max + 3600:
                 rows.append(list(r[:-1]) + [int(round(t * 1000))])
-        with open(os.path.join(out, f"engine_{table}.csv"), "w", newline="") as f:
+        if not rows and os.path.exists(dst) and os.path.getsize(dst) > 100:
+            continue  # engine.db was reset since; keep the earlier snapshot
+        with open(dst, "w", newline="") as f:
             w = csv.writer(f)
             w.writerow([c.strip() for c in cols.split(",")] + ["ts_ms"])
             w.writerows(rows)

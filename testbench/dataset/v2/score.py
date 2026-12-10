@@ -148,6 +148,50 @@ def load_live(db_path, t_min, t_max):
     return sorted(alerts), sorted(blocks)
 
 
+def live_from_incidents_csv(out, incidents):
+    """Incident-level live results that finalize.py saved in incidents.csv.
+    Used when the run's alerts are no longer in engine.db (the demo script
+    used to delete it on every start). Alert-level numbers are unknown."""
+    saved = {r["incident_id"]: r for r in csv.DictReader(open(os.path.join(out, "incidents.csv"), newline=""))}
+    per = defaultdict(lambda: {"incidents": 0, "detected": 0, "latency": [], "rules": set()})
+    lat_all, det = [], 0
+    for inc in incidents:
+        r = saved[inc["id"]]
+        hit = r.get("detected") == "yes"
+        lat = float(r["first_alert_latency_s"]) if hit and r.get("first_alert_latency_s") not in ("", "-") else None
+        if hit:
+            det += 1
+            if lat is not None:
+                lat_all.append(lat)
+        for key in (("label", inc["label"], "-"), ("variant", inc["label"], inc["variant"])):
+            p = per[key]
+            p["incidents"] += 1
+            if hit:
+                p["detected"] += 1
+                if lat is not None:
+                    p["latency"].append(lat)
+                p["rules"].update(x for x in (r.get("rules") or "").split() if x != "-")
+    res = {k: None for k in ("alerts", "alerts_on_incidents", "alerts_on_benign", "alerts_unattributed",
+                             "alert_precision", "benign_sources", "benign_sources_alerted",
+                             "false_alerts_per_benign_source_per_day", "false_blocks_per_benign_source_per_day",
+                             "attack_sources", "attack_sources_alerted", "source_detection_rate",
+                             "source_false_alarm_rate")}
+    res.update({
+        "name": "live (saved)", "incidents": len(incidents), "incidents_detected": det,
+        "incident_recall": det / len(incidents) if incidents else None,
+        "latency_median_s": statistics.median(lat_all) if lat_all else None,
+        "latency_p90_s": quantile(lat_all, 0.9),
+        "precision_at_prevalence": {str(p): None for p in PREVALENCES}, "fp_by_rule": {},
+        "per_class": {f"{k[1]}|{k[2]}" if k[0] == "variant" else k[1]: {
+            "level": k[0], "label": k[1], "variant": k[2], "incidents": v["incidents"], "detected": v["detected"],
+            "recall": v["detected"] / v["incidents"] if v["incidents"] else None,
+            "latency_median_s": statistics.median(v["latency"]) if v["latency"] else None,
+            "rules": sorted(v["rules"])} for k, v in sorted(per.items())},
+        "_hits": {},
+    })
+    return res
+
+
 def posix_tz(offset):
     """'+0530' -> 'UTC-05:30' (POSIX TZ signs are inverted)."""
     m = re.fullmatch(r"([+-])(\d\d)(\d\d)", offset or "")
@@ -316,16 +360,25 @@ def consistency(live, replay, rules):
 
 
 # ---------------------------------------------------------------- report
-def report(out, run, results, cons, replay_info, span_s):
+def report(out, run, results, cons, replay_info, span_s, live_note=None):
     L = ["# Detection score (by incident)", ""]
     L.append(f"Run: {run.get('started_iso', '?')}, {span_s / 60:.0f} min of traffic. "
              "Ground truth is the generator's own record; the engine's output is only scored against it.")
     L.append("")
+    if live_note:
+        L.append(f"Note: {live_note}")
+        L.append("")
     L.append("| | " + " | ".join(r["name"] for r in results) + " |")
     L.append("|---|" + "---|" * len(results))
 
     def row(label, f):
-        L.append(f"| {label} | " + " | ".join(f(r) for r in results) + " |")
+        def cell(r):
+            try:
+                v = f(r)
+            except (TypeError, KeyError):
+                return "-"
+            return "-" if "None" in v else v  # not known for this column
+        L.append(f"| {label} | " + " | ".join(cell(r) for r in results) + " |")
 
     row("incidents scored", lambda r: str(r["incidents"]))
     row("incident recall", lambda r: f"{r['incidents_detected']}/{r['incidents']} ({pct(r['incidents_detected'], r['incidents'])})")
@@ -424,7 +477,14 @@ def main():
     live_alerts, live_blocks = (None, None) if args.engine_db else load_live_snapshot(out)
     if live_alerts is None:
         live_alerts, live_blocks = load_live(args.engine_db or run.get("engine_db"), t0, t1)
-    if live_alerts is not None:
+    live_note = None
+    if live_alerts is not None and not live_alerts and os.path.exists(os.path.join(out, "incidents.csv")):
+        live_note = ("The run's live alerts are no longer in engine.db (it was reset after the run), so the "
+                     "live column comes from incidents.csv, which finalize.py wrote at the time: incident "
+                     "results only, and no live-vs-replay comparison.")
+        results.append(live_from_incidents_csv(out, incidents))
+        live_alerts = None
+    elif live_alerts is not None:
         results.append(score("live", live_alerts, live_blocks, incidents, benign, span_s, only_logs=False))
     if not args.no_replay:
         if not os.path.exists(args.replay_cli):
@@ -436,7 +496,7 @@ def main():
     if not results:
         sys.exit("nothing to score: no engine.db and --no-replay")
 
-    text = report(out, run, results, cons, replay_info, span_s)
+    text = report(out, run, results, cons, replay_info, span_s, live_note)
     for r in results:
         r.pop("_hits", None)
     with open(os.path.join(out, "score.json"), "w") as f:

@@ -145,7 +145,13 @@ start() {
     if [ -n "${SUDO_USER:-}" ]; then
         chown "$SUDO_USER" "$AUTH_LOG" "$ACCESS_LOG"
     fi
-    rm -f engine.db engine.db-wal engine.db-shm
+    # Start the demo with an empty database, but keep the previous one as
+    # engine.db.prev: it may hold alerts a dataset run still needs.
+    if [ -f engine.db ]; then
+        sqlite3 engine.db "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>&1 || true
+        mv -f engine.db engine.db.prev
+    fi
+    rm -f engine.db-wal engine.db-shm
     # Leftover spoof aliases from a previous run (start without stop) sit on
     # $IFACE, and the engine auto-allowlists every address on its interface,
     # so their traffic would skip detection entirely. Remove them first.
