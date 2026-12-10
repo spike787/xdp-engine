@@ -218,12 +218,12 @@ run_scenario() {
     case "$n" in
         1)
             echo "[demo] Scenario 1: SSH brute force (SSH_BRUTE_FORCE - expect a fire)"
-            for i in 1 2 3 4 5; do
+            for i in 1 2 3 4 5 6 7 8; do
                 echo "$(date '+%b %d %H:%M:%S') host sshd[1234]: Failed password for invalid user admin from 203.0.113.9 port 400$i ssh2" >> "$AUTH_LOG"
             done
             ;;
         2)
-            echo "[demo] Scenario 2: credential stuffing, 25 sources (documented gap - expect NO new alert)"
+            echo "[demo] Scenario 2: credential stuffing, 25 sources (SSH_CREDENTIAL_STUFFING - expect a fire)"
             ./testbench/generate_logs.sh >/dev/null
             cat testbench/logs/02_credential_stuffing.log >> "$AUTH_LOG"
             ;;

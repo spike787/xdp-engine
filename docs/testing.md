@@ -18,14 +18,14 @@ curl -m 5 --path-as-is "http://<SERVER_IP>/../../../../etc/passwd"
 
 ## 2. SSH brute-force protection
 
-Triggers the stateful sliding-window rule (5 failed attempts within 60
-seconds):
+Triggers `SSH_BRUTE_FORCE` (8 failed attempts from one source within an
+hour, with no successful login in between):
 
 ```bash
 # Automated brute-force simulation using Hydra:
 hydra -l testuser -p wrongpass <SERVER_IP> ssh
 
-# Or manually attempt 5 failed logins:
+# Or manually attempt 8 failed logins:
 ssh wronguser@<SERVER_IP>
 ```
 

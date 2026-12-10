@@ -27,24 +27,20 @@ syslog_ts() { date -d "@$(( NOW + $1 ))" '+%b %e %H:%M:%S'; }        # local tim
 nginx_ts()  { date -u -d "@$(( NOW + $1 ))" '+%d/%b/%Y:%H:%M:%S +0000'; }
 
 # ---- Scenario 1: SSH brute force (single source, fast) ----
-# SSH_BRUTE_FORCE: threshold 5 / window 60s. 6 attempts from one IP - expect
-# a fire (on the 5th attempt the rule crosses threshold; the 6th is just
-# evidence it would keep re-triggering within the window if un-blocked).
+# SSH_BRUTE_FORCE: 8 failures from one source within an hour, with no
+# successful login in between. 10 attempts - expect a fire on the 8th.
 {
-    for i in $(seq 1 6); do
-        echo "$(syslog_ts $(( i - 7 ))) host sshd[1234]: Failed password for invalid user admin from 203.0.113.9 port 4000$i ssh2"
+    for i in $(seq 1 10); do
+        echo "$(syslog_ts $(( i - 11 ))) host sshd[1234]: Failed password for invalid user admin from 203.0.113.9 port 400$(printf %02d $i) ssh2"
     done
 } > "$OUT_DIR/01_ssh_brute_force.log"
 
 # ---- Scenario 2: credential stuffing (distributed, slow) ----
-# The actual point of this scenario: 25 DIFFERENT source IPs, each making
-# only 1-2 attempts against a handful of common usernames - the kind of
-# low-and-slow, distributed pattern credential-stuffing tools use
-# specifically to stay under a per-source-IP threshold. No single IP here
-# ever reaches SSH_BRUTE_FORCE's threshold of 5. This is expected NOT to
-# fire - see docs/testbench.md for why, and what it would take to catch
-# this (cross-IP correlation on the same target username, which
-# SSH_BRUTE_FORCE's per-IP threshold logic was never designed to do).
+# 25 different source IPs, each making only 1-2 attempts against common
+# usernames, so no single IP comes near SSH_BRUTE_FORCE's threshold. The
+# usernames don't exist on the server, and that many sources failing on
+# non-existent accounts within 10 minutes is what SSH_CREDENTIAL_STUFFING
+# looks for - expect it to fire.
 {
     users=(admin root ubuntu deploy postgres)
     n=0

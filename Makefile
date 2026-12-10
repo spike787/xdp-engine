@@ -11,6 +11,15 @@ ifneq ($(ARCH_INC),)
 BPF_CFLAGS += -I$(ARCH_INC)
 endif
 
+# libinjection (third_party/libinjection, BSD): SQLi/XSS detection.
+LIBINJ_DIR := third_party/libinjection
+LIBINJ_SRC := $(LIBINJ_DIR)/libinjection_sqli.c $(LIBINJ_DIR)/libinjection_xss.c $(LIBINJ_DIR)/libinjection_html5.c
+LIBINJ := $(LIBINJ_DIR)/libinjection.a
+DETECT_LIBS := $(LIBINJ) -lre2
+
+$(LIBINJ): $(LIBINJ_SRC) $(wildcard $(LIBINJ_DIR)/*.h)
+	cd $(LIBINJ_DIR) && for f in libinjection_sqli libinjection_xss libinjection_html5; do gcc -O2 -fPIC -c $$f.c -o $$f.o || exit 1; done && ar rcs libinjection.a libinjection_sqli.o libinjection_xss.o libinjection_html5.o
+
 all: xdp_prog.bpf.o engine engine-cli local-api bouncer-xdp bouncer-nft bouncer-proxy bench replay-cli
 
 # Stage 1: C -> BPF bytecode inside an ELF object
@@ -18,8 +27,8 @@ xdp_prog.bpf.o: xdp_prog.bpf.c
 	$(CLANG) $(BPF_CFLAGS) -c $< -o $@
 
 # Stage 2: C++20 -> native executable, linked against libbpf and yaml-cpp
-engine: engine.cpp rule_engine.cpp rule_engine.h storage.cpp storage.h playbook_runner.cpp playbook_runner.h ban_guard.h notifier.cpp notifier.h http_detector.cpp http_detector.h capdrop.h
-	$(CXX) -std=c++20 -O2 -Wall -Wextra -pthread engine.cpp rule_engine.cpp storage.cpp playbook_runner.cpp notifier.cpp http_detector.cpp -o $@ -lbpf -lelf -lz -lyaml-cpp -lsqlite3 -lcurl
+engine: engine.cpp rule_engine.cpp rule_engine.h storage.cpp storage.h playbook_runner.cpp playbook_runner.h ban_guard.h notifier.cpp notifier.h http_detector.cpp http_detector.h http_classifier.h http_request.h http_events.h log_parser.h capdrop.h $(LIBINJ)
+	$(CXX) -std=c++20 -O2 -Wall -Wextra -pthread engine.cpp rule_engine.cpp storage.cpp playbook_runner.cpp notifier.cpp http_detector.cpp -o $@ -lbpf -lelf -lz -lyaml-cpp -lsqlite3 -lcurl $(DETECT_LIBS)
 
 engine-cli: engine-cli.cpp
 	$(CXX) -O2 -Wall -Wextra engine-cli.cpp -o $@
@@ -57,8 +66,8 @@ bench: tools/bench_flood.c
 # parsers/s01-parse/*.yaml + rules.yaml and reports what would have fired.
 # No BPF/root/kernel dependency at all - just yaml-cpp (RuleEngine,
 # LogParser) and nlohmann json (--format json, Alert::to_json).
-replay-cli: tools/replay_cli.cpp replay_core.h http_classifier.h log_parser.h rule_engine.h rule_engine.cpp
-	$(CXX) -std=c++20 -O2 -Wall -Wextra tools/replay_cli.cpp rule_engine.cpp -o tools/$@ -lyaml-cpp
+replay-cli: tools/replay_cli.cpp replay_core.h http_classifier.h http_request.h http_events.h log_parser.h rule_engine.h rule_engine.cpp $(LIBINJ)
+	$(CXX) -std=c++20 -O2 -Wall -Wextra tools/replay_cli.cpp rule_engine.cpp -o tools/$@ -lyaml-cpp $(DETECT_LIBS)
 
 # Local API: the shared control plane (ROADMAP.md phase 1). No BPF/libcurl
 # dependency — it only needs the storage layer and an HTTP server.
@@ -67,17 +76,18 @@ local-api: local_api.cpp storage.cpp storage.h prometheus_metrics.h utils.h
 	$(CXX) -std=c++20 -O2 -Wall -Wextra -pthread local_api.cpp storage.cpp -o $@ -lsqlite3 $(HTTPLIB_FLAGS)
 
 clean:
+	rm -f $(LIBINJ_DIR)/*.o $(LIBINJ)
 	rm -f xdp_prog.bpf.o engine engine-cli local-api bouncer-xdp bouncer-nft bouncer-proxy tools/bench_flood tools/replay-cli tools/fuzz-url-decode tools/fuzz-sanitize-utf8 tools/fuzz-log-parser tools/xdp-prog-test
 
 # Stage 3: Unit Tests
-test: tests/test_logic.cpp tests/test_storage.cpp tests/test_bouncer_diff.cpp tests/test_log_parser.cpp tests/test_http_classifier.cpp tests/test_replay_core.cpp tests/test_nft_bouncer_core.cpp tests/test_prometheus_metrics.cpp tests/test_capdrop.cpp tests/test_proxy_bouncer_core.cpp tests/test_ban_guard.cpp tests/test_ssh_parser.cpp tests/test_playbook_runner.cpp tests/test_phase_b.cpp tests/test_tailing.cpp tests/test_config_check.cpp tests/test_logger.cpp rule_engine.cpp http_detector.cpp storage.cpp playbook_runner.cpp
-	$(CXX) -std=c++20 -O2 -Wall -Wextra -pthread $^ -o test_logic -lgtest -lgtest_main -lyaml-cpp -lsqlite3
+test: tests/test_logic.cpp tests/test_storage.cpp tests/test_bouncer_diff.cpp tests/test_log_parser.cpp tests/test_http_classifier.cpp tests/test_replay_core.cpp tests/test_nft_bouncer_core.cpp tests/test_prometheus_metrics.cpp tests/test_capdrop.cpp tests/test_proxy_bouncer_core.cpp tests/test_ban_guard.cpp tests/test_ssh_parser.cpp tests/test_playbook_runner.cpp tests/test_phase_b.cpp tests/test_tailing.cpp tests/test_config_check.cpp tests/test_logger.cpp tests/test_http_detection.cpp rule_engine.cpp http_detector.cpp storage.cpp playbook_runner.cpp $(LIBINJ)
+	$(CXX) -std=c++20 -O2 -Wall -Wextra -pthread $(filter %.cpp,$^) -o test_logic -lgtest -lgtest_main -lyaml-cpp -lsqlite3 $(DETECT_LIBS)
 	./test_logic
 
 # Stage 4: Sanitizer build
 ASAN_FLAGS := -fsanitize=address,undefined -g -O1
-engine_asan: engine.cpp rule_engine.cpp storage.cpp playbook_runner.cpp notifier.cpp http_detector.cpp
-	$(CXX) -std=c++20 $(ASAN_FLAGS) -Wall -Wextra -pthread $^ -o $@ -lbpf -lelf -lz -lyaml-cpp -lsqlite3 -lcurl
+engine_asan: engine.cpp rule_engine.cpp storage.cpp playbook_runner.cpp notifier.cpp http_detector.cpp $(LIBINJ)
+	$(CXX) -std=c++20 $(ASAN_FLAGS) -Wall -Wextra -pthread $(filter %.cpp,$^) -o $@ -lbpf -lelf -lz -lyaml-cpp -lsqlite3 -lcurl $(DETECT_LIBS)
 
 asan: engine_asan
 
@@ -98,8 +108,8 @@ fuzz-url-decode: tools/fuzz_url_decode.cpp text_util.h
 fuzz-sanitize-utf8: tools/fuzz_sanitize_utf8.cpp text_util.h
 	$(CLANGXX) $(FUZZ_FLAGS) tools/fuzz_sanitize_utf8.cpp -o tools/$@
 
-fuzz-log-parser: tools/fuzz_log_parser.cpp replay_core.h http_classifier.h log_parser.h rule_engine.h rule_engine.cpp
-	$(CLANGXX) $(FUZZ_FLAGS) tools/fuzz_log_parser.cpp rule_engine.cpp -o tools/$@ -lyaml-cpp
+fuzz-log-parser: tools/fuzz_log_parser.cpp replay_core.h http_classifier.h http_request.h http_events.h log_parser.h rule_engine.h rule_engine.cpp $(LIBINJ)
+	$(CLANGXX) $(FUZZ_FLAGS) tools/fuzz_log_parser.cpp rule_engine.cpp -o tools/$@ -lyaml-cpp $(DETECT_LIBS)
 
 fuzz: fuzz-url-decode fuzz-sanitize-utf8 fuzz-log-parser
 

@@ -4,7 +4,7 @@
 #include <arpa/inet.h>
 #include <algorithm>
 #include <iostream>
-#include <regex>
+#include <re2/re2.h>
 #include <stdexcept>
 #include "event_time.h"
 
@@ -16,7 +16,9 @@ const std::vector<std::string>& known_event_types() {
         // parsers/s01-parse/ssh-auth.yaml
         "ssh_failed", "ssh_invalid_user", "ssh_max_auth", "ssh_preauth_close", "ssh_pam_failure", "ssh_success",
         // http_classifier.h
-        "http_sqli", "http_traversal", "http_scanner",
+        "http_sqli", "http_xss", "http_traversal", "http_scanner",
+        // http_events.h, one per access-log line (not stored), for rate and 404 rules
+        "http_request",
         // XDP ring buffer (engine.cpp)
         "port_scan", "icmp_seen", "rate_limit_exceeded", "xdp_drop",
     };
@@ -44,7 +46,8 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
 
     static const std::unordered_set<std::string> allowed_keys = {
         "name", "type", "match_type", "threshold", "window_seconds", "steps", "within_seconds", "severity",
-        "mitre", "action", "block_seconds", "approval", "patterns", "spoofable"};
+        "mitre", "action", "block_seconds", "approval", "patterns", "spoofable", "group_by", "distinct",
+        "detail_contains", "status", "cooldown_seconds", "reset_on"};
     static const std::unordered_set<std::string> severities = {"low", "medium", "high", "critical"};
 
     std::vector<std::string> errors;
@@ -85,8 +88,41 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
                     if (w < 1) err("window_seconds must be at least 1");
                     r.window = std::chrono::seconds(w);
                 }
-                if (r.match_type.rfind("http_", 0) == 0 && !node["patterns"]) {
-                    err(r.match_type + " rule needs patterns (the HTTP classifier matches only these)");
+                if (node["group_by"]) {
+                    r.group_by = node["group_by"].as<std::string>();
+                    if (r.group_by != "src_ip" && r.group_by != "user" && r.group_by != "target" && r.group_by != "global") {
+                        err("group_by must be src_ip, user, target or global");
+                    }
+                }
+                if (node["distinct"]) {
+                    r.distinct = node["distinct"].as<std::string>();
+                    if (r.distinct != "src_ip" && r.distinct != "user" && r.distinct != "target") {
+                        err("distinct must be src_ip, user or target");
+                    }
+                    if (r.distinct == r.group_by) err("distinct and group_by can't be the same field");
+                }
+                if (node["detail_contains"]) r.detail_contains = node["detail_contains"].as<std::string>();
+                if (node["status"]) {
+                    r.status = node["status"].IsSequence() ? node["status"].as<std::vector<int>>()
+                                                           : std::vector<int>{node["status"].as<int>()};
+                    for (int st : r.status) {
+                        if (st < 100 || st > 599) err("status values must be HTTP status codes");
+                    }
+                }
+                if (node["cooldown_seconds"]) {
+                    int c = node["cooldown_seconds"].as<int>();
+                    if (c < 0) err("cooldown_seconds can't be negative");
+                    r.cooldown_ms = static_cast<int64_t>(c) * 1000;
+                }
+                if (node["reset_on"]) {
+                    r.reset_on = node["reset_on"].IsSequence() ? node["reset_on"].as<std::vector<std::string>>()
+                                                               : std::vector<std::string>{node["reset_on"].as<std::string>()};
+                    for (const auto& x : r.reset_on) {
+                        if (!is_known_event_type(x)) err("reset_on: unknown event type '" + x + "'");
+                    }
+                }
+                if (r.match_type == "http_scanner" && !node["patterns"]) {
+                    err("http_scanner rule needs patterns (User-Agent substrings of scanning tools)");
                 }
             } else if (r.type == "sequence") {
                 if (!node["steps"]) err("sequence rule needs steps");
@@ -130,11 +166,10 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
             if (node["patterns"]) {
                 r.patterns = node["patterns"].as<std::vector<std::string>>();
                 for (const auto& pat : r.patterns) {
-                    try {
-                        std::regex test(pat, std::regex::icase);
-                    } catch (const std::regex_error&) {
-                        err("pattern is not a valid regex: " + pat);
-                    }
+                    RE2::Options opt;
+                    opt.set_log_errors(false);
+                    RE2 test(pat, opt);
+                    if (!test.ok()) err("pattern is not a valid regex: " + pat + " (" + test.error() + ")");
                 }
             }
 
@@ -170,6 +205,15 @@ bool is_spoofable_event_type(const std::string& type) {
 static bool is_valid_ip(const std::string& ip) {
     struct in_addr addr;
     return inet_pton(AF_INET, ip.c_str(), &addr) == 1;
+}
+
+// The event field a rule groups or counts by.
+const std::string& RuleEngine::field_of(const Event& e, const std::string& name) {
+    static const std::string global = "*";
+    if (name == "user") return e.user;
+    if (name == "target") return e.target;
+    if (name == "global") return global;
+    return e.src_ip;
 }
 
 Alert RuleEngine::make_alert(const RuleDef& rule, const Event& e, int64_t t) const {
@@ -208,26 +252,76 @@ std::vector<Alert> RuleEngine::process(const Event& e) {
     for (const auto& rule : rules_) {
         const int64_t win = std::chrono::duration_cast<std::chrono::milliseconds>(rule.window).count();
         if (rule.type == "threshold") {
-            if (rule.match_type != e.type) continue;
-            auto& ip_map = windows_[rule.name];
-            auto it = ip_map.find(e.src_ip);
-            if (it == ip_map.end()) {
-                if (ip_map.size() >= max_tracked_) {
-                    sweep_locked(watermark_ms_);
-                    if (ip_map.size() >= max_tracked_) { overflow_++; continue; }
-                }
-                it = ip_map.emplace(e.src_ip, std::vector<int64_t>{}).first;
+            if (!rule.reset_on.empty() &&
+                std::find(rule.reset_on.begin(), rule.reset_on.end(), e.type) != rule.reset_on.end()) {
+                const std::string& k = field_of(e, rule.group_by);
+                auto w = windows_.find(rule.name);
+                if (w != windows_.end()) w->second.erase(k);
+                auto d = distinct_.find(rule.name);
+                if (d != distinct_.end()) d->second.erase(k);
+                continue;
             }
-            auto& times = it->second;
-            // Keep the deque sorted: log sources can arrive slightly out of
-            // order (two files, second-resolution timestamps).
-            times.insert(std::upper_bound(times.begin(), times.end(), t), t);
-            auto keep = std::lower_bound(times.begin(), times.end(), times.back() - win);
-            times.erase(times.begin(), keep);
-
-            if (times.size() >= rule.threshold) {
+            if (rule.match_type != e.type) continue;
+            if (!rule.detail_contains.empty() && e.detail.find(rule.detail_contains) == std::string::npos) continue;
+            if (!rule.status.empty() && std::find(rule.status.begin(), rule.status.end(), e.status) == rule.status.end()) {
+                continue;
+            }
+            const std::string& key = field_of(e, rule.group_by);
+            if (rule.cooldown_ms > 0) {
+                auto& cd = cooldowns_[rule.name];
+                auto c = cd.find(key);
+                if (c != cd.end()) {
+                    if (t < c->second) continue;
+                    cd.erase(c);
+                }
+            }
+            bool fire = false;
+            if (rule.distinct.empty()) {
+                auto& ip_map = windows_[rule.name];
+                auto it = ip_map.find(key);
+                if (it == ip_map.end()) {
+                    if (ip_map.size() >= max_tracked_) {
+                        sweep_locked(watermark_ms_);
+                        if (ip_map.size() >= max_tracked_) { overflow_++; continue; }
+                    }
+                    it = ip_map.emplace(key, std::vector<int64_t>{}).first;
+                }
+                auto& times = it->second;
+                // Keep it sorted: log sources can arrive slightly out of
+                // order (two files, second-resolution timestamps).
+                times.insert(std::upper_bound(times.begin(), times.end(), t), t);
+                auto keep = std::lower_bound(times.begin(), times.end(), times.back() - win);
+                times.erase(times.begin(), keep);
+                // Only the newest `threshold` times can ever matter.
+                if (times.size() > rule.threshold) times.erase(times.begin(), times.end() - static_cast<long>(rule.threshold));
+                if (times.size() >= rule.threshold) {
+                    fire = true;
+                    ip_map.erase(it);
+                }
+            } else {
+                auto& key_map = distinct_[rule.name];
+                auto it = key_map.find(key);
+                if (it == key_map.end()) {
+                    if (key_map.size() >= max_tracked_) {
+                        sweep_locked(watermark_ms_);
+                        if (key_map.size() >= max_tracked_) { overflow_++; continue; }
+                    }
+                    it = key_map.emplace(key, std::unordered_map<std::string, int64_t>{}).first;
+                }
+                auto& seen = it->second;
+                int64_t& last = seen[field_of(e, rule.distinct)];
+                last = std::max(last, t);
+                for (auto v = seen.begin(); v != seen.end();) {
+                    v = (t - v->second > win) ? seen.erase(v) : std::next(v);
+                }
+                if (seen.size() >= rule.threshold) {
+                    fire = true;
+                    key_map.erase(it);
+                }
+            }
+            if (fire) {
                 generated_alerts.push_back(make_alert(rule, e, t));
-                ip_map.erase(it);
+                if (rule.cooldown_ms > 0) cooldowns_[rule.name][key] = t + rule.cooldown_ms;
             }
         } else if (rule.type == "sequence") {
             if (rule.steps.empty()) continue;
@@ -270,12 +364,27 @@ void RuleEngine::sweep_locked(int64_t now_ms) {
         const int64_t win = std::chrono::duration_cast<std::chrono::milliseconds>(rule.window).count();
         if (rule.type == "threshold") {
             auto w = windows_.find(rule.name);
-            if (w == windows_.end()) continue;
-            for (auto it = w->second.begin(); it != w->second.end();) {
-                // Nothing in the deque can ever count again once its newest
-                // entry is a full window old.
-                if (it->second.empty() || now_ms - it->second.back() > win) it = w->second.erase(it);
-                else ++it;
+            if (w != windows_.end()) {
+                for (auto it = w->second.begin(); it != w->second.end();) {
+                    // Nothing in it can ever count again once its newest
+                    // entry is a full window old.
+                    if (it->second.empty() || now_ms - it->second.back() > win) it = w->second.erase(it);
+                    else ++it;
+                }
+            }
+            auto d = distinct_.find(rule.name);
+            if (d != distinct_.end()) {
+                for (auto it = d->second.begin(); it != d->second.end();) {
+                    auto& seen = it->second;
+                    for (auto v = seen.begin(); v != seen.end();) v = (now_ms - v->second > win) ? seen.erase(v) : std::next(v);
+                    it = seen.empty() ? d->second.erase(it) : std::next(it);
+                }
+            }
+            auto c = cooldowns_.find(rule.name);
+            if (c != cooldowns_.end()) {
+                for (auto it = c->second.begin(); it != c->second.end();) {
+                    it = (now_ms >= it->second) ? c->second.erase(it) : std::next(it);
+                }
             }
         } else if (rule.type == "sequence") {
             auto s = seq_states_.find(rule.name);
@@ -293,6 +402,7 @@ std::size_t RuleEngine::tracked_sources() {
     std::size_t n = 0;
     for (const auto& [_, m] : windows_) n += m.size();
     for (const auto& [_, m] : seq_states_) n += m.size();
+    for (const auto& [_, m] : distinct_) n += m.size();
     return n;
 }
 

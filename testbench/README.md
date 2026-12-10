@@ -8,7 +8,7 @@ explicitly rather than letting a testbench quietly only show the wins.
 | # | Scenario | How it's tested | Expected result |
 |---|---|---|---|
 | 1 | SSH brute force | log replay | Detected — `SSH_BRUTE_FORCE` |
-| 2 | Credential stuffing (distributed/slow) | log replay | **Not detected** (documented gap) |
+| 2 | Credential stuffing (distributed/slow) | log replay | Detected — `SSH_CREDENTIAL_STUFFING` |
 | 3 | SQL injection | log replay | Detected — `HTTP_SQLI` |
 | 4 | Path traversal | log replay | Detected — `HTTP_TRAVERSAL` |
 | 5 | Port scan | real packets, isolated lab | **Confirmed** — `PORT_SCAN` fired, enforced in-kernel |

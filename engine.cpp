@@ -52,6 +52,7 @@
 #include "journal_tailer.h"
 #include "config_check.h"
 #include "logger.h"
+#include "http_events.h"
 #include "log_parser.h"
 #include "event_time.h"
 #include "text_util.h"
@@ -442,16 +443,8 @@ private:
         // but are not turned into events.
         if (ip_it == p.fields.end() || !parse_ipv4_local(ip_it->second)) return;
 
-        Event e;
-        e.event_time_ms = p.event_time_ms > 0 ? p.event_time_ms : evtime::now_ms();
-        e.ts_iso = evtime::to_iso(e.event_time_ms);
-        e.source = parser_.source();
-        e.type = p.emit_type;
-        e.src_ip = ip_it->second;
-        auto user_it = p.fields.find("user");
-        e.user = (user_it != p.fields.end()) ? sanitize_utf8(user_it->second, kDisplayFieldCap) : "";
-        e.severity = p.severity;
-
+        // Same construction as replay-cli (http_events.h).
+        Event e = event_from_typed_line(p, parser_.source(), evtime::now_ms());
         if (cb_) cb_(e);
     }
     EventCallback cb_;
@@ -860,7 +853,22 @@ int main(int argc, char** argv) {
         for (std::uint32_t ip : never_block) runner.ban_guard().add_never_block(ip);
         
         EventCallback on_event = [&](const Event& e) {
-            xlog::Fields ef = {{"ip", e.src_ip}, {"type", e.type}, {"user", e.user}, {"event_ts", e.ts_iso}};
+            auto run_rules = [&] {
+                for (auto a : rule_engine.process(e)) {
+                    print_log("[ALERT]", a.rule + " from " + a.src_ip + " (" + a.severity + ", action " + a.action + ")",
+                              "\x1b[35m",
+                              {{"rule", a.rule}, {"ip", a.src_ip}, {"severity", a.severity}, {"action", a.action},
+                               {"mitre", a.mitre}, {"event_ts", a.ts_iso}});
+                    runner.execute(a);
+                    storage.insert_alert(a);
+                }
+            };
+            if (!e.persist) {
+                run_rules();  // feeds rules only (e.g. one event per HTTP request)
+                return;
+            }
+            xlog::Fields ef = {{"ip", e.src_ip}, {"type", e.type}, {"user", e.user}, {"detail", e.detail},
+                               {"event_ts", e.ts_iso}};
             if (e.type == "ssh_failed") {
                 print_log("[AUTH]", "SSH failure from " + e.src_ip + " (" + e.user + ")", "\x1b[33m", ef);
             } else if (e.type == "ssh_invalid_user" || e.type == "ssh_max_auth") {
@@ -868,23 +876,15 @@ int main(int argc, char** argv) {
             } else if (e.type == "port_scan") {
                 print_log("[SCAN]", "Port scan from " + e.src_ip, "\x1b[33m", ef);
             } else if (e.type.find("http_") == 0) {
-                print_log("[WEB]", e.type + " from " + e.src_ip, "\x1b[33m", ef);
+                print_log("[WEB]", e.type + " from " + e.src_ip + (e.detail.empty() ? "" : " (" + e.detail + ")"),
+                          "\x1b[33m", ef);
             } else if (e.type == "rate_limit_exceeded") {
                 print_log("[FLOOD]", "SYN rate limit exceeded from " + e.src_ip, "\x1b[33m", ef);
             } else {
                 xlog::debug("EVENT", e.type + " from " + e.src_ip, ef);
             }
             storage.insert_event(e);
-
-            auto alerts = rule_engine.process(e);
-            for (auto a : alerts) {
-                print_log("[ALERT]", a.rule + " from " + a.src_ip + " (" + a.severity + ", action " + a.action + ")",
-                          "\x1b[35m",
-                          {{"rule", a.rule}, {"ip", a.src_ip}, {"severity", a.severity}, {"action", a.action},
-                           {"mitre", a.mitre}, {"event_ts", a.ts_iso}});
-                runner.execute(a);
-                storage.insert_alert(a);
-            }
+            run_rules();
         };
 
         SshDetector detector{auth_log, on_event, state_dir};

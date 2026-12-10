@@ -10,6 +10,7 @@
 #include "event.h"
 #include "event_time.h"
 #include "http_classifier.h"
+#include "http_events.h"
 #include "log_parser.h"
 #include "rule_engine.h"
 #include "utils.h"
@@ -55,34 +56,22 @@ inline ReplayResult replay_lines(const std::vector<std::string>& lines,
 
         auto ip_it = p.fields.find("ip");
         if (ip_it == p.fields.end() || !parse_ipv4(ip_it->second)) continue;
+        if (p.event_time_ms <= 0) result.lines_without_time++;
 
-        std::string type = p.emit_type;
-        if (type.empty()) {
-            if (!classifier) continue; // no fixed emit_type and no classifier - nothing to emit
-            std::string path = p.fields.count("path") ? p.fields.at("path") : "";
-            std::string ua = p.fields.count("user_agent") ? p.fields.at("user_agent") : "";
-            type = classifier->classify(path, ua);
-            if (type.empty()) continue;
-            result.lines_classified++;
-        }
-
-        Event e;
-        if (p.event_time_ms > 0) {
-            e.event_time_ms = p.event_time_ms;
+        std::vector<Event> events;
+        if (p.emit_type.empty()) {
+            // HTTP-style source: decoded and classified exactly as the live
+            // HttpDetector does (http_events.h).
+            if (!classifier) continue;
+            events = http_events_from_line(p, *classifier, parser.source(), evtime::now_ms());
+            if (!events.empty()) result.lines_classified++;
         } else {
-            e.event_time_ms = evtime::now_ms();
-            result.lines_without_time++;
+            events.push_back(event_from_typed_line(p, parser.source(), evtime::now_ms()));
         }
-        e.ts_iso = evtime::to_iso(e.event_time_ms);
-        e.source = parser.source();
-        e.type = type;
-        e.src_ip = ip_it->second;
-        auto user_it = p.fields.find("user");
-        e.user = (user_it != p.fields.end()) ? user_it->second : "";
-        e.severity = p.severity;
-
-        auto alerts = rule_engine.process(e);
-        for (auto& a : alerts) result.alerts.push_back(std::move(a));
+        for (const auto& e : events) {
+            auto alerts = rule_engine.process(e);
+            for (auto& a : alerts) result.alerts.push_back(std::move(a));
+        }
     }
 
     return result;

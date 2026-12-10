@@ -3,12 +3,13 @@
 #define LOG_PARSER_H
 
 #include <cstdint>
-#include <regex>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
+#include <re2/re2.h>
 #include <yaml-cpp/yaml.h>
 
 #include "event_time.h"
@@ -40,7 +41,7 @@
 
 struct FieldCapture {
     std::string name;
-    int group = 0;        // 1-based std::regex capture group index
+    int group = 0;        // 1-based capture group index
     bool url_decode = false;
 };
 
@@ -86,16 +87,19 @@ public:
     // anchors the year for syslog timestamps (0 = now).
     bool parse_line(const std::string& line, ParsedLine& out, int64_t ref_ms = 0) const {
         if (line.size() > kMaxLineLength) return false;
+        // RE2: linear time and no recursion, so a hostile or huge line
+        // can't make matching slow or overflow the stack (review F40).
         for (const auto& p : patterns_) {
-            std::smatch m;
-            if (!std::regex_search(line, m, p.re)) continue;
+            const int ngroups = p.re->NumberOfCapturingGroups();
+            std::vector<re2::StringPiece> m(static_cast<std::size_t>(ngroups) + 1);
+            if (!p.re->Match(line, 0, line.size(), RE2::UNANCHORED, m.data(), ngroups + 1)) continue;
             ParsedLine r;
             r.pattern_name = p.name;
             r.emit_type = p.emit_type;
             r.severity = p.severity;
             for (const auto& f : p.fields) {
-                if (static_cast<std::size_t>(f.group) >= m.size() || !m[f.group].matched) continue;
-                std::string value = m[f.group].str();
+                if (f.group > ngroups || m[static_cast<std::size_t>(f.group)].data() == nullptr) continue;
+                std::string value(m[static_cast<std::size_t>(f.group)]);
                 if (f.url_decode) value = url_decode(value);
                 r.fields[f.name] = sanitize_utf8(value, kDetectionFieldCap);
             }
@@ -132,7 +136,7 @@ private:
         std::string name;
         std::string emit_type;
         int severity = 3;
-        std::regex re;
+        std::shared_ptr<RE2> re;
         std::vector<FieldCapture> fields;
     };
 
@@ -145,7 +149,13 @@ private:
             throw std::runtime_error("log parser '" + name_ + "' (" + yaml_path + "): pattern '" +
                                      p.name + "' has no 'pattern'");
         }
-        p.re = std::regex(node["pattern"].as<std::string>());
+        RE2::Options opt;
+        opt.set_log_errors(false);
+        p.re = std::make_shared<RE2>(node["pattern"].as<std::string>(), opt);
+        if (!p.re->ok()) {
+            throw std::runtime_error("log parser '" + name_ + "' (" + yaml_path + "): pattern '" + p.name +
+                                     "' is not a valid RE2 regex: " + p.re->error());
+        }
         if (!node["fields"] || !node["fields"].IsSequence() || node["fields"].size() == 0) {
             throw std::runtime_error("log parser '" + name_ + "' (" + yaml_path +
                                      "): 'fields' must be a non-empty list");
@@ -155,10 +165,11 @@ private:
             fc.name = f["name"].as<std::string>();
             fc.group = f["group"].as<int>();
             if (f["url_decode"]) fc.url_decode = f["url_decode"].as<bool>();
-            if (fc.group < 1) {
+            if (fc.group < 1 || fc.group > p.re->NumberOfCapturingGroups()) {
                 throw std::runtime_error("log parser '" + name_ + "': field '" + fc.name +
-                                         "' has group " + std::to_string(fc.group) +
-                                         " - capture groups are 1-based");
+                                         "' has group " + std::to_string(fc.group) + " but the pattern has " +
+                                         std::to_string(p.re->NumberOfCapturingGroups()) +
+                                         " capture groups (1-based)");
             }
             p.fields.push_back(std::move(fc));
         }

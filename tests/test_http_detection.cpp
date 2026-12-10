@@ -1,0 +1,296 @@
+// SPDX-License-Identifier: MIT
+// Phase C1/C2: request decoding (http_request.h) and detection on the
+// decoded request (http_classifier.h, libinjection).
+#include <gtest/gtest.h>
+#include <unistd.h>
+#include <fstream>
+#include <memory>
+#include <set>
+#include <string>
+#include "../http_classifier.h"
+#include "../http_events.h"
+#include "../http_request.h"
+#include "../log_parser.h"
+#include "../rule_engine.h"
+
+namespace {
+std::string rules_path() {
+    static std::string p = [] {
+        std::string path = "/tmp/http_detection_rules_" + std::to_string(getpid()) + ".yaml";
+        std::ofstream(path) << R"(
+- {name: SQLI, type: threshold, match_type: http_sqli, threshold: 1, window_seconds: 60, severity: high, action: alert}
+- {name: XSS, type: threshold, match_type: http_xss, threshold: 1, window_seconds: 60, severity: high, action: alert}
+- {name: TRAV, type: threshold, match_type: http_traversal, threshold: 1, window_seconds: 60, severity: high, action: alert}
+- {name: SCAN, type: threshold, match_type: http_scanner, threshold: 1, window_seconds: 60, severity: low, action: alert, patterns: [nikto, sqlmap]}
+)";
+        return path;
+    }();
+    return p;
+}
+
+const HttpClassifier& classifier() {
+    static RuleEngine rules(rules_path());
+    static HttpClassifier c(rules);
+    return c;
+}
+
+std::set<std::string> types(const std::string& target, const std::string& ua = "Mozilla/5.0 (X11; Linux x86_64)",
+                            const std::string& referer = "-") {
+    std::set<std::string> out;
+    for (const auto& f : classifier().classify(make_http_request("GET", target, 200, ua, referer))) out.insert(f.type);
+    return out;
+}
+
+bool has(const std::set<std::string>& s, const char* t) { return s.count(t) > 0; }
+}  // namespace
+
+// ---------------- decoding ----------------
+TEST(HttpDecode, RepeatedPercentEncodingIsUndone) {
+    auto r = make_http_request("GET", "/a?x=%2527", 200, "", "");
+    ASSERT_EQ(r.args.size(), 1u);
+    EXPECT_EQ(r.args[0].second, "'");
+    EXPECT_EQ(r.extra_decode_layers, 1);
+}
+
+TEST(HttpDecode, OverlongUtf8AndIisUnicodeAndBackslash) {
+    auto r = make_http_request("GET", "/static/%c0%ae%c0%ae%5c%u002e%u002e/x", 200, "", "");
+    EXPECT_TRUE(r.overlong_utf8);
+    EXPECT_TRUE(r.backslash);
+    EXPECT_EQ(r.path_decoded, "/static/..\\../x");
+    EXPECT_TRUE(r.path_escapes_root);
+}
+
+TEST(HttpDecode, PathIsResolved) {
+    bool esc = false;
+    EXPECT_EQ(httpnorm::resolve_path("/a/./b/../c", esc), "/a/c");
+    EXPECT_FALSE(esc);
+    EXPECT_EQ(httpnorm::resolve_path("/a/../../c", esc), "/c");
+    EXPECT_TRUE(esc);
+}
+
+TEST(HttpDecode, QueryArgsPlusAndNulAndNginxEscapes) {
+    auto r = make_http_request("GET", "/s?q=a+b&f=x%00.png&n=\\x22hi\\x22", 200, "", "");
+    ASSERT_EQ(r.args.size(), 3u);
+    EXPECT_EQ(r.args[0].second, "a b");
+    EXPECT_EQ(r.args[1].second, std::string("x\0.png", 6));
+    EXPECT_TRUE(r.null_byte);
+    EXPECT_EQ(r.args[2].second, "\"hi\"");
+}
+
+TEST(HttpDecode, AbsoluteFormTargetAndFragment) {
+    auto r = make_http_request("GET", "http://example.test/p/q?a=1#frag", 200, "", "");
+    EXPECT_EQ(r.path, "/p/q");
+    ASSERT_EQ(r.args.size(), 1u);
+    EXPECT_EQ(r.args[0].second, "1");
+}
+
+// ---------------- detection ----------------
+TEST(HttpDetect, SqlInjectionShapes) {
+    EXPECT_TRUE(has(types("/item?id=1%20UNION%20SELECT%20name,pass%20FROM%20users--"), "http_sqli"));
+    EXPECT_TRUE(has(types("/item?id=1'%20AND%20'1'='1"), "http_sqli"));
+    EXPECT_TRUE(has(types("/item?id=1;%20DROP%20TABLE%20t--"), "http_sqli"));
+    EXPECT_TRUE(has(types("/item?id=1/**/UNION/**/SELECT/**/1,2"), "http_sqli"));
+    EXPECT_TRUE(has(types("/item?id=%2531%2527%2520OR%25201%253D1--"), "http_sqli"));  // double encoded
+    EXPECT_TRUE(has(types("/", "x' OR '1'='1"), "http_sqli"));                          // in the User-Agent
+}
+
+TEST(HttpDetect, XssShapes) {
+    EXPECT_TRUE(has(types("/search?q=%3Cscript%3Ealert(1)%3C/script%3E"), "http_xss"));
+    EXPECT_TRUE(has(types("/search?q=%3Cimg%20src=x%20onerror=alert(1)%3E"), "http_xss"));
+    EXPECT_TRUE(has(types("/go?u=javascript:alert(document.domain)"), "http_xss"));
+    EXPECT_TRUE(has(types("/c?m=%3Csvg/onload=alert(1)%3E"), "http_xss"));
+}
+
+TEST(HttpDetect, TraversalShapes) {
+    EXPECT_TRUE(has(types("/../../../etc/passwd"), "http_traversal"));
+    EXPECT_TRUE(has(types("/static/%252e%252e/%252e%252e/%252e%252e/etc/passwd"), "http_traversal"));
+    EXPECT_TRUE(has(types("/static/%c0%ae%c0%ae/%c0%ae%c0%ae/%c0%ae%c0%ae/etc/hosts"), "http_traversal"));
+    EXPECT_TRUE(has(types("/view?file=..%5c..%5c..%5cwindows%5cwin.ini"), "http_traversal"));
+    EXPECT_TRUE(has(types("/view?file=/etc/passwd"), "http_traversal"));
+    EXPECT_TRUE(has(types("/view?file=C:%5cWindows%5csystem32%5cdrivers%5cetc%5chosts"), "http_traversal"));
+    EXPECT_TRUE(has(types("/view?page=../../app/config.php%00.html"), "http_traversal"));
+    EXPECT_TRUE(has(types("/view?f=....//....//....//etc/group"), "http_traversal"));
+    EXPECT_TRUE(has(types("/view?f=../../config/database.yml"), "http_traversal"));
+    EXPECT_TRUE(has(types("/view?f=../../../app/main"), "http_traversal"));
+}
+
+TEST(HttpDetect, ScannerByUserAgentPattern) {
+    EXPECT_TRUE(has(types("/", "Mozilla/5.00 (Nikto/2.5.0)"), "http_scanner"));
+    EXPECT_FALSE(has(types("/", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"), "http_scanner"));
+}
+
+// Everyday requests that look a bit like attacks must stay quiet.
+TEST(HttpDetect, BenignLookalikesAreNotFlagged) {
+    for (const char* t : {
+             "/search?q=select+a+union+rep+for+the+meeting",
+             "/search?q=drop+me+a+line",
+             "/search?q=O%27Reilly+books",
+             "/search?q=1+%2B+1+%3D+2",
+             "/login?next=../account",
+             "/login?next=../../orders",
+             "/search?q=credit+union+select+savings",
+             "/search?q=drop+table+lamp+delete+sale",
+             "/docs/guide/../index.html",
+             "/search?q=%3C3+cats",
+             "/search?q=what+is+%3Cdiv%3E+in+html",
+             "/api/items?sort=-created&limit=20",
+             "/p?email=alice%40example.com&name=Bob+O%27Neil",
+             "/static/app.min.js?v=3.2.1",
+         }) {
+        EXPECT_TRUE(types(t).empty()) << t << " -> " << *types(t).begin();
+    }
+    for (const char* ua : {"Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0",
+                           "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15",
+                           "curl/8.5.0", "python-requests/2.31.0", "Go-http-client/1.1",
+                           "Googlebot/2.1 (+http://www.google.com/bot.html)"}) {
+        EXPECT_TRUE(types("/", ua).empty()) << ua;
+    }
+}
+
+// ---------------- whole line, as live and replay see it ----------------
+TEST(HttpEvents, NginxLineToEventsWithDetail) {
+    LogParser p("parsers/s01-parse/nginx-access.yaml");
+    ParsedLine pl;
+    ASSERT_TRUE(p.parse_line("198.51.100.7 - - [10/Dec/2026:17:09:34 +0000] \"GET /item?id=1%20UNION%20SELECT%201,2-- "
+                             "HTTP/1.1\" 200 512 \"-\" \"curl/8.0\"",
+                             pl));
+    EXPECT_EQ(pl.fields["status"], "200");
+    auto events = http_events_from_line(pl, classifier(), "http_log", 0);
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(events[0].type, "http_sqli");
+    EXPECT_EQ(events[0].src_ip, "198.51.100.7");
+    EXPECT_EQ(events[0].status, 200);
+    EXPECT_EQ(events[0].event_time_ms, 1796922574000LL);
+    EXPECT_EQ(events[0].detail.rfind("arg id: ", 0), 0u) << events[0].detail;
+}
+
+TEST(HttpEvents, CommonLogFormatAndOddRequestLines) {
+    LogParser p("parsers/s01-parse/nginx-access.yaml");
+    ParsedLine pl;
+    ASSERT_TRUE(p.parse_line("198.51.100.8 - - [10/Dec/2026:17:09:34 +0000] \"GET /x HTTP/1.0\" 404 0", pl));
+    EXPECT_EQ(pl.fields["status"], "404");
+    ASSERT_TRUE(p.parse_line("198.51.100.8 - - [10/Dec/2026:17:09:34 +0000] \"-\" 400 0 \"-\" \"-\"", pl));
+    EXPECT_EQ(pl.fields["status"], "400");
+    ASSERT_TRUE(p.parse_line("198.51.100.8 - - [10/Dec/2026:17:09:34 +0000] \"GET /a\\x22b HTTP/1.1\" 200 1 "
+                             "\"-\" \"agent \\\"quoted\\\"\"",
+                             pl));
+    EXPECT_EQ(pl.fields["target"], "/a\\x22b");
+}
+
+TEST(HttpEvents, HugeHostileLineDoesNotCrash) {
+    LogParser p("parsers/s01-parse/nginx-access.yaml");
+    std::string line = "198.51.100.9 - - [10/Dec/2026:17:09:34 +0000] \"GET /?" + std::string(16000, '(') +
+                       " HTTP/1.1\" 200 1 \"-\" \"x\"";
+    ParsedLine pl;
+    if (p.parse_line(line, pl)) {
+        auto events = http_events_from_line(pl, classifier(), "http_log", 0);
+        SUCCEED();
+    }
+}
+
+// ---------------- Phase C3: rule options ----------------
+namespace {
+std::unique_ptr<RuleEngine> engine_with(const std::string& yaml) {
+    static int n = 0;
+    std::string path = "/tmp/c3_rules_" + std::to_string(getpid()) + "_" + std::to_string(n++) + ".yaml";
+    std::ofstream(path) << yaml;
+    return std::make_unique<RuleEngine>(path);
+}
+Event ev(const std::string& type, const std::string& ip, int64_t t, const std::string& user = "",
+         const std::string& detail = "", const std::string& target = "", int status = 0) {
+    Event e;
+    e.type = type; e.src_ip = ip; e.event_time_ms = t; e.user = user; e.detail = detail; e.target = target;
+    e.status = status; e.severity = 3;
+    return e;
+}
+constexpr int64_t T = 1796000000000LL;
+}  // namespace
+
+TEST(RuleOptions, DistinctSourcesAcrossEverything) {
+    auto re = engine_with(
+        "- {name: STUFF, type: threshold, match_type: ssh_failed, detail_contains: invalid user, group_by: global,"
+        " distinct: src_ip, threshold: 5, window_seconds: 600, severity: medium, action: alert}\n");
+    int alerts = 0;
+    for (int i = 0; i < 4; i++) alerts += re->process(ev("ssh_failed", "198.51.100." + std::to_string(i), T + i * 1000, "u", "invalid user")).size();
+    // the same source again doesn't count twice; a valid-user failure doesn't count at all
+    alerts += re->process(ev("ssh_failed", "198.51.100.0", T + 5000, "u", "invalid user")).size();
+    alerts += re->process(ev("ssh_failed", "198.51.100.9", T + 6000, "alice", "")).size();
+    EXPECT_EQ(alerts, 0);
+    EXPECT_EQ(re->process(ev("ssh_failed", "198.51.100.4", T + 7000, "u", "invalid user")).size(), 1u);
+}
+
+TEST(RuleOptions, DistinctOldValuesExpire) {
+    auto re = engine_with(
+        "- {name: D, type: threshold, match_type: ssh_failed, group_by: global, distinct: src_ip, threshold: 3,"
+        " window_seconds: 60, severity: low, action: alert}\n");
+    re->process(ev("ssh_failed", "10.0.0.1", T));
+    re->process(ev("ssh_failed", "10.0.0.2", T + 1000));
+    EXPECT_TRUE(re->process(ev("ssh_failed", "10.0.0.3", T + 120000)).empty());  // first two are too old
+}
+
+TEST(RuleOptions, StatusFilterAndDistinctPaths) {
+    auto re = engine_with(
+        "- {name: RECON, type: threshold, match_type: http_request, status: [404], distinct: target, threshold: 3,"
+        " window_seconds: 60, severity: medium, action: alert}\n");
+    re->process(ev("http_request", "10.0.0.1", T, "", "", "/a", 404));
+    re->process(ev("http_request", "10.0.0.1", T + 1, "", "", "/a", 404));  // same path
+    re->process(ev("http_request", "10.0.0.1", T + 2, "", "", "/b", 200));  // not a 404
+    re->process(ev("http_request", "10.0.0.2", T + 3, "", "", "/c", 404));  // other source
+    EXPECT_TRUE(re->process(ev("http_request", "10.0.0.1", T + 4, "", "", "/b", 404)).empty());
+    EXPECT_EQ(re->process(ev("http_request", "10.0.0.1", T + 5, "", "", "/c", 404)).size(), 1u);
+}
+
+TEST(RuleOptions, CooldownLimitsRepeatAlerts) {
+    auto re = engine_with(
+        "- {name: ONE, type: threshold, match_type: http_sqli, threshold: 1, window_seconds: 60, cooldown_seconds: 300,"
+        " severity: high, action: alert}\n");
+    int n = 0;
+    for (int i = 0; i < 100; i++) n += re->process(ev("http_sqli", "10.0.0.1", T + i * 1000)).size();
+    EXPECT_EQ(n, 1);
+    EXPECT_EQ(re->process(ev("http_sqli", "10.0.0.2", T + 1000)).size(), 1u);   // other source unaffected
+    EXPECT_EQ(re->process(ev("http_sqli", "10.0.0.1", T + 301000)).size(), 1u); // after the cooldown
+}
+
+TEST(RuleOptions, ThresholdStateIsCappedAtThreshold) {
+    auto re = engine_with(
+        "- {name: FLOOD, type: threshold, match_type: http_request, threshold: 1000, window_seconds: 10,"
+        " severity: low, action: alert}\n");
+    int n = 0;
+    for (int i = 0; i < 2500; i++) n += re->process(ev("http_request", "10.0.0.1", T + i)).size();
+    EXPECT_EQ(n, 2);
+}
+
+TEST(RuleOptions, BadOptionsAreRejected) {
+    EXPECT_THROW(engine_with("- {name: X, type: threshold, match_type: ssh_failed, threshold: 2, window_seconds: 9,"
+                             " severity: low, action: alert, group_by: country}\n"),
+                 std::runtime_error);
+    EXPECT_THROW(engine_with("- {name: X, type: threshold, match_type: http_request, threshold: 2, window_seconds: 9,"
+                             " severity: low, action: alert, status: [999]}\n"),
+                 std::runtime_error);
+}
+
+TEST(SshParserDetail, InvalidUserFailureCarriesDetail) {
+    LogParser p("parsers/s01-parse/ssh-auth.yaml");
+    ParsedLine pl;
+    ASSERT_TRUE(p.parse_line("Dec 10 17:00:01 host sshd[9]: Failed password for invalid user oracle from 198.51.100.3 port 4 ssh2", pl));
+    Event e = event_from_typed_line(pl, "ssh_log", 0);
+    EXPECT_EQ(e.type, "ssh_failed");
+    EXPECT_EQ(e.user, "oracle");
+    EXPECT_EQ(e.detail, "invalid user");
+    ASSERT_TRUE(p.parse_line("Dec 10 17:00:01 host sshd[9]: Failed password for alice from 198.51.100.3 port 4 ssh2", pl));
+    e = event_from_typed_line(pl, "ssh_log", 0);
+    EXPECT_EQ(e.user, "alice");
+    EXPECT_EQ(e.detail, "");
+}
+
+TEST(RuleOptions, ResetOnClearsTheCount) {
+    auto re = engine_with(
+        "- {name: B, type: threshold, match_type: ssh_failed, threshold: 3, window_seconds: 600, reset_on: [ssh_success],"
+        " severity: high, action: alert}\n");
+    re->process(ev("ssh_failed", "10.0.0.1", T));
+    re->process(ev("ssh_failed", "10.0.0.1", T + 1000));
+    re->process(ev("ssh_success", "10.0.0.1", T + 2000));  // the user got in
+    EXPECT_TRUE(re->process(ev("ssh_failed", "10.0.0.1", T + 3000)).empty());
+    re->process(ev("ssh_failed", "10.0.0.1", T + 4000));
+    EXPECT_EQ(re->process(ev("ssh_failed", "10.0.0.1", T + 5000)).size(), 1u);
+}

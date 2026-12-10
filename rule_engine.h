@@ -61,6 +61,23 @@ struct RuleDef {
     // (is_spoofable_event_type()).
     bool spoofable = false;
     
+    // Threshold-rule options (Phase C):
+    //   group_by   what a window is kept per: src_ip (default), user,
+    //              target (request path) or global (one window for all)
+    //   distinct   count different values of src_ip / user / target in the
+    //              window instead of events
+    //   detail_contains / status   only events whose detail contains the
+    //              text / whose HTTP status is in the list
+    //   cooldown   after an alert, none for the same key for this long
+    std::string group_by = "src_ip";
+    std::string distinct;
+    std::string detail_contains;
+    std::vector<int> status;
+    int64_t cooldown_ms = 0;
+    //   reset_on   event types that clear this key's count (a successful
+    //              login ends a run of a user's typos)
+    std::vector<std::string> reset_on;
+
     // For sequence rules
     std::vector<std::string> steps;
     
@@ -104,6 +121,10 @@ private:
     // rule_name -> (ip -> sorted event times inside the window). A vector,
     // not a deque: thresholds are small, and an empty-ish deque costs ~600 B.
     std::unordered_map<std::string, std::unordered_map<std::string, std::vector<int64_t>>> windows_;
+    // distinct rules: rule -> key -> value -> last seen
+    std::unordered_map<std::string, std::unordered_map<std::string, std::unordered_map<std::string, int64_t>>> distinct_;
+    // rule -> key -> no alerts before this time
+    std::unordered_map<std::string, std::unordered_map<std::string, int64_t>> cooldowns_;
 
     struct SeqState {
         std::size_t next_step_idx = 0;
@@ -117,6 +138,7 @@ private:
     uint64_t since_sweep_ = 0;
     uint64_t overflow_ = 0;
 
+    static const std::string& field_of(const Event& e, const std::string& name);
     Alert make_alert(const RuleDef& rule, const Event& e, int64_t t) const;
     void sweep_locked(int64_t now_ms);
 

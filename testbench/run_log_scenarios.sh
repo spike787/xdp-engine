@@ -68,7 +68,7 @@ echo "=== Attack testbench: log-replay scenarios (1,2,3,4,8) ==="
 echo
 
 run_scenario 1 "SSH brute force"                 "$SSH_PARSER"  "$LOG_DIR/01_ssh_brute_force.log"   "SSH_BRUTE_FORCE"
-run_scenario 2 "Credential stuffing (distributed/slow)" "$SSH_PARSER" "$LOG_DIR/02_credential_stuffing.log" "NONE"
+run_scenario 2 "Credential stuffing (distributed/slow)" "$SSH_PARSER" "$LOG_DIR/02_credential_stuffing.log" "SSH_CREDENTIAL_STUFFING"
 run_scenario 3 "SQL injection"                   "$HTTP_PARSER" "$LOG_DIR/03_sql_injection.log"     "HTTP_SQLI"
 run_scenario 4 "Path traversal"                  "$HTTP_PARSER" "$LOG_DIR/04_path_traversal.log"    "HTTP_TRAVERSAL"
 run_scenario 8 "Web recon/scanner"                "$HTTP_PARSER" "$LOG_DIR/08_web_scanner.log"       "HTTP_SCANNER"

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "http_detector.h"
 #include "logger.h"
+#include "http_events.h"
 #include <fstream>
 #include <iostream>
 #include <unordered_map>
@@ -35,9 +36,8 @@ void HttpDetector::watch_loop(std::stop_token st) {
 
 void HttpDetector::process_line(const std::string& line) {
     // nginx limits a request line to 8 KiB by default, so no legitimate access
-    // log entry comes anywhere near this. Longer lines are not classified
-    // (the std::regex envelope parser recurses per character), but they are
-    // counted and reported - never silently dropped.
+    // log entry comes anywhere near this. Longer lines are not classified,
+    // but they are counted and reported - never silently dropped.
     if (line.size() > kMaxLineBytes) {
         oversized_dropped_.fetch_add(1, std::memory_order_relaxed);
         static auto last_warn = std::chrono::steady_clock::time_point{};
@@ -50,35 +50,10 @@ void HttpDetector::process_line(const std::string& line) {
         return;
     }
 
-    // Envelope parsing (ip/path/user_agent) now lives in
-    // parsers/s01-parse/nginx-access.yaml, loaded via parser_ - see
-    // docs/adr/0003-staged-parser-pipeline.md. url_decode/sanitize_utf8
-    // are applied inside LogParser::parse() itself now.
     ParsedLine parsed;
     if (!parser_.parse_line(line, parsed)) return;
-    auto& fields = parsed.fields;
-
-    auto ip_it = fields.find("ip");
-    if (ip_it == fields.end() || !is_valid_ip(ip_it->second)) return;
-    std::string ip = ip_it->second;
-    auto path_it = fields.find("path");
-    auto ua_it = fields.find("user_agent");
-    std::string path = (path_it != fields.end()) ? path_it->second : "";
-    std::string ua = (ua_it != fields.end()) ? ua_it->second : "";
-
-    // Event time from nginx's $time_local; wall clock if the line has none.
-    const int64_t t = parsed.event_time_ms > 0 ? parsed.event_time_ms : evtime::now_ms();
-
-    std::string type = classifier_.classify(path, ua);
-    if (type.empty()) return;
-
-    Event e;
-    e.event_time_ms = t;
-    e.ts_iso = evtime::to_iso(t);
-    e.source = parser_.source();
-    e.type = type;
-    e.src_ip = ip;
-    e.user = "";
-    e.severity = parser_.severity();
-    cb_(e);
+    auto ip_it = parsed.fields.find("ip");
+    if (ip_it == parsed.fields.end() || !is_valid_ip(ip_it->second)) return;
+    // Decoding and classification are shared with replay-cli (http_events.h).
+    for (const auto& e : http_events_from_line(parsed, classifier_, parser_.source(), evtime::now_ms())) cb_(e);
 }

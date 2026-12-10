@@ -86,7 +86,7 @@ Storage::Storage(const std::string& db_path, std::size_t queue_limit) : queue_li
     };
 
     insert_event_stmt_.reset(prepare(
-        "INSERT INTO events(ts, source, type, src_ip, user, severity, ts_ms) VALUES(?, ?, ?, ?, ?, ?, ?)"));
+        "INSERT INTO events(ts, source, type, src_ip, user, severity, ts_ms, detail) VALUES(?, ?, ?, ?, ?, ?, ?, ?)"));
 
     insert_alert_stmt_.reset(prepare(
         "INSERT INTO alerts(ts, rule, src_ip, severity, mitre, action, block_seconds, label, ts_ms) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)"));
@@ -217,6 +217,8 @@ void Storage::migrate() {
             CREATE INDEX IF NOT EXISTS idx_decisions_ts   ON decisions(ts_ms);
             CREATE INDEX IF NOT EXISTS idx_metrics_ts     ON metrics(ts);
         )");
+        // v3: what matched (libinjection fingerprint, traversal reason, ...)
+        if (!has_column(db, "events", "detail")) exec_or_throw(db, "ALTER TABLE events ADD COLUMN detail TEXT");
         if (version < kSchemaVersion) {
             exec_or_throw(db, "PRAGMA user_version = " + std::to_string(kSchemaVersion));
         }
@@ -311,6 +313,7 @@ void Storage::write_row_locked(const QueuedRow& row) {
         sqlite3_bind_text(st, 5, e->user.c_str(), -1, SQLITE_STATIC);
         sqlite3_bind_int(st, 6, e->severity);
         sqlite3_bind_int64(st, 7, row_ms(e->event_time_ms, e->ts_iso));
+        sqlite3_bind_text(st, 8, e->detail.c_str(), -1, SQLITE_STATIC);
         sqlite3_step(st);
         sqlite3_reset(st);
     } else if (const Alert* a = std::get_if<Alert>(&row)) {
@@ -748,7 +751,7 @@ std::string Storage::export_alerts(const std::string& format, const std::string&
 }
 
 std::string Storage::export_events(const std::string& format, const std::string& since_iso, const std::string& until_iso) {
-    std::string sql = "SELECT id, ts, host, source, type, src_ip, user, severity FROM events WHERE 1=1";
+    std::string sql = "SELECT id, ts, host, source, type, src_ip, user, severity, detail FROM events WHERE 1=1";
     std::vector<int64_t> binds;
     if (!since_iso.empty()) { sql += " AND ts_ms >= ?"; binds.push_back(parse_bound_ms(since_iso, false)); }
     if (!until_iso.empty()) { sql += " AND ts_ms <= ?"; binds.push_back(parse_bound_ms(until_iso, true)); }

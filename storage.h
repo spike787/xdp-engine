@@ -61,7 +61,7 @@ struct RetentionPolicy {
 
 class Storage {
 public:
-    static constexpr int kSchemaVersion = 2;
+    static constexpr int kSchemaVersion = 3;
     static constexpr std::size_t kDefaultQueueLimit = 100000;
 
     explicit Storage(const std::string& db_path, std::size_t queue_limit = kDefaultQueueLimit);

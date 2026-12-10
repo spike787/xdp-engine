@@ -1,29 +1,32 @@
-# Envelope parser for nginx's combined log format
+# Envelope parser for nginx's "combined" access log format
 # (/var/log/nginx/access.log), loaded by HttpDetector (http_detector.cpp)
-# via LogParser (log_parser.h). See
-# docs/adr/0003-staged-parser-pipeline.md.
+# and replay-cli via LogParser (log_parser.h).
 #
-# This only replaces the envelope regex that used to be hardcoded in
-# HttpDetector::process_line - it extracts ip/path/user_agent and nothing
-# more. Classifying a request as http_traversal/http_sqli/http_scanner by
-# testing path/user_agent against pattern lists is unchanged and still
-# reads those patterns from rules.yaml, since that data was already
-# externalized before this phase.
+# It only splits the line into fields. The request target is kept as
+# logged (still URL-encoded); http_request.h decodes it, splits the query
+# into arguments and resolves the path, and http_classifier.h decides
+# what the request is. Also accepts the "common" format (no referer /
+# user agent), HTTP/0.9-style request lines and nginx's \x escapes.
 name: nginx-combined-access
 source: http_log
 # nginx $time_local, e.g. 09/Dec/2026:17:23:01 +0530; becomes the event time
 timestamp:
   field: ts
   format: nginx
-pattern: '^(\S+)\s+\S+\s+\S+\s+\[(.*?)\]\s+"(?:[A-Z]+)\s+(\S+)\s+.*?"\s+\d+\s+\d+\s+"(?:[^"]*)"\s+"([^"]*)"'
+pattern: '^(\S+)\s+\S+\s+\S+\s+\[([^\]]*)\]\s+"(?:([A-Z]+)\s+)?(\S*)(?:\s+[^"]*)?"\s+(\d{3})\s+\S+(?:\s+"((?:[^"\\]|\\.)*)"\s+"((?:[^"\\]|\\.)*)")?'
 fields:
   - name: ip
     group: 1
   - name: ts
     group: 2
-  - name: path
+  - name: method
     group: 3
-    url_decode: true
-  - name: user_agent
+  - name: target
     group: 4
+  - name: status
+    group: 5
+  - name: referer
+    group: 6
+  - name: user_agent
+    group: 7
 severity: 3

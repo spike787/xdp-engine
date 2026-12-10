@@ -117,7 +117,7 @@ def api_feed():
         WHEN 1 THEN 'low' WHEN 2 THEN 'low' 
         WHEN 3 THEN 'medium' WHEN 4 THEN 'high' 
         WHEN 5 THEN 'critical' ELSE 'low' END as severity, 
-      IFNULL(user, '') as detail, id FROM events
+      COALESCE(NULLIF(user, ''), detail, '') as detail, id FROM events
     UNION ALL
     SELECT 'alert' as row_type, ts, ts_ms, rule as title, src_ip, severity, action as detail, id FROM alerts
     UNION ALL
