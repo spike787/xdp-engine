@@ -8,7 +8,7 @@ Run after finalize.py, on the same directory:
 Two sets of alerts are scored the same way:
 
   live    what the engine raised while the run happened (engine.db)
-  replay  the run's own ssh_auth.log and http_access.log fed through
+  replay  the run's own ssh_auth.log, http_access.log and dns_queries.log fed through
           replay-cli, which uses the timestamps in the log lines (event
           time), so it should match the live engine exactly for the rules
           that read logs. Any difference is listed; it is a bug to explain.
@@ -46,7 +46,7 @@ from datetime import datetime, timezone
 GRACE_S = 60.0
 # Attacks the logs can't show: they are seen only by the XDP program, so a
 # log replay can't detect them and they are left out of replay recall.
-NOT_IN_LOGS = {"port_scan", "icmp_sweep", "syn_flood", "udp_flood", "dns_tunneling"}
+NOT_IN_LOGS = {"port_scan", "icmp_sweep", "syn_flood", "udp_flood"}
 PREVALENCES = (0.5, 0.1, 0.01)
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
@@ -208,7 +208,8 @@ def run_replay(out, replay_cli, rules, run, tz_override):
         env["TZ"] = tz
     alerts, info = [], {}
     for log, parser in (("ssh_auth.log", "parsers/s01-parse/ssh-auth.yaml"),
-                        ("http_access.log", "parsers/s01-parse/nginx-access.yaml")):
+                        ("http_access.log", "parsers/s01-parse/nginx-access.yaml"),
+                        ("dns_queries.log", "parsers/s01-parse/dns-query.yaml")):
         path = os.path.join(out, log)
         if not os.path.exists(path) or os.path.getsize(path) == 0:
             info[log] = "missing"
@@ -236,7 +237,7 @@ def log_rules(rules_path):
         mt = re.search(r"match_type:\s*(\S+)", block)
         steps = re.search(r"steps:\s*\[([^\]]*)\]", block)
         inputs = [mt.group(1)] if mt else [s.strip() for s in steps.group(1).split(",")] if steps else []
-        if name and inputs and all(i.startswith(("ssh_", "http_")) for i in inputs):
+        if name and inputs and all(i.startswith(("ssh_", "http_", "dns_")) for i in inputs):
             names.add(name.group(1))
     return names
 
@@ -395,8 +396,8 @@ def report(out, run, results, cons, replay_info, span_s, live_note=None):
         row(f"source precision if {p:.0%} of sources are hostile",
             lambda r, p=p: "-" if r["precision_at_prevalence"][str(p)] is None else f"{r['precision_at_prevalence'][str(p)]:.1%}")
     L.append("")
-    L.append("Replay leaves out attacks only the XDP program sees (port scans, ICMP sweeps, SYN/UDP floods, "
-             "DNS tunnelling), so its recall is over the log-visible incidents.")
+    L.append("Replay leaves out attacks only the XDP program sees (port scans, ICMP sweeps, SYN/UDP floods), "
+             "so its recall is over the log-visible incidents.")
     L.append("")
 
     L.append("## Recall by attack type")
@@ -492,7 +493,11 @@ def main():
         replay_alerts, replay_info = run_replay(out, args.replay_cli, args.rules, run, args.tz)
         results.append(score("replay", replay_alerts, None, incidents, benign, span_s, only_logs=True))
         if live_alerts is not None:
-            cons = consistency(live_alerts, replay_alerts, log_rules(args.rules))
+            compared = log_rules(args.rules)
+            if "--dns-log" not in (run.get("engine_cmdline") or ""):
+                # the live engine wasn't reading the DNS log
+                compared = {r for r in compared if not r.startswith("DNS_")}
+            cons = consistency(live_alerts, replay_alerts, compared)
     if not results:
         sys.exit("nothing to score: no engine.db and --no-replay")
 

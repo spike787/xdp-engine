@@ -321,3 +321,44 @@ TEST(HttpAnomaly, ScoresOddRequestsNotNormalOnes) {
     EXPECT_NE(why1.find("no User-Agent"), std::string::npos);
     EXPECT_EQ(http_anomaly_score(make_http_request("TRACE", "/", 405, "curl/8", "-")).first, 3 + 1);
 }
+
+// ---------------- Phase C6: DNS ----------------
+#include "../dns_events.h"
+
+TEST(DnsEvents, DnsmasqAndIsoLinesParse) {
+    LogParser p("parsers/s01-parse/dns-query.yaml");
+    ParsedLine pl;
+    ASSERT_TRUE(p.parse_line("Dec 10 17:00:00 host dnsmasq[812]: query[TXT] AbC.Example.COM. from 192.0.2.10", pl));
+    Event e = dns_event_from_line(pl, "dns_log", 0);
+    EXPECT_EQ(e.type, "dns_query");
+    EXPECT_EQ(e.src_ip, "192.0.2.10");
+    EXPECT_EQ(e.target, "abc.example.com");
+    EXPECT_EQ(e.detail, "TXT");
+    EXPECT_FALSE(e.persist);
+    ASSERT_TRUE(p.parse_line("2026-12-10T23:14:58+0530 query[16] "
+                             "nbswy3dpeb3w64tmmqqgc3tdmfzxi5lsmvzxi2lom5zxe.t.example.net from 198.18.0.4#51347",
+                             pl));
+    e = dns_event_from_line(pl, "dns_log", 0);
+    EXPECT_EQ(e.src_ip, "198.18.0.4");
+    EXPECT_EQ(e.detail, "TXT, long label 45");
+    EXPECT_EQ(e.event_time_ms, 1796924698000LL);
+}
+
+TEST(DnsEvents, TunnelRuleCountsDistinctLongNamesPerSource) {
+    RuleEngine rules("rules.yaml");
+    LogParser p("parsers/s01-parse/dns-query.yaml");
+    auto feed = [&](const std::string& ip, const std::string& name, int sec) {
+        ParsedLine pl;
+        std::string line = "2026-12-10T23:14:" + std::string(sec < 10 ? "0" : "") + std::to_string(sec) +
+                           "+0530 query[1] " + name + " from " + ip + "#1";
+        EXPECT_TRUE(p.parse_line(line, pl)) << line;
+        return rules.process(dns_event_from_line(pl, "dns_log", 0)).size();
+    };
+    std::size_t alerts = 0;
+    // a browser loading a page: a few CDN names with hash labels, repeated
+    for (int i = 0; i < 60; i++) alerts += feed("192.0.2.20", "a3f9c2e1d4b5a6978877665544332211" + std::to_string(i % 8) + ".cdn.example", i % 60);
+    EXPECT_EQ(alerts, 0u);
+    // a tunnel: a new encoded name every query
+    for (int i = 0; i < 45; i++) alerts += feed("192.0.2.30", "mzxw6ytboi4dcmrq" + std::to_string(100000 + i * 7919) + "qq.t.example.org", i);
+    EXPECT_EQ(alerts, 1u);
+}

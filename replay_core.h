@@ -11,6 +11,7 @@
 #include "event_time.h"
 #include "http_classifier.h"
 #include "http_events.h"
+#include "dns_events.h"
 #include "log_parser.h"
 #include "rule_engine.h"
 #include "utils.h"
@@ -66,7 +67,8 @@ inline ReplayResult replay_lines(const std::vector<std::string>& lines,
             events = http_events_from_line(p, *classifier, parser.source(), evtime::now_ms());
             if (!events.empty()) result.lines_classified++;
         } else {
-            events.push_back(event_from_typed_line(p, parser.source(), evtime::now_ms()));
+            if (p.emit_type == "dns_query") events.push_back(dns_event_from_line(p, parser.source(), evtime::now_ms()));
+            else events.push_back(event_from_typed_line(p, parser.source(), evtime::now_ms()));
         }
         for (const auto& e : events) {
             auto alerts = rule_engine.process(e);

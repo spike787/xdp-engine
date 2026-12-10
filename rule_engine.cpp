@@ -21,6 +21,8 @@ const std::vector<std::string>& known_event_types() {
         "http_request",
         // http_events.h, a request with protocol/encoding oddities, scored
         "http_anomaly",
+        // dns_events.h, one per DNS query (not stored)
+        "dns_query",
         // XDP ring buffer (engine.cpp)
         "port_scan", "icmp_seen", "rate_limit_exceeded", "xdp_drop",
     };

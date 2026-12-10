@@ -1,0 +1,26 @@
+# DNS query log: dnsmasq's "log-queries" lines, via syslog
+#   Dec 10 17:00:00 host dnsmasq[812]: query[TXT] abc.example.com from 192.0.2.10
+# or with an ISO timestamp and no syslog tag, as the dataset generator's
+# DNS server writes them (record type as a number there)
+#   2026-12-10T23:14:58+0530 query[16] abc.example.com from 192.0.2.10#51347
+# Loaded by the engine's --dns-log input and replay-cli; dns_events.h turns
+# a line into a dns_query event (target = the name asked for).
+name: dns-query
+source: dns_log
+severity: 2
+timestamp:
+  field: ts
+  format: auto
+patterns:
+  - name: query
+    emit_type: dns_query
+    pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(?:\S+\s+)?(?:dnsmasq\[\d+\]:\s+)?query\[(\w+)\]\s+(\S+)\s+from\s+([0-9A-Fa-f.:]+)'
+    fields:
+      - name: ts
+        group: 1
+      - name: qtype
+        group: 2
+      - name: qname
+        group: 3
+      - name: ip
+        group: 4

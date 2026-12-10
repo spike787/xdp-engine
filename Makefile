@@ -27,7 +27,7 @@ xdp_prog.bpf.o: xdp_prog.bpf.c
 	$(CLANG) $(BPF_CFLAGS) -c $< -o $@
 
 # Stage 2: C++20 -> native executable, linked against libbpf and yaml-cpp
-engine: engine.cpp rule_engine.cpp rule_engine.h storage.cpp storage.h playbook_runner.cpp playbook_runner.h ban_guard.h notifier.cpp notifier.h http_detector.cpp http_detector.h http_classifier.h http_request.h http_events.h log_parser.h capdrop.h $(LIBINJ)
+engine: engine.cpp rule_engine.cpp rule_engine.h storage.cpp storage.h playbook_runner.cpp playbook_runner.h ban_guard.h notifier.cpp notifier.h http_detector.cpp http_detector.h http_classifier.h http_request.h http_events.h dns_events.h log_parser.h capdrop.h $(LIBINJ)
 	$(CXX) -std=c++20 -O2 -Wall -Wextra -pthread engine.cpp rule_engine.cpp storage.cpp playbook_runner.cpp notifier.cpp http_detector.cpp -o $@ -lbpf -lelf -lz -lyaml-cpp -lsqlite3 -lcurl $(DETECT_LIBS)
 
 engine-cli: engine-cli.cpp
@@ -66,7 +66,7 @@ bench: tools/bench_flood.c
 # parsers/s01-parse/*.yaml + rules.yaml and reports what would have fired.
 # No BPF/root/kernel dependency at all - just yaml-cpp (RuleEngine,
 # LogParser) and nlohmann json (--format json, Alert::to_json).
-replay-cli: tools/replay_cli.cpp replay_core.h http_classifier.h http_request.h http_events.h log_parser.h rule_engine.h rule_engine.cpp $(LIBINJ)
+replay-cli: tools/replay_cli.cpp replay_core.h http_classifier.h http_request.h http_events.h dns_events.h log_parser.h rule_engine.h rule_engine.cpp $(LIBINJ)
 	$(CXX) -std=c++20 -O2 -Wall -Wextra tools/replay_cli.cpp rule_engine.cpp -o tools/$@ -lyaml-cpp $(DETECT_LIBS)
 
 # Local API: the shared control plane (ROADMAP.md phase 1). No BPF/libcurl
@@ -108,7 +108,7 @@ fuzz-url-decode: tools/fuzz_url_decode.cpp text_util.h
 fuzz-sanitize-utf8: tools/fuzz_sanitize_utf8.cpp text_util.h
 	$(CLANGXX) $(FUZZ_FLAGS) tools/fuzz_sanitize_utf8.cpp -o tools/$@
 
-fuzz-log-parser: tools/fuzz_log_parser.cpp replay_core.h http_classifier.h http_request.h http_events.h log_parser.h rule_engine.h rule_engine.cpp $(LIBINJ)
+fuzz-log-parser: tools/fuzz_log_parser.cpp replay_core.h http_classifier.h http_request.h http_events.h dns_events.h log_parser.h rule_engine.h rule_engine.cpp $(LIBINJ)
 	$(CLANGXX) $(FUZZ_FLAGS) tools/fuzz_log_parser.cpp rule_engine.cpp -o tools/$@ -lyaml-cpp $(DETECT_LIBS)
 
 fuzz: fuzz-url-decode fuzz-sanitize-utf8 fuzz-log-parser

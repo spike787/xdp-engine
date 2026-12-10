@@ -53,6 +53,7 @@
 #include "config_check.h"
 #include "logger.h"
 #include "http_events.h"
+#include "dns_events.h"
 #include "log_parser.h"
 #include "event_time.h"
 #include "text_util.h"
@@ -453,6 +454,27 @@ private:
     std::unique_ptr<JournalTailer> journal_;
 };
 
+// --dns-log: a dnsmasq-style query log, tailed like the others.
+class DnsDetector {
+public:
+    DnsDetector(std::string path, EventCallback cb, std::string state_dir)
+        : cb_(std::move(cb)), parser_("parsers/s01-parse/dns-query.yaml"),
+          tailer_(std::move(path), [this](const std::string& line) { handle_line(line); }, std::move(state_dir)) {}
+    void run(std::stop_token st) { tailer_.run(st); }
+
+private:
+    void handle_line(const std::string& line) {
+        ParsedLine p;
+        if (!parser_.parse_line(line, p)) return;
+        auto ip_it = p.fields.find("ip");
+        if (ip_it == p.fields.end() || !parse_ipv4_local(ip_it->second)) return;
+        if (cb_) cb_(dns_event_from_line(p, parser_.source(), evtime::now_ms()));
+    }
+    EventCallback cb_;
+    LogParser parser_;
+    LogTailer tailer_;
+};
+
 // `engine --check-config [rules.yaml] [playbooks.yaml]`: loads and checks
 // everything the engine would load, without root, BPF or the database.
 static int check_config(const std::string& rules_path, const std::string& playbooks_path) {
@@ -474,7 +496,8 @@ static int check_config(const std::string& rules_path, const std::string& playbo
                                                      nullptr, nullptr, nullptr);
         std::cout << "ok: " << playbooks_path << " (" << playbooks->playbooks().size() << " playbooks)\n";
     } catch (const std::exception& e) { fail(e.what()); }
-    for (const char* parser : {"parsers/s01-parse/ssh-auth.yaml", "parsers/s01-parse/nginx-access.yaml"}) {
+    for (const char* parser : {"parsers/s01-parse/ssh-auth.yaml", "parsers/s01-parse/nginx-access.yaml",
+                               "parsers/s01-parse/dns-query.yaml"}) {
         try {
             LogParser p(parser);
             std::cout << "ok: " << parser << " (" << p.pattern_count() << " patterns)\n";
@@ -520,7 +543,7 @@ int main(int argc, char** argv) {
     std::cout << std::unitbuf;
 
     if (argc < 2) {
-        std::cerr << "Usage: sudo " << argv[0] << " <iface> [--enforce] [--allow IP]... [--never-block IP]... [--auth-log P|journald] [--access-log P] [--state-dir D] [--log-level L] [--log-format text|json]\n";
+        std::cerr << "Usage: sudo " << argv[0] << " <iface> [--enforce] [--allow IP]... [--never-block IP]... [--auth-log P|journald] [--access-log P] [--dns-log P] [--state-dir D] [--log-level L] [--log-format text|json]\n";
         std::cerr << "       sudo " << argv[0] << " cleanup <iface>\n";
         std::cerr << "       sudo " << argv[0] << " reset\n";
         std::cerr << "       sudo " << argv[0] << " report\n";
@@ -577,6 +600,7 @@ int main(int argc, char** argv) {
     // Where log read positions are kept across restarts (review F23).
     std::string state_dir = "state";
     std::string access_log = "/var/log/nginx/access.log";
+    std::string dns_log;  // optional: --dns-log
 
     use_color = isatty(STDOUT_FILENO);
     xlog::Level log_level = xlog::Level::Info;
@@ -614,6 +638,8 @@ int main(int argc, char** argv) {
             state_dir = argv[++i];
         } else if (arg == "--access-log" && i + 1 < argc) {
             access_log = argv[++i];
+        } else if (arg == "--dns-log" && i + 1 < argc) {
+            dns_log = argv[++i];
         } else {
             std::cerr << "error: unknown option " << arg << " (run without arguments for usage)\n";
             return 1;
@@ -667,6 +693,10 @@ int main(int argc, char** argv) {
 
     if (access(access_log.c_str(), R_OK) == 0) diag << "PASS: " << access_log << " readable\n";
     else diag << "WARN: " << access_log << " not readable\n";
+    if (!dns_log.empty()) {
+        if (access(dns_log.c_str(), R_OK) == 0) diag << "PASS: " << dns_log << " readable\n";
+        else diag << "WARN: " << dns_log << " not readable (DNS_TUNNEL will see nothing until it is)\n";
+    }
 
     auto check_ssh_conf = [&](const std::string& p) {
         std::ifstream f(p);
@@ -755,6 +785,7 @@ int main(int argc, char** argv) {
     diag << "Logging:   " << xlog::level_name(log_level) << ", " << (log_json ? "json" : "text") << "\n";
     diag << "Auth Log:  " << auth_log << "\n";
     diag << "Access Log:" << access_log << "\n";
+    diag << "DNS Log:   " << (dns_log.empty() ? "(none; --dns-log enables DNS_TUNNEL)" : dns_log) << "\n";
     diag << "Allowed:   ";
     for (auto ip : allow) diag << ip_to_string(ip) << " ";
     diag << "\nNeverBlock:";
@@ -897,6 +928,12 @@ int main(int argc, char** argv) {
         // tailed and processed twice concurrently, by two separate LogTailer
         // instances racing on the same file, doubling every HTTP-driven alert.
         HttpDetector http_detector{access_log, rule_engine, on_event, state_dir};
+        std::unique_ptr<DnsDetector> dns_detector;
+        std::jthread dns_watcher;
+        if (!dns_log.empty()) {
+            dns_detector = std::make_unique<DnsDetector>(dns_log, on_event, state_dir);
+            dns_watcher = std::jthread{[&dns_detector](std::stop_token st) { dns_detector->run(st); }};
+        }
 
         auto handle_event = [](void* ctx, void* data, size_t size) -> int {
             if (size < sizeof(drop_event)) return 0;

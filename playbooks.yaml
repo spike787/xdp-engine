@@ -72,3 +72,8 @@ HTTP_ANOMALY:
   - step: enrich
   - step: notify
   - step: record
+
+DNS_TUNNEL:
+  - step: enrich
+  - step: notify
+  - step: record

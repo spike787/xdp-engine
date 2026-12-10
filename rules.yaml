@@ -134,6 +134,23 @@
   mitre: T1027
   action: alert
 
+# DNS tunnelling: data carried in the names looked up, so a tunnel asks
+# for many different names with a long (20+ character) label every
+# minute. Normal clients, CDN hash names included, ask for a handful.
+# Needs the engine's --dns-log input. Alert only: the source is usually an
+# internal host that needs looking at, not an outside address to block.
+- name: DNS_TUNNEL
+  type: threshold
+  match_type: dns_query
+  detail_contains: long label
+  distinct: target
+  threshold: 40
+  window_seconds: 60
+  cooldown_seconds: 600
+  severity: high
+  mitre: T1071.004
+  action: alert
+
 # port_scan previously only participated as a step inside SCAN_THEN_BRUTE
 # below - a port scan with no follow-up brute-force attempt generated no
 # alert and no block at all, even though bouncer-xdp's kernel-side scan
