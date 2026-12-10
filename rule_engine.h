@@ -21,6 +21,7 @@ struct Alert {
     std::string action;
     int block_seconds;
     std::string ts_iso;
+    int64_t ts_ms = 0;  // event time of the event that fired the rule (Unix ms)
     std::string label; // Added for enrichment
     bool requires_approval = false;
     // True when the alert rests only on signals whose source address can

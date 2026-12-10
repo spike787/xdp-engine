@@ -206,13 +206,17 @@ int main(int argc, char** argv) {
         }
 
         std::string body;
-        if (type == "alerts") {
-            body = storage.export_alerts(format, since, until);
-        } else if (type == "events") {
-            body = storage.export_events(format, since, until);
-        } else {
+        if (type != "alerts" && type != "events") {
             res.status = 400;
             res.set_content(R"({"error":"type must be alerts or events"})", "application/json");
+            return;
+        }
+        try {
+            body = (type == "alerts") ? storage.export_alerts(format, since, until)
+                                      : storage.export_events(format, since, until);
+        } catch (const std::invalid_argument& e) {
+            res.status = 400;
+            res.set_content(nlohmann::json{{"error", e.what()}}.dump(), "application/json");
             return;
         }
 

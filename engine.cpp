@@ -1111,6 +1111,11 @@ int main(int argc, char** argv) {
         log_info("shutting down, detaching XDP");
         storage.insert_metrics(0, 0, 0, 0, 0, 0, 0, 0, "OFFLINE");
         storage.insert_action({get_iso_time_str(), "", "engine_stop", "shutdown"});
+        storage.flush();
+        if (storage.dropped_rows() > 0) {
+            std::cerr << "[warn] storage queue was full " << storage.dropped_rows()
+                      << " times; those events/alerts/actions were not saved\n";
+        }
     } catch (const std::exception& e) {
         std::cerr << "fatal: " << e.what() << "\n";
         return 1;

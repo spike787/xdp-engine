@@ -81,6 +81,7 @@ Alert RuleEngine::make_alert(const RuleDef& rule, const Event& e, int64_t t) con
     a.action = rule.action;
     a.block_seconds = rule.block_seconds;
     a.ts_iso = e.ts_iso.empty() ? evtime::to_iso(t) : e.ts_iso;
+    a.ts_ms = t;
     a.requires_approval = rule.requires_approval;
     a.spoofable = rule.spoofable;
     return a;

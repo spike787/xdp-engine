@@ -112,17 +112,17 @@ def api_blocks_over_time():
 def api_feed():
     db = get_db()
     query = """
-    SELECT 'event' as row_type, ts, type as title, src_ip, 
+    SELECT 'event' as row_type, ts, ts_ms, type as title, src_ip, 
       CASE severity 
         WHEN 1 THEN 'low' WHEN 2 THEN 'low' 
         WHEN 3 THEN 'medium' WHEN 4 THEN 'high' 
         WHEN 5 THEN 'critical' ELSE 'low' END as severity, 
       IFNULL(user, '') as detail, id FROM events
     UNION ALL
-    SELECT 'alert' as row_type, ts, rule as title, src_ip, severity, action as detail, id FROM alerts
+    SELECT 'alert' as row_type, ts, ts_ms, rule as title, src_ip, severity, action as detail, id FROM alerts
     UNION ALL
-    SELECT 'action' as row_type, ts, action as title, src_ip, 'low' as severity, reason as detail, id FROM actions
-    ORDER BY ts DESC LIMIT 50
+    SELECT 'action' as row_type, ts, ts_ms, action as title, src_ip, 'low' as severity, reason as detail, id FROM actions
+    ORDER BY ts_ms DESC LIMIT 50
     """
     rows = db.execute(query).fetchall()
     return jsonify([dict(r) for r in rows])
@@ -160,17 +160,20 @@ def api_alert(alert_id):
     if not alert:
         return jsonify({"error": "not found"}), 404
         
+    # ts_ms is integer Unix ms (indexed with src_ip); comparing the ISO
+    # text column against datetime() output mixed 'T' and ' ' separators.
+    t = alert['ts_ms'] or 0
     events = db.execute("""
-        SELECT * FROM events 
-        WHERE src_ip = ? AND ts <= ? AND ts >= datetime(?, '-5 minutes')
-        ORDER BY ts DESC
-    """, (alert['src_ip'], alert['ts'], alert['ts'])).fetchall()
-    
+        SELECT * FROM events
+        WHERE src_ip = ? AND ts_ms BETWEEN ? AND ?
+        ORDER BY ts_ms DESC
+    """, (alert['src_ip'], t - 300000, t)).fetchall()
+
     actions = db.execute("""
-        SELECT * FROM actions 
-        WHERE src_ip = ? AND ts >= ? AND ts <= datetime(?, '+1 minute')
-        ORDER BY ts ASC
-    """, (alert['src_ip'], alert['ts'], alert['ts'])).fetchall()
+        SELECT * FROM actions
+        WHERE src_ip = ? AND ts_ms BETWEEN ? AND ?
+        ORDER BY ts_ms ASC
+    """, (alert['src_ip'], t, t + 60000)).fetchall()
     
     return jsonify({
         "alert": dict(alert),

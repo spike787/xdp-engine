@@ -5,8 +5,14 @@
 #include <string>
 #include <vector>
 #include <sqlite3.h>
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
 #include <memory>
 #include <mutex>
+#include <thread>
+#include <variant>
 #include "event.h"
 #include "rule_engine.h"
 #include "prometheus_metrics.h"
@@ -43,13 +49,44 @@ struct Decision {
     std::string host;          // which protected host this decision applies to
 };
 
+// Retention for the history tables (review F34/F35). Rows are pruned by
+// their integer ts_ms column, which is indexed; decisions that are still
+// being enforced are never pruned, whatever their age.
+struct RetentionPolicy {
+    int64_t events_ms = 24LL * 3600 * 1000;
+    int64_t alerts_ms = 7LL * 24 * 3600 * 1000;
+    int64_t actions_ms = 7LL * 24 * 3600 * 1000;
+    int64_t decisions_ms = 7LL * 24 * 3600 * 1000;
+};
+
 class Storage {
 public:
-    Storage(const std::string& db_path);
+    static constexpr int kSchemaVersion = 2;
+    static constexpr std::size_t kDefaultQueueLimit = 100000;
 
+    explicit Storage(const std::string& db_path, std::size_t queue_limit = kDefaultQueueLimit);
+    ~Storage();
+    Storage(const Storage&) = delete;
+    Storage& operator=(const Storage&) = delete;
+
+    // Events, alerts and actions are queued and written by a background
+    // thread in batched transactions, so the detection path never waits on
+    // disk. If the queue is full the row is dropped and counted (see
+    // dropped_rows()) rather than blocking detection.
     void insert_event(const Event& e);
     void insert_alert(const Alert& a);
     void insert_action(const ActionRecord& act);
+
+    // Blocks until every row queued so far is written. Reads call it first,
+    // so the same process always sees its own writes.
+    void flush();
+    uint64_t dropped_rows() const { return dropped_.load(); }
+    uint64_t written_rows() const { return written_.load(); }
+
+    void set_retention(const RetentionPolicy& r) { std::lock_guard<std::mutex> l(db_mutex_); retention_ = r; }
+    // Deletes history older than the retention policy. Returns rows deleted.
+    // Called by the writer thread about once a minute; public for tests.
+    long long prune(int64_t now_ms);
     void insert_metrics(uint64_t ts, uint64_t dropped, uint64_t passed, uint64_t tcp, uint64_t udp, uint64_t icmp, uint64_t other, int syn_limit, const std::string& xdp_mode);
 
     int get_offense_count(const std::string& ip);
@@ -69,6 +106,8 @@ public:
 
     // Exports alerts/events as "csv" or "json", optionally filtered by an
     // ISO-8601 ts range (either bound may be empty to leave it open).
+    // Bounds may be ISO 8601 ("2026-12-01T00:00:00Z"), a date ("2026-12-01")
+    // or Unix seconds; anything else throws std::invalid_argument.
     std::string export_alerts(const std::string& format, const std::string& since_iso, const std::string& until_iso);
     std::string export_events(const std::string& format, const std::string& since_iso, const std::string& until_iso);
 
@@ -85,8 +124,15 @@ public:
     MetricsSummary get_metrics_summary();
 
 private:
+    using QueuedRow = std::variant<Event, Alert, ActionRecord>;
+
     void exec_schema();
-    std::string run_export(const std::string& sql, const std::vector<std::string>& binds, const std::string& format);
+    void migrate();
+    void enqueue(QueuedRow row);
+    void writer_loop();
+    void write_row_locked(const QueuedRow& row);
+    long long prune_locked(int64_t now_ms);
+    std::string run_export(const std::string& sql, const std::vector<int64_t>& binds, const std::string& format);
 
     std::mutex db_mutex_;
     DbPtr db_;
@@ -104,6 +150,21 @@ private:
     StmtPtr get_latest_metrics_stmt_;
     StmtPtr count_alerts_stmt_;
     StmtPtr count_events_stmt_;
+
+    RetentionPolicy retention_;
+
+    // writer thread state
+    std::size_t queue_limit_;
+    std::mutex q_mutex_;
+    std::condition_variable q_cv_;
+    std::condition_variable q_done_cv_;
+    std::deque<QueuedRow> queue_;
+    uint64_t enqueued_seq_ = 0;   // rows accepted so far
+    uint64_t written_seq_ = 0;    // rows the writer has finished (written or failed)
+    bool stopping_ = false;
+    std::atomic<uint64_t> dropped_{0};
+    std::atomic<uint64_t> written_{0};
+    std::thread writer_;          // started on first queued row
 };
 
 #endif // STORAGE_H
