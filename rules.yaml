@@ -1,12 +1,34 @@
+# Fast or slow: 8 failed logins from one source within an hour. A
+# successful login from that source starts the count again, so an office
+# NAT where many people log in (and some mistype) isn't flagged, while an
+# attacker, who doesn't get in, is - even at a few attempts per minute.
 - name: SSH_BRUTE_FORCE
   type: threshold
   match_type: ssh_failed
-  threshold: 5
-  window_seconds: 60
+  threshold: 8
+  window_seconds: 3600
+  reset_on: [ssh_success]
+  cooldown_seconds: 600
   severity: high
   mitre: T1110
   action: block
   block_seconds: 600
+
+# Credential stuffing spread over many addresses, each trying only a few
+# logins so no single one looks like brute force. What gives it away is
+# volume of logins for accounts that don't exist, from many sources at
+# once. Alert only: there is no single address to block.
+- name: SSH_CREDENTIAL_STUFFING
+  type: threshold
+  match_type: ssh_failed
+  detail_contains: invalid user
+  group_by: global
+  distinct: src_ip
+  threshold: 10
+  window_seconds: 600
+  severity: high
+  mitre: T1110.004
+  action: alert
 
 - name: HTTP_SQLI
   type: threshold
@@ -17,13 +39,27 @@
   mitre: T1190
   action: block
   block_seconds: 600
-  patterns: ["union.*select", "' or 1=1"]
+  cooldown_seconds: 300
+  # Detected by libinjection on each decoded argument, the User-Agent and
+  # the Referer (http_classifier.h). Optional `patterns:` add RE2 matches.
 
-# Split out of the old HTTP_ATTACK rule (which mixed SQLi and traversal
-# patterns under match_type: http_sqli - every traversal hit was getting
-# classified, labeled, and alerted on as if it were SQLi). http_traversal
-# was already a valid match_type (rule_engine.cpp's own sequence-step
-# validator has always accepted it) but nothing ever actually used it.
+# Cross-site scripting, by libinjection on each decoded argument, the path
+# and the Referer.
+- name: HTTP_XSS
+  type: threshold
+  match_type: http_xss
+  threshold: 1
+  window_seconds: 60
+  severity: high
+  mitre: T1189
+  action: block
+  block_seconds: 600
+  cooldown_seconds: 300
+
+# Path traversal / local file inclusion, on the decoded and resolved
+# request (http_classifier.h): the path climbs above the web root, or an
+# argument climbs several directories, reaches a system file, or is an
+# absolute path into system directories.
 - name: HTTP_TRAVERSAL
   type: threshold
   match_type: http_traversal
@@ -33,7 +69,7 @@
   mitre: T1190
   action: block
   block_seconds: 600
-  patterns: ["\\.\\./", "%2e%2e"]
+  cooldown_seconds: 300
 
 # http_scanner was a valid match_type with no rule ever using it - HTTP
 # requests from known vulnerability-scanning/recon tools (identified by
@@ -49,7 +85,71 @@
   mitre: T1595.002
   action: block
   block_seconds: 300
+  cooldown_seconds: 300
   patterns: ["nikto", "sqlmap", "nmap", "masscan", "gobuster", "dirbuster", "wpscan", "acunetix", "nessus", "zgrab"]
+
+# Content discovery and vulnerability scanning by behaviour, whatever the
+# User-Agent says: many different paths that don't exist, from one source,
+# within a minute. Browsing users hit a handful of 404s at most.
+- name: HTTP_RECON
+  type: threshold
+  match_type: http_request
+  status: [404]
+  distinct: target
+  threshold: 20
+  window_seconds: 60
+  cooldown_seconds: 300
+  severity: medium
+  mitre: T1595.003
+  action: block
+  block_seconds: 300
+
+# Request flood from one source: 300 requests in 10 s (30 per second,
+# sustained). Raise it if a busy NAT or API client legitimately does that.
+- name: HTTP_FLOOD
+  type: threshold
+  match_type: http_request
+  threshold: 300
+  window_seconds: 10
+  cooldown_seconds: 300
+  severity: high
+  mitre: T1499.002
+  action: block
+  block_seconds: 300
+
+# Anomaly scoring: each request gets points for things ordinary clients
+# almost never do (double URL encoding 3, overlong UTF-8 5, NUL byte 5,
+# backslash 2, invalid % encoding 2, unusual method 3, no User-Agent 2,
+# rejected by the server 1, query over 1 KB 1; http_events.h). One odd
+# request means little; 15 points from one source within a minute is
+# probing or evasion. Alert only.
+- name: HTTP_ANOMALY
+  type: threshold
+  match_type: http_anomaly
+  sum: score
+  threshold: 15
+  window_seconds: 60
+  cooldown_seconds: 300
+  severity: medium
+  mitre: T1027
+  action: alert
+
+# DNS tunnelling: data carried in the names looked up, so a tunnel asks
+# for many different names with a long (20+ character) label every
+# minute. Normal clients, CDN hash names included, ask for a handful.
+# Needs the engine's --dns-log input. Alert only: the source is usually an
+# internal host that needs looking at, not an outside address to block.
+- name: DNS_TUNNEL
+  type: threshold
+  match_type: dns_query
+  detail_contains: long label
+  distinct: target
+  threshold: 40
+  window_seconds: 60
+  cooldown_seconds: 600
+  severity: high
+  mitre: T1071.004
+  action: alert
 
 # port_scan previously only participated as a step inside SCAN_THEN_BRUTE
 # below - a port scan with no follow-up brute-force attempt generated no
@@ -65,12 +165,13 @@
   window_seconds: 60
   severity: medium
   mitre: T1046
-  action: block
-  block_seconds: 300
-  # A SYN needs no handshake, so the source can be forged. Spoofable
-  # alerts only add to the source's score in ban_guard.h and at most cause
-  # a short block; this is also the default for port_scan, so the line is
-  # here for readability.
+  cooldown_seconds: 600
+  # Alert only: the kernel sees these as bare packets whose source
+  # address can be forged, so a block could be aimed at an innocent host.
+  action: alert
+  # A SYN needs no handshake, so the source can be forged. If you set
+  # action: block anyway, BanGuard (ban_guard.h) only scores such alerts
+  # and at most applies a short block.
   spoofable: true
 
 # icmp_seen events were already being emitted by bouncer-xdp's kernel-side
@@ -85,10 +186,15 @@
   match_type: icmp_seen
   threshold: 3
   window_seconds: 20
-  severity: medium
+  severity: low
   mitre: T1595.001
-  action: block
-  block_seconds: 300
+  # Alert only: the kernel sees these as bare packets whose source
+  # address can be forged, so a block could be aimed at an innocent host.
+  # Monitoring and health checks ping on a schedule, and the kernel only
+  # sees pings to this host, so rate alone can't tell them from probing:
+  # low severity, and at most one alert per source per hour.
+  cooldown_seconds: 3600
+  action: alert
   spoofable: true
 
 - name: SCAN_THEN_BRUTE

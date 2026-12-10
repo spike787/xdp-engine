@@ -21,6 +21,12 @@ HTTP_SQLI:
   - step: notify
   - step: record
 
+HTTP_XSS:
+  - step: enrich
+  - step: block
+  - step: notify
+  - step: record
+
 HTTP_TRAVERSAL:
   - step: enrich
   - step: block
@@ -34,16 +40,40 @@ HTTP_SCANNER:
 
 PORT_SCAN:
   - step: enrich
-  - step: block
   - step: record
 
 ICMP_SWEEP:
   - step: enrich
-  - step: block
   - step: record
 
 SCAN_THEN_BRUTE:
   - step: enrich
   - step: block
+  - step: notify
+  - step: record
+
+SSH_CREDENTIAL_STUFFING:
+  - step: enrich
+  - step: notify
+  - step: record
+
+HTTP_RECON:
+  - step: enrich
+  - step: block
+  - step: record
+
+HTTP_FLOOD:
+  - step: enrich
+  - step: block
+  - step: notify
+  - step: record
+
+HTTP_ANOMALY:
+  - step: enrich
+  - step: notify
+  - step: record
+
+DNS_TUNNEL:
+  - step: enrich
   - step: notify
   - step: record

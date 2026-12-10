@@ -20,6 +20,7 @@
 #   ssh_pam_failure    PAM's own failure record (accompanies ssh_failed)
 #   ssh_success        a successful login (needed for "success after failures")
 # SSH_BRUTE_FORCE counts ssh_failed only, so one attempt is counted once.
+# A failure for a user that doesn't exist carries detail "invalid user".
 name: ssh-auth
 source: ssh_log
 severity: 3
@@ -30,14 +31,16 @@ patterns:
   - name: failed
     emit_type: ssh_failed
     severity: 3
-    pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+sshd(?:-session)?\[\d+\]:\s+Failed (?:password|publickey|keyboard-interactive/pam|none|hostbased) for (?:invalid user )?(.*) from ([0-9A-Fa-f.:]+) port \d+(?: ssh2(?:: .*)?)?\s*$'
+    pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+sshd(?:-session)?\[\d+\]:\s+Failed (?:password|publickey|keyboard-interactive/pam|none|hostbased) for (invalid user )?(.*) from ([0-9A-Fa-f.:]+) port \d+(?: ssh2(?:: .*)?)?\s*$'
     fields:
       - name: ts
         group: 1
-      - name: user
+      - name: detail
         group: 2
-      - name: ip
+      - name: user
         group: 3
+      - name: ip
+        group: 4
   - name: invalid_user
     emit_type: ssh_invalid_user
     severity: 3

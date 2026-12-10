@@ -117,7 +117,7 @@ TEST(ParserTime, NginxLineCarriesEventTime) {
     ParsedLine r;
     ASSERT_TRUE(p.parse_line(R"(203.0.113.9 - - [09/Dec/2026:23:24:18 +0530] "GET /x HTTP/1.1" 200 5 "-" "curl/8")", r));
     EXPECT_EQ(r.event_time_ms, T0);
-    EXPECT_EQ(r.fields["path"], "/x");
+    EXPECT_EQ(r.fields["target"], "/x");
 }
 
 // ---------------- event-time windows (F21) ----------------

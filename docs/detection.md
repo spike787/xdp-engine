@@ -169,6 +169,10 @@ only on those (set `spoofable: true|false` in `rules.yaml` to override; a
 sequence rule is spoofable only if every step is). `SCAN_THEN_BRUTE` is
 not, because its `ssh_failed` step needs a completed TCP connection.
 
+In the shipped `rules.yaml`, `PORT_SCAN` and `ICMP_SWEEP` are
+`action: alert`: they never block. If you set `action: block` on a
+spoofable rule anyway, BanGuard handles it as below.
+
 `PlaybookRunner` passes every automatic block through `BanGuard`
 (`ban_guard.h`) first:
 
@@ -202,6 +206,58 @@ in `BanGuardConfig`.
   playbook's block step replaces this for that rule. Approved blocks
   (`approval: true`) use the same ladder and count as an offense.
 - Spoofable rules don't use the ladder; see BanGuard above.
+
+Threshold rules count matching events per source within `window_seconds`
+and fire at `threshold`. Options:
+
+| option | what it does |
+|---|---|
+| `group_by: src_ip\|user\|target\|global` | what the count is kept per (default: source address) |
+| `distinct: src_ip\|user\|target` | count different values instead of events |
+| `sum: score` | add up the events' scores instead (anomaly scoring) |
+| `detail_contains: text` | only events whose detail contains it (e.g. `invalid user`) |
+| `status: [404]` | only HTTP requests with these status codes |
+| `reset_on: [ssh_success]` | these events clear the count for that key |
+| `cooldown_seconds: N` | after an alert, none for the same key for N seconds |
+
+## HTTP detection
+
+Each access-log line is decoded the way the web server would see it
+(`http_request.h`): URL decoding repeated until nothing changes, `%uXXXX`,
+overlong UTF-8, nginx `\x` escapes, backslashes as slashes, NUL bytes; the
+query is split into arguments and the path resolved. Detection runs on
+that (`http_classifier.h`):
+
+- `http_sqli`: libinjection (`third_party/libinjection`) on each argument
+  name and value, the User-Agent and the Referer. Values that are only
+  words ("credit union select savings") are not flagged.
+- `http_xss`: libinjection on each argument, the path and the Referer, and
+  arguments that are `javascript:` / `vbscript:` / `data:text/html` URLs.
+- `http_traversal`: the resolved path climbs above the web root; or an
+  argument climbs 3+ directories, or 2 to a config/key/log-type file,
+  reaches a known system file, or is an absolute path into system
+  directories. One `../` (a relative link) is not flagged.
+- `http_scanner`: the User-Agent matches `HTTP_SCANNER`'s patterns.
+- `http_request`: every request (not stored), for `HTTP_RECON` (20+
+  different 404 paths per minute) and `HTTP_FLOOD` (300+ requests in 10 s).
+- `http_anomaly`: points for double encoding, overlong UTF-8, NUL, unusual
+  methods, no User-Agent and the like; `HTTP_ANOMALY` alerts at 15 per
+  source per minute.
+
+`patterns:` on an http_* rule add RE2 matches on the decoded path, query
+(and User-Agent for SQLi and scanners). POST bodies are not in access logs,
+so injections sent only in a body are not seen.
+
+## SSH and DNS behaviour rules
+
+- `SSH_BRUTE_FORCE`: 8 failed logins from one source within an hour; a
+  successful login from it resets the count, so a shared office address
+  where people mistype passwords isn't flagged.
+- `SSH_CREDENTIAL_STUFFING`: 10+ different sources failing on accounts
+  that don't exist within 10 minutes (alert only).
+- `DNS_TUNNEL` (needs `--dns-log`, a dnsmasq-style query log): 40+
+  different names with a 20+ character label from one source per minute
+  (alert only).
 
 `./engine --check-config` loads `rules.yaml`, `playbooks.yaml` and the
 parsers without root, lists every problem (unknown type or `match_type`,

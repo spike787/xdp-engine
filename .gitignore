@@ -28,3 +28,7 @@ testbench/logs/*.log
 
 # engine log read positions (--state-dir)
 /state/
+
+# built from third_party sources
+third_party/libinjection/*.o
+third_party/libinjection/libinjection.a

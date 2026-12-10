@@ -16,6 +16,18 @@ struct Event {
     // When it happened, Unix ms, from the log line / journald / kernel.
     // 0 = unknown: the rule engine then uses the wall clock (review F21).
     int64_t event_time_ms = 0;
+    // What matched, e.g. "arg id: s&1UE" (libinjection fingerprint) or
+    // "path: climbs above the web root". Shown and stored with the event.
+    std::string detail;
+    // Request target and HTTP status, for rules that count requests
+    // (404 rate, distinct paths). Empty / 0 for non-HTTP events.
+    std::string target;
+    int status = 0;
+    // false: feeds the rule engine but is not stored or printed (one
+    // http_request event per access-log line would swamp the events table).
+    bool persist = true;
+    // Points this event adds to rules with `sum: score` (anomaly scoring).
+    int score = 1;
 
     nlohmann::json to_json() const {
         return nlohmann::json{
@@ -24,6 +36,7 @@ struct Event {
             {"type", type},
             {"src_ip", src_ip},
             {"user", user},
+            {"detail", detail},
             {"severity", severity}
         };
     }

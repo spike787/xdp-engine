@@ -8,14 +8,14 @@ explicitly rather than letting a testbench quietly only show the wins.
 | # | Scenario | How it's tested | Expected result |
 |---|---|---|---|
 | 1 | SSH brute force | log replay | Detected — `SSH_BRUTE_FORCE` |
-| 2 | Credential stuffing (distributed/slow) | log replay | **Not detected** (documented gap) |
+| 2 | Credential stuffing (distributed/slow) | log replay | Detected — `SSH_CREDENTIAL_STUFFING` |
 | 3 | SQL injection | log replay | Detected — `HTTP_SQLI` |
 | 4 | Path traversal | log replay | Detected — `HTTP_TRAVERSAL` |
-| 5 | Port scan | real packets, isolated lab | **Confirmed** — `PORT_SCAN` fired, enforced in-kernel |
+| 5 | Port scan | real packets, isolated lab | **Confirmed** — `PORT_SCAN` fired (alert only since Phase C: the source can be forged) |
 | 6 | Scan-then-brute correlation | real packets + log line, isolated lab | **Confirmed** — `SCAN_THEN_BRUTE` fired, offense escalated |
 | 7 | Volumetric SYN flood | real packets, isolated lab | **Confirmed** — dropped in-kernel by the per-source rate limiter, no decision ever created |
 | 8 | Web recon/scanner | log replay | Detected — `HTTP_SCANNER` |
-| 9 | ICMP sweep | real packets, isolated lab | **Confirmed** — `ICMP_SWEEP` fired, 4th ping showed 100% packet loss live |
+| 9 | ICMP sweep | real packets, isolated lab | **Confirmed** — `ICMP_SWEEP` fired (alert only since Phase C) |
 | 10 | Spoofed-source distributed flood | real packets, isolated lab | Ran — didn't demonstrate the expected gap this time (see below) |
 
 See [docs/testbench.md](../docs/testbench.md) for the full methodology and

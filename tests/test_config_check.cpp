@@ -119,7 +119,7 @@ TEST(ConfigValidation, RuleProblemsAreAllReported) {
         "- name: SSH\n  type: signature\n  severity: high\n"                        // duplicate + unknown type
         "- name: B\n  match_type: ssh_faild\n  threshold: 0\n  window_seconds: 60\n"  // typo, zero
         "  severity: urgent\n  action: drop\n  treshold: 5\n"                        // bad values, unknown key
-        "- name: C\n  type: threshold\n  match_type: http_sqli\n  threshold: 1\n  window_seconds: 60\n"
+        "- name: C\n  type: threshold\n  match_type: http_scanner\n  threshold: 1\n  window_seconds: 60\n"
         "  severity: low\n"                                                           // http_* without patterns
         "- name: D\n  type: threshold\n  match_type: http_sqli\n  threshold: 1\n  window_seconds: 60\n"
         "  severity: low\n  patterns: [\"(unclosed\"]\n");

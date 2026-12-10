@@ -60,7 +60,7 @@ kernel involved:
 === Attack testbench: log-replay scenarios (1,2,3,4,8) ===
 
 [1] SSH brute force: DETECTED (SSH_BRUTE_FORCE)
-[2] Credential stuffing (distributed/slow): EXPECTED GAP CONFIRMED - no alert fired (as documented, not a bug)
+[2] Credential stuffing (distributed/slow): DETECTED (SSH_CREDENTIAL_STUFFING)
 [3] SQL injection: DETECTED (HTTP_SQLI)
 [4] Path traversal: DETECTED (HTTP_TRAVERSAL)
 [8] Web recon/scanner: DETECTED (HTTP_SCANNER)
@@ -68,25 +68,15 @@ kernel involved:
 === 5/5 scenarios behaved as documented ===
 ```
 
-### Scenario 2 — why it's an expected gap, not a bug
+### Scenario 2 — credential stuffing
 
-`SSH_BRUTE_FORCE` is a per-source-IP threshold (5 failed attempts from one
-IP within 60s). The scenario's actual traffic — 25 different source IPs,
-each making only 1–2 attempts against a handful of common usernames — is
-exactly the shape real credential-stuffing tools use *because* it's
-designed to stay under a per-IP threshold. No single IP here ever gets
-close to 5, so nothing fires, and that's the correct, honest outcome for
-the detection this project currently has.
-
-Catching this for real needs a fundamentally different kind of
-correlation than `RuleEngine`'s threshold/sequence logic does today: not
-"how many failures from this IP," but "how many distinct IPs are failing
-against this same target username, across the fleet, within a window" —
-a many-sources-one-target correlation `RuleEngine` wasn't built for.
-That's a real feature, not a quick rule tweak, and it's explicitly out of
-scope for this testbench PR — documented here rather than silently
-building it on the side, or building it badly under time pressure to make
-the scenario "pass."
+25 different source IPs each make only 1–2 attempts, so no single IP comes
+near `SSH_BRUTE_FORCE`'s per-source threshold. `SSH_CREDENTIAL_STUFFING`
+looks at all sources together instead: 10 or more different IPs failing
+logins for accounts that don't exist ("invalid user") within 10 minutes.
+It alerts but doesn't block, because there is no single address to block.
+Ordinary users who mistype a password fail on accounts that do exist, so
+they don't count towards it.
 
 ## Scenarios 5, 6, 7, 9, 10 (real packets, isolated lab)
 
