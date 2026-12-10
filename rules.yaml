@@ -165,6 +165,7 @@
   window_seconds: 60
   severity: medium
   mitre: T1046
+  cooldown_seconds: 600
   # Alert only: the kernel sees these as bare packets whose source
   # address can be forged, so a block could be aimed at an innocent host.
   action: alert
@@ -185,10 +186,14 @@
   match_type: icmp_seen
   threshold: 3
   window_seconds: 20
-  severity: medium
+  severity: low
   mitre: T1595.001
   # Alert only: the kernel sees these as bare packets whose source
   # address can be forged, so a block could be aimed at an innocent host.
+  # Monitoring and health checks ping on a schedule, and the kernel only
+  # sees pings to this host, so rate alone can't tell them from probing:
+  # low severity, and at most one alert per source per hour.
+  cooldown_seconds: 3600
   action: alert
   spoofable: true
 
