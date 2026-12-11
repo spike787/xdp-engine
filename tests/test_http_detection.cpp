@@ -404,3 +404,23 @@ TEST(KernelRules, KernelSignalsAlertOnlyAndAreSpoofable) {
         EXPECT_TRUE(found) << name;
     }
 }
+
+TEST(RuleOptions, DistributedFloodCountsPerPathAcrossSources) {
+    RuleEngine rules("rules.yaml");
+    std::size_t alerts = 0;
+    // 60 sources, 6 requests each to the same page within 10 s: each source
+    // is far under HTTP_FLOOD, the page is not
+    for (int i = 0; i < 360; i++) {
+        Event e = ev("http_request", "198.51.100." + std::to_string(i % 60), T + i * 20, "", "", "/product/x", 200);
+        for (const auto& a : rules.process(e)) alerts += a.rule == "HTTP_FLOOD_DISTRIBUTED";
+    }
+    EXPECT_EQ(alerts, 1u);
+    // a busy page at 40 requests per 10 s from many users never gets there
+    RuleEngine quiet("rules.yaml");
+    std::size_t q = 0;
+    for (int i = 0; i < 2000; i++) {
+        Event e = ev("http_request", "192.0.2." + std::to_string(i % 200), T + i * 250, "", "", "/search", 200);
+        q += quiet.process(e).size();
+    }
+    EXPECT_EQ(q, 0u);
+}

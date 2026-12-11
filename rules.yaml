@@ -117,6 +117,23 @@
   action: block
   block_seconds: 300
 
+# A flood spread over many addresses: each stays under HTTP_FLOOD, but the
+# URLs they hammer get 300+ requests in 10 s (normal traffic's busiest
+# page got ~40 in testing). Counted per path, query string ignored, so
+# cache-busting parameters don't hide it. Alert only: no single address to
+# block. Raise it for a site whose busiest page legitimately sees 30+
+# requests a second.
+- name: HTTP_FLOOD_DISTRIBUTED
+  type: threshold
+  match_type: http_request
+  group_by: target
+  threshold: 300
+  window_seconds: 10
+  cooldown_seconds: 300
+  severity: high
+  mitre: T1499.002
+  action: alert
+
 # Anomaly scoring: each request gets points for things ordinary clients
 # almost never do (double URL encoding 3, overlong UTF-8 5, NUL byte 5,
 # backslash 2, invalid % encoding 2, unusual method 3, no User-Agent 2,
