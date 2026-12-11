@@ -27,7 +27,7 @@ TARGET="${1:?Usage: $0 <target-ip> (e.g. 10.99.0.11 for host-xdp)}"
 SOURCE_IP="${2:-}"
 IFACE="${3:-}"
 echo "[*] Port-scanning $TARGET, ports 1-20 (need >=10 distinct ports hit fast for"
-echo "    bouncer-xdp's scan_state detector to fire)..."
+echo "    the XDP program's port-scan detector to fire)..."
 if [ -n "$SOURCE_IP" ] && [ -n "$IFACE" ]; then
     echo "    (spoofing source $SOURCE_IP via $IFACE)"
     nmap -sS -p1-20 -T4 --max-retries 0 -Pn -e "$IFACE" -S "$SOURCE_IP" "$TARGET" || true

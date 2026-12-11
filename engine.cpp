@@ -920,12 +920,20 @@ int main(int argc, char** argv) {
             } else if (e.type == "ssh_invalid_user" || e.type == "ssh_max_auth") {
                 print_log("[AUTH]", e.type + " from " + e.src_ip + " (" + e.user + ")", "\x1b[33m", ef);
             } else if (e.type == "port_scan") {
-                print_log("[SCAN]", "Port scan from " + e.src_ip, "\x1b[33m", ef);
+                print_log("[SCAN]", "Port scan from " + e.src_ip + (e.detail.empty() ? "" : " (" + e.detail + ")"),
+                          "\x1b[33m", ef);
+            } else if (e.type == "icmp_sweep") {
+                print_log("[SCAN]", "ICMP sweep from " + e.src_ip + " (" + e.detail + ")", "\x1b[33m", ef);
+            } else if (e.type == "udp_flood" || e.type == "traffic_surge") {
+                print_log("[FLOOD]", (e.type == "udp_flood" ? "UDP flood from " : "Traffic surge, e.g. from ") +
+                                         e.src_ip + " (" + e.detail + ")",
+                          "\x1b[33m", ef);
             } else if (e.type.find("http_") == 0) {
                 print_log("[WEB]", e.type + " from " + e.src_ip + (e.detail.empty() ? "" : " (" + e.detail + ")"),
                           "\x1b[33m", ef);
             } else if (e.type == "rate_limit_exceeded") {
-                print_log("[FLOOD]", "SYN rate limit exceeded from " + e.src_ip, "\x1b[33m", ef);
+                print_log("[FLOOD]", "SYN rate limit exceeded from " + e.src_ip + (e.detail.empty() ? "" : " (" + e.detail + ")"),
+                          "\x1b[33m", ef);
             } else {
                 xlog::debug("EVENT", e.type + " from " + e.src_ip, ef);
             }
