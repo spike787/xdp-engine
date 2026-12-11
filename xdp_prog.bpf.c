@@ -8,6 +8,7 @@
 #include "common.h"
 
 #include <linux/tcp.h>          // struct tcphdr
+#include <linux/udp.h>          // struct udphdr
 #include <linux/in.h>           // IPPROTO_TCP
 #include <linux/in6.h>          // IPPROTO_ICMPV6
 
@@ -73,38 +74,73 @@ struct {
     __type(value, struct rate_state_record);
 } rate_state SEC(".maps");
 
-/* ---------- MAP 6: config limits ---------- */
+/* ---------- MAP 6: config limits (LIMIT_* in common.h; 0 = default) ---------- */
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
-    __uint(max_entries, 1);
+    __uint(max_entries, LIMIT_COUNT);
     __type(key, __u32);
     __type(value, __u32);
 } limits SEC(".maps");
 
-struct scan_state_record {
-    __u64 window_start_ns;
-    __u32 count;           // Number of distinct ports seen in this window
-    __u16 last_ports[8];   // Small array of recently seen ports (approximation)
-    __u8  index;           // Circular buffer index for last_ports
-    __u8  reported;        // Avoid emitting multiple events in the same window
-    __u16 pad;
+/* Port-scan tracking per source. Probes are SYN-only and "stealth" TCP
+ * packets and UDP to non-ephemeral ports; each probe sets a bit for its
+ * (protocol, port) in a small bitmap, and the count of set bits is the
+ * number of different ports probed. Two windows: 5 s catches ordinary
+ * scans quickly, 60 s catches scans paced to stay under the short one. */
+struct probe_state_record {
+    __u64 fast_start_ns;
+    __u64 slow_start_ns;
+    __u64 fast_bits[2];    // 128-bit bitmap for the 5 s window
+    __u64 slow_bits[4];    // 256-bit bitmap for the 60 s window
+    __u16 fast_count;
+    __u16 slow_count;
+    __u8  fast_reported;
+    __u8  slow_reported;
+    __u8  kinds;           // SCAN_KIND_* seen since the slow window started
+    __u8  pad;
 };
 
 /* ---------- MAP 8: port scan state ---------- */
 struct {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
-    __uint(max_entries, 1000000);
+    __uint(max_entries, 262144);
     __type(key, __u32);    // src_ip
-    __type(value, struct scan_state_record);
-} scan_state SEC(".maps");
+    __type(value, struct probe_state_record);
+} probe_state SEC(".maps");
 
-/* ---------- MAP 7: protocol counters ---------- */
+/* ICMP sweep tracking: different destination addresses pinged by one
+ * source within 60 s. A monitor pings the same one to three addresses
+ * again and again; a sweep pings many different ones. */
+struct icmp_sweep_record {
+    __u64 start_ns;
+    __u64 bits;            // 64-bit bitmap of destination addresses
+    __u8  count;
+    __u8  reported;
+    __u8  pad[6];
+};
+
 struct {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
-    __uint(max_entries, 1024);
+    __uint(max_entries, 65536);
     __type(key, __u32);
-    __type(value, __u64);
-} icmp_state SEC(".maps");
+    __type(value, struct icmp_sweep_record);
+} icmp_sweep_state SEC(".maps");
+
+/* Per-source UDP rate (1 s windows), alert only - UDP isn't dropped here. */
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(max_entries, 262144);
+    __type(key, __u32);
+    __type(value, struct rate_state_record);
+} udp_rate_state SEC(".maps");
+
+/* Totals the engine reads every second (struct surge_counter, common.h). */
+struct {
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, struct surge_counter);
+} surge SEC(".maps");
 
 struct {
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
@@ -128,6 +164,88 @@ struct {
      if (counter)
          (*counter)++;
  }
+
+static __always_inline __u32 limit_or(__u32 idx, __u32 dflt)
+{
+    __u32 *v = bpf_map_lookup_elem(&limits, &idx);
+    return (v && *v) ? *v : dflt;
+}
+
+static __always_inline void emit(__u32 src_ip, __u32 reason, __u64 hits, __u32 detail, __u64 now)
+{
+    struct drop_event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+    if (!e) return;
+    e->ts_ns = now;
+    e->src_ip = src_ip;
+    e->reason = reason;
+    e->total_hits = hits;
+    e->detail = detail;
+    e->pad = 0;
+    bpf_ringbuf_submit(e, 0);
+}
+
+/* One probe from src to (proto, port). Emits REASON_PORTSCAN once per
+ * window when enough different ports have been probed. */
+static __always_inline void record_probe(__u32 src_ip, __u8 proto, __u16 port, __u8 kind, __u64 now)
+{
+    __u32 h = ((__u32)proto << 16 | port) * 2654435761u;
+    __u32 fb = (h >> 24) & 127, sb = (h >> 24) & 255;
+    struct probe_state_record *ps = bpf_map_lookup_elem(&probe_state, &src_ip);
+    if (!ps) {
+        struct probe_state_record n = {};
+        n.fast_start_ns = now;
+        n.slow_start_ns = now;
+        n.fast_bits[(fb >> 6) & 1] = 1ULL << (fb & 63);
+        n.slow_bits[(sb >> 6) & 3] = 1ULL << (sb & 63);
+        n.fast_count = 1;
+        n.slow_count = 1;
+        n.kinds = kind;
+        bpf_map_update_elem(&probe_state, &src_ip, &n, BPF_ANY);
+        return;
+    }
+    if (now - ps->fast_start_ns >= 5000000000ULL) {
+        ps->fast_start_ns = now;
+        ps->fast_bits[0] = 0;
+        ps->fast_bits[1] = 0;
+        ps->fast_count = 0;
+        ps->fast_reported = 0;
+    }
+    if (now - ps->slow_start_ns >= 60000000000ULL) {
+        ps->slow_start_ns = now;
+        ps->slow_bits[0] = 0;
+        ps->slow_bits[1] = 0;
+        ps->slow_bits[2] = 0;
+        ps->slow_bits[3] = 0;
+        ps->slow_count = 0;
+        ps->slow_reported = 0;
+        ps->kinds = 0;
+    }
+    ps->kinds |= kind;
+    __u64 fm = 1ULL << (fb & 63), sm = 1ULL << (sb & 63);
+    __u32 fw = (fb >> 6) & 1, sw = (sb >> 6) & 3;
+    if (!(ps->fast_bits[fw] & fm)) {
+        ps->fast_bits[fw] |= fm;
+        ps->fast_count++;
+    }
+    if (!(ps->slow_bits[sw] & sm)) {
+        ps->slow_bits[sw] |= sm;
+        ps->slow_count++;
+    }
+    if (!ps->fast_reported && ps->fast_count >= limit_or(LIMIT_SCAN_FAST, 10)) {
+        ps->fast_reported = 1;
+        ps->slow_reported = 1;   // one event per scan, not one per window
+        emit(src_ip, REASON_PORTSCAN, ps->fast_count, ps->kinds, now);
+    } else if (!ps->slow_reported && ps->slow_count >= limit_or(LIMIT_SCAN_SLOW, 20)) {
+        ps->slow_reported = 1;
+        emit(src_ip, REASON_PORTSCAN, ps->slow_count, ps->kinds | SCAN_SLOW, now);
+    }
+}
+
+static __always_inline struct surge_counter *surge_ctr(void)
+{
+    __u32 zero = 0;
+    return bpf_map_lookup_elem(&surge, &zero);
+}
 
  SEC("xdp")                                  // marks this function as an XDP program
  int xdp_firewall(struct xdp_md *ctx)        // ctx holds two numbers: address of first byte
@@ -240,27 +358,77 @@ struct {
          }
      }
 
-     /* ---- ICMP echo-request telemetry ----
-      * Runs after the allowlist/blocklist checks (an allowed or already-blocked
-      * source must not generate events) and counts only echo-requests from a
-      * first fragment: replies, "fragmentation needed" and other control
-      * messages are not probing. At most one event per 5s per source. */
+     /* ---- ICMP sweep ----
+      * After the allowlist/blocklist checks (an allowed or already-blocked
+      * source must not generate events). Only echo-requests in a first
+      * fragment count: replies, "fragmentation needed" and other control
+      * messages are not probing. A sweep is 5+ different destination
+      * addresses from one source within 60 s; pinging the same few
+      * addresses on a schedule (monitoring) never gets there. */
      if (ip->protocol == IPPROTO_ICMP && ip->ihl >= 5 &&
          !(ip->frag_off & bpf_htons(IP_FRAG_OFFSET_MASK))) {
          struct icmphdr *icmp = (void *)ip + (ip->ihl * 4);
          if ((void *)(icmp + 1) <= data_end && icmp->type == ICMP_ECHO) {
              __u64 now = bpf_ktime_get_ns();
-             __u64 *last_seen = bpf_map_lookup_elem(&icmp_state, &src_ip);
-             if (!last_seen || (now - *last_seen >= 5000000000ULL)) {
-                 __u64 new_ts = now;
-                 bpf_map_update_elem(&icmp_state, &src_ip, &new_ts, BPF_ANY);
-                 struct drop_event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
-                 if (e) {
-                     e->ts_ns = now;
-                     e->src_ip = src_ip;
-                     e->reason = REASON_ICMP;
-                     e->total_hits = 1;
-                     bpf_ringbuf_submit(e, 0);
+             __u32 db = (ip->daddr * 2654435761u) >> 26;   /* 0..63 */
+             __u64 m = 1ULL << (db & 63);
+             struct icmp_sweep_record *sw = bpf_map_lookup_elem(&icmp_sweep_state, &src_ip);
+             if (!sw) {
+                 struct icmp_sweep_record n = {};
+                 n.start_ns = now;
+                 n.bits = m;
+                 n.count = 1;
+                 bpf_map_update_elem(&icmp_sweep_state, &src_ip, &n, BPF_ANY);
+             } else {
+                 if (now - sw->start_ns >= 60000000000ULL) {
+                     sw->start_ns = now;
+                     sw->bits = 0;
+                     sw->count = 0;
+                     sw->reported = 0;
+                 }
+                 if (!(sw->bits & m)) {
+                     sw->bits |= m;
+                     if (sw->count < 255) sw->count++;
+                 }
+                 if (!sw->reported && sw->count >= 5) {
+                     sw->reported = 1;
+                     emit(src_ip, REASON_ICMPSWEEP, sw->count, 0, now);
+                 }
+             }
+         }
+     }
+
+     /* ---- UDP: port scans, per-source flood alert, flood totals ----
+      * UDP to an ephemeral port (32768+, Linux's default client range) is
+      * almost always a reply to something this host sent (DNS, NTP, QUIC
+      * answers), so it is never counted. */
+     if (ip->protocol == IPPROTO_UDP && ip->ihl >= 5 &&
+         !(ip->frag_off & bpf_htons(IP_FRAG_OFFSET_MASK))) {
+         struct udphdr *udp = (void *)ip + (ip->ihl * 4);
+         if ((void *)(udp + 1) <= data_end) {
+             __u16 dport = bpf_ntohs(udp->dest);
+             if (dport < 32768) {
+                 __u64 now = bpf_ktime_get_ns();
+                 record_probe(src_ip, IPPROTO_UDP, dport, SCAN_KIND_UDP, now);
+                 struct surge_counter *sc = surge_ctr();
+                 if (sc) {
+                     sc->udp++;
+                     sc->last_udp_src = src_ip;
+                 }
+                 struct rate_state_record *ur = bpf_map_lookup_elem(&udp_rate_state, &src_ip);
+                 if (!ur) {
+                     struct rate_state_record n = {};
+                     n.window_start_ns = now;
+                     n.count = 1;
+                     bpf_map_update_elem(&udp_rate_state, &src_ip, &n, BPF_ANY);
+                 } else if (now - ur->window_start_ns >= 1000000000ULL) {
+                     ur->window_start_ns = now;
+                     ur->count = 1;
+                 } else {
+                     ur->count++;
+                     /* once per window, on crossing */
+                     if (ur->count == limit_or(LIMIT_UDP_ALERT_PPS, 250) + 1)
+                         emit(src_ip, REASON_UDPFLOOD, ur->count, 0, now);
                  }
              }
          }
@@ -283,53 +451,20 @@ struct {
              return XDP_PASS;
          }
          
-         if (tcp->syn && !tcp->ack) {
+         /* Stealth scan probes: FIN, NULL (no flags), XMAS (FIN+PSH+URG)
+          * and the like - no ACK, SYN or RST, which no packet of a real
+          * connection lacks - or SYN together with FIN or RST. */
+         if ((!tcp->ack && !tcp->syn && !tcp->rst) || (tcp->syn && (tcp->fin || tcp->rst))) {
+             record_probe(src_ip, IPPROTO_TCP, bpf_ntohs(tcp->dest), SCAN_KIND_STEALTH, bpf_ktime_get_ns());
+         }
+
+         if (tcp->syn && !tcp->ack && !tcp->fin && !tcp->rst) {
              __u64 now = bpf_ktime_get_ns();
-             
-             /* ---- Port Scan Detector ---- */
-             struct scan_state_record *ss = bpf_map_lookup_elem(&scan_state, &src_ip);
-             __u16 dport = tcp->dest;
-             __u8 new_port = 1;
-             
-             if (ss) {
-                 if (now - ss->window_start_ns >= 5000000000ULL) { // 5 seconds
-                     ss->window_start_ns = now;
-                     ss->count = 1;
-                     ss->index = 0;
-                     ss->reported = 0;
-                     __builtin_memset(ss->last_ports, 0, sizeof(ss->last_ports));
-                     ss->last_ports[0] = dport;
-                 } else {
-                     #pragma unroll
-                     for (int i = 0; i < 8; i++) {
-                         if (ss->last_ports[i] == dport) {
-                             new_port = 0;
-                             break;
-                         }
-                     }
-                     if (new_port) {
-                         ss->count++;
-                         ss->index = (ss->index + 1) & 7; // mod 8
-                         ss->last_ports[ss->index] = dport;
-                     }
-                     if (ss->count >= 10 && !ss->reported) {
-                         ss->reported = 1;
-                         struct drop_event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
-                         if (e) {
-                             e->ts_ns = now;
-                             e->src_ip = src_ip;
-                             e->reason = REASON_PORTSCAN;
-                             e->total_hits = ss->count;
-                             bpf_ringbuf_submit(e, 0);
-                         }
-                     }
-                 }
-             } else {
-                 struct scan_state_record new_ss = {};
-                 new_ss.window_start_ns = now;
-                 new_ss.count = 1;
-                 new_ss.last_ports[0] = dport;
-                 bpf_map_update_elem(&scan_state, &src_ip, &new_ss, BPF_ANY);
+             record_probe(src_ip, IPPROTO_TCP, bpf_ntohs(tcp->dest), SCAN_KIND_SYN, now);
+             struct surge_counter *sc = surge_ctr();
+             if (sc) {
+                 sc->syn++;
+                 sc->last_syn_src = src_ip;
              }
              struct rate_state_record *rs = bpf_map_lookup_elem(&rate_state, &src_ip);
              __u32 current_count = 1;
@@ -349,25 +484,17 @@ struct {
                  bpf_map_update_elem(&rate_state, &src_ip, &new_rs, BPF_ANY);
              }
              
-             __u32 zero = 0;
-             __u32 *thresh = bpf_map_lookup_elem(&limits, &zero);
              /* An ARRAY map always exists and starts zeroed, so "unset" reads as 0,
               * never NULL: treat 0 as "use the default", otherwise every first SYN
               * is dropped until user space writes the limit. */
-             __u32 limit_val = (thresh && *thresh) ? *thresh : DEFAULT_SYN_LIMIT;
-             
+             __u32 limit_val = limit_or(LIMIT_SYN_PPS, DEFAULT_SYN_LIMIT);
+
              if (current_count > limit_val) {
                  bump(0);
-                 if ((current_count % 64) == 0) {
-                     struct drop_event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
-                     if (e) {
-                         e->ts_ns = now;
-                         e->src_ip = src_ip;
-                         e->reason = REASON_RATELIMIT;
-                         e->total_hits = current_count;
-                         bpf_ringbuf_submit(e, 0);
-                     }
-                 }
+                 /* one event when a source first goes over the limit in a
+                  * window, then one per 4096 drops */
+                 if (current_count == limit_val + 1 || (current_count % 4096) == 0)
+                     emit(src_ip, REASON_RATELIMIT, current_count, 0, now);
                  return XDP_DROP;
              }
          }

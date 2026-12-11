@@ -180,6 +180,9 @@ struct PktOpts {
     std::uint16_t frag_off = 0;      // host-order flags+offset field
     int vlan_tags = 0;               // 0, 1 (802.1Q) or 2 (802.1ad + 802.1Q)
     std::uint8_t icmp_type = 8;      // echo request (used when proto == 1)
+    const char* dst = "10.0.0.1";
+    std::uint16_t dport = 80;        // TCP / UDP destination port
+    std::uint16_t sport = 51234;     // TCP / UDP source port
 };
 
 // Ethernet [+ VLAN tags] + IPv4 + (TCP | ICMP) packet builder.
@@ -208,15 +211,20 @@ std::vector<std::uint8_t> make_pkt(const PktOpts& o) {
     ip.proto = o.proto;
     ip.flags_frag = htons(o.frag_off);
     inet_pton(AF_INET, o.src, &ip.saddr);
-    inet_pton(AF_INET, "10.0.0.1", &ip.daddr);
+    inet_pton(AF_INET, o.dst, &ip.daddr);
     put(&ip, sizeof(ip));
     if (o.proto == 6) {
         TcpHdr tcp{};
-        tcp.sport = htons(51234);
-        tcp.dport = htons(80);
+        tcp.sport = htons(o.sport);
+        tcp.dport = htons(o.dport);
         tcp.data_off = 5 << 4;
         tcp.flags = o.tcp_flags;
         put(&tcp, sizeof(tcp));
+    } else if (o.proto == 17) {
+        std::uint16_t udp[4] = {htons(o.sport), htons(o.dport), htons(8 + 4), 0};
+        put(udp, sizeof(udp));
+        std::uint8_t payload[4] = {1, 2, 3, 4};
+        put(payload, sizeof(payload));
     } else {
         std::uint8_t icmp[8] = {o.icmp_type, 0, 0, 0, 0, 0, 0, 0};
         put(icmp, sizeof(icmp));
@@ -232,6 +240,10 @@ std::uint32_t ip_key(const char* dotted) {
 
 struct EventSink {
     int count_icmp = 0, count_ratelimit = 0, count_other = 0;
+    int by_reason[8] = {};
+    std::uint32_t last_detail[8] = {};
+    std::uint64_t last_hits[8] = {};
+    std::uint32_t last_src[8] = {};
 };
 int on_event(void* ctx, void* data, size_t len) {
     auto* sink = static_cast<EventSink*>(ctx);
@@ -240,6 +252,12 @@ int on_event(void* ctx, void* data, size_t len) {
     if (e->reason == REASON_ICMP) sink->count_icmp++;
     else if (e->reason == REASON_RATELIMIT) sink->count_ratelimit++;
     else sink->count_other++;
+    if (e->reason < 8) {
+        sink->by_reason[e->reason]++;
+        sink->last_detail[e->reason] = e->detail;
+        sink->last_hits[e->reason] = e->total_hits;
+        sink->last_src[e->reason] = e->src_ip;
+    }
     return 0;
 }
 
@@ -426,37 +444,58 @@ int main() {
         bpf_map_update_elem(limits_fd, &zero, &lim, BPF_ANY);
     }
 
-    // --- ICMP telemetry: echo-request only, never for allowed/blocked sources ---
+    // --- ICMP sweep: echo requests to many addresses; monitoring stays quiet ---
     {
         drain();
         PktOpts echo; echo.proto = 1; echo.src = "198.51.100.5"; echo.icmp_type = 8;
         check(run(prog_fd, make_pkt(echo)) == kXdpPass, "ICMP echo request: XDP_PASS");
+        for (int i = 0; i < 30; i++) run(prog_fd, make_pkt(echo));
         drain();
-        check(sink.count_icmp == 1, "ICMP echo request: one event emitted");
+        check(sink.by_reason[REASON_ICMPSWEEP] == 0 && sink.count_icmp == 0,
+              "31 pings to one address (monitoring): no event");
+
+        PktOpts mon = echo; mon.src = "198.51.100.15";
+        const char* three[] = {"10.0.0.1", "10.0.0.2", "10.0.0.3"};
+        for (int round = 0; round < 10; round++)
+            for (const char* d : three) { mon.dst = d; run(prog_fd, make_pkt(mon)); }
+        drain();
+        check(sink.by_reason[REASON_ICMPSWEEP] == 0, "pings to the same 3 addresses, 10 rounds: no event");
+
+        PktOpts sweep = echo; sweep.src = "198.51.100.16";
+        std::vector<std::string> hosts;
+        for (int h = 1; h <= 20; h++) hosts.push_back("203.0.113." + std::to_string(h));
+        for (const auto& h : hosts) { sweep.dst = h.c_str(); run(prog_fd, make_pkt(sweep)); }
+        drain();
+        check(sink.by_reason[REASON_ICMPSWEEP] == 1, "echo requests to 20 addresses: exactly one ICMP sweep event");
+        check(sink.last_src[REASON_ICMPSWEEP] == ip_key("198.51.100.16"), "ICMP sweep event names the sweeping source");
 
         PktOpts reply = echo; reply.src = "198.51.100.6"; reply.icmp_type = 0;
         PktOpts unreach = echo; unreach.src = "198.51.100.7"; unreach.icmp_type = 3;
-        run(prog_fd, make_pkt(reply));
-        run(prog_fd, make_pkt(unreach));
+        for (const auto& h : hosts) {
+            reply.dst = h.c_str(); unreach.dst = h.c_str();
+            run(prog_fd, make_pkt(reply));
+            run(prog_fd, make_pkt(unreach));
+        }
         drain();
-        check(sink.count_icmp == 0, "ICMP echo reply / dest-unreachable: no event (not probing)");
+        check(sink.by_reason[REASON_ICMPSWEEP] == 0, "echo replies / dest-unreachable to 20 addresses: no event (not probing)");
 
         std::uint32_t kb = ip_key("198.51.100.8");
         block_record rec{};
         bpf_map_update_elem(blocked_fd, &kb, &rec, BPF_ANY);
         PktOpts blocked = echo; blocked.src = "198.51.100.8";
         check(run(prog_fd, make_pkt(blocked)) == kXdpDrop, "ICMP from blocked source: XDP_DROP");
+        for (const auto& h : hosts) { blocked.dst = h.c_str(); run(prog_fd, make_pkt(blocked)); }
         drain();
-        check(sink.count_icmp == 0, "ICMP from blocked source: no ICMP event");
+        check(sink.by_reason[REASON_ICMPSWEEP] == 0, "sweep from a blocked source: no event");
         bpf_map_delete_elem(blocked_fd, &kb);
 
         std::uint32_t ka = ip_key("198.51.100.9");
         std::uint8_t one = 1;
         bpf_map_update_elem(allowed_fd, &ka, &one, BPF_ANY);
         PktOpts allowed = echo; allowed.src = "198.51.100.9";
-        run(prog_fd, make_pkt(allowed));
+        for (const auto& h : hosts) { allowed.dst = h.c_str(); run(prog_fd, make_pkt(allowed)); }
         drain();
-        check(sink.count_icmp == 0, "ICMP from allowlisted source: no ICMP event");
+        check(sink.by_reason[REASON_ICMPSWEEP] == 0, "sweep from an allowlisted source: no event");
         bpf_map_delete_elem(allowed_fd, &ka);
     }
 
@@ -482,6 +521,115 @@ int main() {
         scans = ss.n;
         check(scans == 1, "SYNs to 20 distinct ports from one source: exactly one PORTSCAN event");
     }
+    // --- stealth scans (FIN / NULL / XMAS) count as port scans ---
+    {
+        struct { const char* name; std::uint8_t flags; const char* src; } kinds[] = {
+            {"FIN", 0x01, "198.51.100.30"}, {"NULL", 0x00, "198.51.100.31"}, {"XMAS", 0x29, "198.51.100.32"},
+            {"SYN+FIN", 0x03, "198.51.100.33"}};
+        for (const auto& k : kinds) {
+            drain();
+            PktOpts o; o.src = k.src; o.tcp_flags = k.flags;
+            for (int port = 1; port <= 15; port++) {
+                o.dport = static_cast<std::uint16_t>(port);
+                run(prog_fd, make_pkt(o));
+            }
+            drain();
+            check(sink.by_reason[REASON_PORTSCAN] == 1 && (sink.last_detail[REASON_PORTSCAN] & SCAN_KIND_STEALTH),
+                  std::string(k.name) + " probes to 15 ports: one PORTSCAN event marked stealth");
+        }
+        // packets of real connections never count, however many ports
+        drain();
+        PktOpts est; est.src = "198.51.100.34";
+        std::uint8_t real_flags[] = {0x10 /*ACK*/, 0x18 /*PSH+ACK*/, 0x11 /*FIN+ACK*/, 0x04 /*RST*/, 0x14 /*RST+ACK*/, 0x12 /*SYN+ACK*/};
+        for (std::uint8_t f : real_flags) {
+            est.tcp_flags = f;
+            for (int port = 1; port <= 20; port++) { est.dport = static_cast<std::uint16_t>(port); run(prog_fd, make_pkt(est)); }
+        }
+        drain();
+        check(sink.by_reason[REASON_PORTSCAN] == 0, "ACK / PSH+ACK / FIN+ACK / RST / SYN+ACK to 20 ports: no scan event");
+    }
+
+    // --- UDP scans; replies to this host's own queries never count ---
+    {
+        drain();
+        PktOpts u; u.src = "198.51.100.40"; u.proto = 17; u.sport = 40123;
+        for (int port = 1; port <= 15; port++) { u.dport = static_cast<std::uint16_t>(port * 7); run(prog_fd, make_pkt(u)); }
+        drain();
+        check(sink.by_reason[REASON_PORTSCAN] == 1 && (sink.last_detail[REASON_PORTSCAN] & SCAN_KIND_UDP),
+              "UDP to 15 ports: one PORTSCAN event marked UDP");
+
+        PktOpts reply; reply.src = "198.51.100.41"; reply.proto = 17; reply.sport = 53;
+        for (int i = 0; i < 300; i++) { reply.dport = static_cast<std::uint16_t>(33000 + i * 17); run(prog_fd, make_pkt(reply)); }
+        drain();
+        check(sink.by_reason[REASON_PORTSCAN] == 0 && sink.by_reason[REASON_UDPFLOOD] == 0,
+              "300 DNS replies to ephemeral ports: no scan or flood event");
+
+        PktOpts dns; dns.src = "198.51.100.42"; dns.proto = 17; dns.dport = 53;
+        for (int i = 0; i < 100; i++) { dns.sport = static_cast<std::uint16_t>(40000 + i); run(prog_fd, make_pkt(dns)); }
+        drain();
+        check(sink.by_reason[REASON_PORTSCAN] == 0, "100 DNS queries to port 53: no scan event");
+    }
+
+    // --- slow scan: one new port per probe stays under the 5 s count but
+    //     reaches the 60 s one (limits[LIMIT_SCAN_FAST] raised to emulate pacing) ---
+    {
+        std::uint32_t fast_idx = LIMIT_SCAN_FAST, big = 1000;
+        bpf_map_update_elem(limits_fd, &fast_idx, &big, BPF_ANY);
+        drain();
+        PktOpts o; o.src = "198.51.100.43";
+        for (int port = 1; port <= 25; port++) { o.dport = static_cast<std::uint16_t>(1000 + port); run(prog_fd, make_pkt(o)); }
+        drain();
+        check(sink.by_reason[REASON_PORTSCAN] == 1 && (sink.last_detail[REASON_PORTSCAN] & SCAN_SLOW),
+              "25 ports with the fast threshold out of reach: one PORTSCAN event marked slow");
+        std::uint32_t zero_v = 0;
+        bpf_map_update_elem(limits_fd, &fast_idx, &zero_v, BPF_ANY);
+    }
+
+    // --- per-source UDP flood: one alert on crossing, nothing dropped ---
+    {
+        drain();
+        PktOpts u; u.src = "198.51.100.50"; u.proto = 17; u.dport = 53;
+        bool all_pass = true;
+        for (int i = 0; i < 600; i++) all_pass = all_pass && run(prog_fd, make_pkt(u)) == kXdpPass;
+        drain();
+        check(all_pass, "600 UDP packets from one source: all XDP_PASS (alert only)");
+        check(sink.by_reason[REASON_UDPFLOOD] == 1, "600 UDP packets in one second: exactly one UDP flood event");
+    }
+
+    // --- SYN flood: an event when a source first goes over the limit ---
+    {
+        std::uint32_t zero = 0, lim3 = 3, unset = 0;
+        bpf_map_update_elem(limits_fd, &zero, &lim3, BPF_ANY);
+        drain();
+        PktOpts o; o.src = "198.51.100.60";
+        for (int i = 0; i < 10; i++) run(prog_fd, make_pkt(o));
+        drain();
+        check(sink.by_reason[REASON_RATELIMIT] == 1, "10 SYNs with limit 3: one rate-limit event (first excess)");
+        bpf_map_update_elem(limits_fd, &zero, &unset, BPF_ANY);
+    }
+
+    // --- flood totals for the engine's surge detector ---
+    {
+        int surge_fd = bpf_object__find_map_fd_by_name(obj, "surge");
+        std::vector<surge_counter> before(ncpus), after(ncpus);
+        std::uint32_t k0 = 0;
+        bpf_map_lookup_elem(surge_fd, &k0, before.data());
+        PktOpts s1; s1.src = "198.51.100.70";
+        PktOpts u1; u1.src = "198.51.100.71"; u1.proto = 17; u1.dport = 161;
+        PktOpts r1; r1.src = "198.51.100.72"; r1.proto = 17; r1.sport = 123; r1.dport = 40000;
+        for (int i = 0; i < 5; i++) { run(prog_fd, make_pkt(s1)); run(prog_fd, make_pkt(u1)); run(prog_fd, make_pkt(r1)); }
+        bpf_map_lookup_elem(surge_fd, &k0, after.data());
+        std::uint64_t dsyn = 0, dudp = 0;
+        bool named = false;
+        for (int c = 0; c < ncpus; c++) {
+            dsyn += after[c].syn - before[c].syn;
+            dudp += after[c].udp - before[c].udp;
+            named = named || after[c].last_udp_src == ip_key("198.51.100.71");
+        }
+        check(dsyn == 5 && dudp == 5, "surge counters: 5 SYNs and 5 UDP counted, replies to ephemeral ports not");
+        check(named, "surge counters keep a recent UDP source");
+    }
+
     ring_buffer__free(rb);
 
     bpf_object__close(obj);

@@ -234,7 +234,8 @@ long long scalar(const std::string& path, const std::string& sql) {
 void exec(const std::string& path, const std::string& sql) {
     sqlite3* db = nullptr;
     sqlite3_open(path.c_str(), &db);
-    sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr);
+    sqlite3_busy_timeout(db, 5000);  // the Storage writer thread may hold the lock
+    ASSERT_EQ(sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr), SQLITE_OK) << sql;
     sqlite3_close(db);
 }
 Event ev(const std::string& ip, int64_t ms) {
@@ -296,6 +297,7 @@ TEST(StorageRetention, PruneKeepsActiveDecisionsAndRecentHistory) {
     s.insert_decision({"8.8.8.8", "block", "expired", "R", now / 1000 - 10, 60, "local"});
     s.insert_decision({"9.9.9.9", "block", "superseded", "R", 0, 0, "local"});
     s.insert_decision({"9.9.9.9", "unblock", "manual", "", 0, 0, "local"});
+    s.flush();  // nothing queued may land after the UPDATE below
     exec(path, "UPDATE decisions SET ts_ms = " + std::to_string(now - 30 * day));  // all old
     RetentionPolicy r;
     r.events_ms = day;

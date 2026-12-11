@@ -54,6 +54,7 @@
 #include "logger.h"
 #include "http_events.h"
 #include "dns_events.h"
+#include "surge_detector.h"
 #include "log_parser.h"
 #include "event_time.h"
 #include "text_util.h"
@@ -379,6 +380,12 @@ public:
         events_fd_      = open_pinned("events");
         limits_fd_      = open_pinned("limits");
         proto_stats_fd_ = open_pinned("proto_stats");
+        surge_fd_       = open_pinned("surge");
+        if (surge_fd_ < 0) {
+            log_warn("the loaded XDP program has no 'surge' map - it is older than this engine. "
+                     "Flood totals, UDP scans and ICMP sweeps need the new one: sudo ./bouncer-xdp cleanup " +
+                     ifname + ", then start bouncer-xdp again");
+        }
 
         set_limit(200);
     }
@@ -388,6 +395,7 @@ public:
     int stats_fd() const { return stats_fd_; }
     int events_fd() const { return events_fd_; }
     int proto_stats_fd() const { return proto_stats_fd_; }
+    int surge_fd() const { return surge_fd_; }
     std::string get_ifname() const { return ifname_; }
     int get_limit() const { return limit_; }
 
@@ -408,7 +416,7 @@ private:
     // No bpf_object/bpf_link members anymore: all fds below come from
     // bpf_obj_get() on bouncer-xdp's pins, which outlive this process
     // regardless of whether engine holds them open.
-    int allowed_fd_{-1}, blocked_fd_{-1}, stats_fd_{-1}, events_fd_{-1}, limits_fd_{-1}, proto_stats_fd_{-1};
+    int allowed_fd_{-1}, blocked_fd_{-1}, stats_fd_{-1}, events_fd_{-1}, limits_fd_{-1}, proto_stats_fd_{-1}, surge_fd_{-1};
     int limit_{200};
 };
 
@@ -543,7 +551,7 @@ int main(int argc, char** argv) {
     std::cout << std::unitbuf;
 
     if (argc < 2) {
-        std::cerr << "Usage: sudo " << argv[0] << " <iface> [--enforce] [--allow IP]... [--never-block IP]... [--auth-log P|journald] [--access-log P] [--dns-log P] [--state-dir D] [--log-level L] [--log-format text|json]\n";
+        std::cerr << "Usage: sudo " << argv[0] << " <iface> [--enforce] [--allow IP]... [--never-block IP]... [--auth-log P|journald] [--access-log P] [--dns-log P] [--surge-min-syn N] [--surge-min-udp N] [--state-dir D] [--log-level L] [--log-format text|json]\n";
         std::cerr << "       sudo " << argv[0] << " cleanup <iface>\n";
         std::cerr << "       sudo " << argv[0] << " reset\n";
         std::cerr << "       sudo " << argv[0] << " report\n";
@@ -601,6 +609,8 @@ int main(int argc, char** argv) {
     std::string state_dir = "state";
     std::string access_log = "/var/log/nginx/access.log";
     std::string dns_log;  // optional: --dns-log
+    // Floor for a flood from many sources to count (packets/s, all sources).
+    double surge_min_syn_pps = 500, surge_min_udp_pps = 250;
 
     use_color = isatty(STDOUT_FILENO);
     xlog::Level log_level = xlog::Level::Info;
@@ -640,6 +650,10 @@ int main(int argc, char** argv) {
             access_log = argv[++i];
         } else if (arg == "--dns-log" && i + 1 < argc) {
             dns_log = argv[++i];
+        } else if (arg == "--surge-min-syn" && i + 1 < argc) {
+            surge_min_syn_pps = std::stod(argv[++i]);
+        } else if (arg == "--surge-min-udp" && i + 1 < argc) {
+            surge_min_udp_pps = std::stod(argv[++i]);
         } else {
             std::cerr << "error: unknown option " << arg << " (run without arguments for usage)\n";
             return 1;
@@ -901,16 +915,25 @@ int main(int argc, char** argv) {
             xlog::Fields ef = {{"ip", e.src_ip}, {"type", e.type}, {"user", e.user}, {"detail", e.detail},
                                {"event_ts", e.ts_iso}};
             if (e.type == "ssh_failed") {
-                print_log("[AUTH]", "SSH failure from " + e.src_ip + " (" + e.user + ")", "\x1b[33m", ef);
+                print_log("[AUTH]", "SSH failure from " + e.src_ip + " (" + e.user + (e.detail.empty() ? "" : ", " + e.detail) + ")",
+                          "\x1b[33m", ef);
             } else if (e.type == "ssh_invalid_user" || e.type == "ssh_max_auth") {
                 print_log("[AUTH]", e.type + " from " + e.src_ip + " (" + e.user + ")", "\x1b[33m", ef);
             } else if (e.type == "port_scan") {
-                print_log("[SCAN]", "Port scan from " + e.src_ip, "\x1b[33m", ef);
+                print_log("[SCAN]", "Port scan from " + e.src_ip + (e.detail.empty() ? "" : " (" + e.detail + ")"),
+                          "\x1b[33m", ef);
+            } else if (e.type == "icmp_sweep") {
+                print_log("[SCAN]", "ICMP sweep from " + e.src_ip + " (" + e.detail + ")", "\x1b[33m", ef);
+            } else if (e.type == "udp_flood" || e.type == "traffic_surge") {
+                print_log("[FLOOD]", (e.type == "udp_flood" ? "UDP flood from " : "Traffic surge, e.g. from ") +
+                                         e.src_ip + " (" + e.detail + ")",
+                          "\x1b[33m", ef);
             } else if (e.type.find("http_") == 0) {
                 print_log("[WEB]", e.type + " from " + e.src_ip + (e.detail.empty() ? "" : " (" + e.detail + ")"),
                           "\x1b[33m", ef);
             } else if (e.type == "rate_limit_exceeded") {
-                print_log("[FLOOD]", "SYN rate limit exceeded from " + e.src_ip, "\x1b[33m", ef);
+                print_log("[FLOOD]", "SYN rate limit exceeded from " + e.src_ip + (e.detail.empty() ? "" : " (" + e.detail + ")"),
+                          "\x1b[33m", ef);
             } else {
                 xlog::debug("EVENT", e.type + " from " + e.src_ip, ef);
             }
@@ -936,7 +959,7 @@ int main(int argc, char** argv) {
         }
 
         auto handle_event = [](void* ctx, void* data, size_t size) -> int {
-            if (size < sizeof(drop_event)) return 0;
+            if (size < offsetof(drop_event, detail)) return 0;
             auto* d = static_cast<const drop_event*>(data);
             if (d->reason == REASON_BLOCKLIST || d->reason == REASON_RATELIMIT) {
                 static std::unordered_map<uint64_t, uint64_t> last_emit_ns;
@@ -956,10 +979,30 @@ int main(int argc, char** argv) {
             e.event_time_ms = evtime::now_ms();
             e.ts_iso = evtime::to_iso(e.event_time_ms);
             e.source = "xdp";
-            if (d->reason == REASON_RATELIMIT) e.type = "rate_limit_exceeded";
-            else if (d->reason == REASON_PORTSCAN) e.type = "port_scan";
-            else if (d->reason == REASON_ICMP) e.type = "icmp_seen";
-            else e.type = "xdp_drop";
+            const uint32_t detail = size >= sizeof(drop_event) ? d->detail : 0;
+            if (d->reason == REASON_RATELIMIT) {
+                e.type = "rate_limit_exceeded";
+                e.detail = "SYN " + std::to_string(d->total_hits) + "/s";
+            } else if (d->reason == REASON_PORTSCAN) {
+                e.type = "port_scan";
+                std::string kinds;
+                auto add = [&](const char* k) { kinds += (kinds.empty() ? "" : "+") + std::string(k); };
+                if (detail & SCAN_KIND_SYN) add("SYN");
+                if (detail & SCAN_KIND_STEALTH) add("FIN/NULL/XMAS");
+                if (detail & SCAN_KIND_UDP) add("UDP");
+                e.detail = kinds + ", " + std::to_string(d->total_hits) + " ports" +
+                           ((detail & SCAN_SLOW) ? " in 60 s (slow)" : " in 5 s");
+            } else if (d->reason == REASON_UDPFLOOD) {
+                e.type = "udp_flood";
+                e.detail = "UDP " + std::to_string(d->total_hits) + "/s";
+            } else if (d->reason == REASON_ICMPSWEEP) {
+                e.type = "icmp_sweep";
+                e.detail = std::to_string(d->total_hits) + " addresses pinged";
+            } else if (d->reason == REASON_ICMP) {
+                e.type = "icmp_seen";
+            } else {
+                e.type = "xdp_drop";
+            }
             e.src_ip = ip_to_string(d->src_ip);
             e.severity = 4;
             (*on_event_ptr)(e);
@@ -990,6 +1033,57 @@ int main(int argc, char** argv) {
 
         uint64_t last_dropped = 0;
         
+        // Flood totals (struct surge_counter per CPU), once a second: floods
+        // from many forged sources that no per-source counter can see.
+        std::jthread surge_poller{[&](std::stop_token st) {
+            const int fd = engine.surge_fd();
+            if (fd < 0) return;
+            const int ncpu = libbpf_num_possible_cpus();
+            if (ncpu <= 0) return;
+            std::vector<surge_counter> now_vals(static_cast<std::size_t>(ncpu)), prev(static_cast<std::size_t>(ncpu));
+            SurgeDetector syn_surge({surge_min_syn_pps, 4.0, 0.05, 30}), udp_surge({surge_min_udp_pps, 4.0, 0.05, 30});
+            std::uint32_t zero = 0;
+            bool have_prev = false;
+            auto last = std::chrono::steady_clock::now();
+            while (!st.stop_requested()) {
+                std::mutex m;
+                std::unique_lock lk(m);
+                if (std::condition_variable_any().wait_for(lk, st, 1s, [] { return false; })) break;
+                if (bpf_map_lookup_elem(fd, &zero, now_vals.data()) != 0) continue;
+                auto t = std::chrono::steady_clock::now();
+                double secs = std::chrono::duration<double>(t - last).count();
+                last = t;
+                if (have_prev && secs > 0.2) {
+                    std::uint64_t dsyn = 0, dudp = 0, best_syn = 0, best_udp = 0;
+                    std::uint32_t syn_src = 0, udp_src = 0;
+                    for (int c = 0; c < ncpu; c++) {
+                        std::uint64_t s = now_vals[c].syn - prev[c].syn, u = now_vals[c].udp - prev[c].udp;
+                        dsyn += s;
+                        dudp += u;
+                        if (s > best_syn) { best_syn = s; syn_src = now_vals[c].last_syn_src; }
+                        if (u > best_udp) { best_udp = u; udp_src = now_vals[c].last_udp_src; }
+                    }
+                    auto report = [&](const char* what, double pps, double usual, std::uint32_t src) {
+                        Event e;
+                        e.event_time_ms = evtime::now_ms();
+                        e.ts_iso = evtime::to_iso(e.event_time_ms);
+                        e.source = "xdp";
+                        e.type = "traffic_surge";
+                        e.src_ip = ip_to_string(src);  // one recent source, to have something to name
+                        e.detail = std::string(what) + " " + std::to_string(static_cast<long>(pps)) + "/s (usual " +
+                                   std::to_string(static_cast<long>(usual)) + "/s)";
+                        e.severity = 4;
+                        on_event(e);
+                    };
+                    double syn_pps = dsyn / secs, udp_pps = dudp / secs;
+                    if (auto usual = syn_surge.update(syn_pps); usual && syn_src) report("SYN", syn_pps, *usual, syn_src);
+                    if (auto usual = udp_surge.update(udp_pps); usual && udp_src) report("UDP", udp_pps, *usual, udp_src);
+                }
+                prev.swap(now_vals);
+                have_prev = true;
+            }
+        }};
+
         std::jthread metrics_poller{[&](std::stop_token st) {
             while (!st.stop_requested()) {
                 std::mutex m; std::unique_lock lk(m);

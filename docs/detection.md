@@ -239,7 +239,9 @@ that (`http_classifier.h`):
   directories. One `../` (a relative link) is not flagged.
 - `http_scanner`: the User-Agent matches `HTTP_SCANNER`'s patterns.
 - `http_request`: every request (not stored), for `HTTP_RECON` (20+
-  different 404 paths per minute) and `HTTP_FLOOD` (300+ requests in 10 s).
+  different 404 paths per minute), `HTTP_FLOOD` (300+ requests in 10 s
+  from one source) and `HTTP_FLOOD_DISTRIBUTED` (300+ requests to one path
+  in 10 s, from any number of sources).
 - `http_anomaly`: points for double encoding, overlong UTF-8, NUL, unusual
   methods, no User-Agent and the like; `HTTP_ANOMALY` alerts at 15 per
   source per minute.
@@ -247,6 +249,33 @@ that (`http_classifier.h`):
 `patterns:` on an http_* rule add RE2 matches on the decoded path, query
 (and User-Agent for SQLi and scanners). POST bodies are not in access logs,
 so injections sent only in a body are not seen.
+
+## Kernel-side detection (xdp_prog.bpf.c)
+
+The XDP program sees every packet before the kernel's network stack. What
+it detects comes from single packets with no handshake, so the source can
+be forged: these rules alert and never block.
+
+| rule | what the XDP program counts |
+|---|---|
+| `PORT_SCAN` | per source, different (protocol, port) pairs probed: 10+ in 5 s, or 20+ in 60 s for slow scans. Probes are SYN-only packets, stealth TCP (FIN, NULL, XMAS, SYN+FIN, SYN+RST - flag combinations no real connection uses) and UDP to ports below 32768. The alert's detail says which kinds. |
+| `ICMP_SWEEP` | echo requests to 5+ different addresses from one source in 60 s (monitoring pings the same few) |
+| `SYN_FLOOD` | a source over the SYN rate limit (200/s); the excess is dropped |
+| `UDP_FLOOD` | a source over 250 UDP packets/s to ports below 32768; alert only |
+| `TRAFFIC_SURGE` | total SYN or UDP rate over a floor (`--surge-min-syn` 500, `--surge-min-udp` 250 per second) and 4x its usual level: a flood from many addresses |
+
+UDP to ports 32768 and up (Linux's client port range) is treated as a reply
+to this host's own traffic (DNS, NTP, QUIC answers) and never counted. The
+"usual" level for `TRAFFIC_SURGE` is the median of the first 30 seconds,
+then a slow average of the quiet seconds, so a busy server's normal load
+raises the bar and a long flood isn't learned as normal.
+
+The `limits` map holds the kernel thresholds (index: SYN drop rate, UDP
+alert rate, fast and slow scan ports); 0 keeps the default.
+
+After upgrading, restart bouncer-xdp so the new program is loaded:
+`sudo ./bouncer-xdp cleanup <iface>`, then start it again. The engine
+warns if the loaded program is older than itself.
 
 ## SSH and DNS behaviour rules
 

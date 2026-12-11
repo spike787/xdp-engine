@@ -77,3 +77,22 @@ DNS_TUNNEL:
   - step: enrich
   - step: notify
   - step: record
+
+SYN_FLOOD:
+  - step: enrich
+  - step: notify
+  - step: record
+
+UDP_FLOOD:
+  - step: enrich
+  - step: notify
+  - step: record
+
+TRAFFIC_SURGE:
+  - step: notify
+  - step: record
+
+HTTP_FLOOD_DISTRIBUTED:
+  - step: enrich
+  - step: notify
+  - step: record
