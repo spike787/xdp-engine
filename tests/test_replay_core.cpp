@@ -175,7 +175,7 @@ TEST(ReplayCoreTest, HttpSourceWithoutClassifierEmitsNothing) {
 TEST(ReplayCoreTest, LineWithUnparsableIpIsMatchedButNotEmitted) {
     // A field-capture pattern that can pull out something ip-shaped-ish but
     // not a valid IPv4 address (parse_ipv4 should reject it), exercising the
-    // ip_it == end() / !parse_ipv4(...) guard in replay_lines.
+    // ip_it == end() / !canonical_addr(...) guard in replay_lines.
     std::string parser_yaml = R"YAML(
 name: test-bogus-ip
 source: ssh_log

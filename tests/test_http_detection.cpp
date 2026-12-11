@@ -465,3 +465,45 @@ TEST(KernelRules, SynAndUdpSurgesHaveSeparateCooldowns) {
     EXPECT_EQ(rules.process(surge("UDP", T + 30000)).size(), 0u);   // same kind, within the cooldown
     EXPECT_EQ(rules.process(surge("SYN", T + 60000)).size(), 1u);   // the other kind isn't muted
 }
+
+// ---------------- IPv6 through the user-space pipeline ----------------
+TEST(Ipv6Pipeline, SshNginxAndDnsLinesGiveCanonicalSources) {
+    LogParser ssh("parsers/s01-parse/ssh-auth.yaml");
+    ParsedLine pl;
+    ASSERT_TRUE(ssh.parse_line("2026-12-10T17:00:00+0000 host sshd[42]: Failed password for root from "
+                               "2001:DB8:0:0::7 port 50122 ssh2",
+                               pl));
+    EXPECT_EQ(event_from_typed_line(pl, "ssh_log", 0).src_ip, "2001:db8::7");
+    // An IPv4 client on a dual-stack socket is logged as ::ffff:a.b.c.d;
+    // it must count as the same source as plain a.b.c.d.
+    ASSERT_TRUE(ssh.parse_line("2026-12-10T17:00:00+0000 host sshd[42]: Invalid user bob from ::ffff:198.51.100.4 "
+                               "port 50122",
+                               pl));
+    EXPECT_EQ(event_from_typed_line(pl, "ssh_log", 0).src_ip, "198.51.100.4");
+
+    LogParser web("parsers/s01-parse/nginx-access.yaml");
+    ASSERT_TRUE(web.parse_line("2001:db8:0:1::20 - - [10/Dec/2026:17:09:34 +0000] \"GET /../../etc/passwd HTTP/1.1\" "
+                               "404 0 \"-\" \"curl/8.0\"",
+                               pl));
+    auto events = http_events_from_line(pl, classifier(), "http_log", 0);
+    ASSERT_FALSE(events.empty());
+    for (const auto& e : events) EXPECT_EQ(e.src_ip, "2001:db8:0:1::20");
+
+    LogParser dns("parsers/s01-parse/dns-query.yaml");
+    ASSERT_TRUE(dns.parse_line("2026-12-10T23:14:58+0530 query[16] a.example.net from 2001:db8::53#51347", pl));
+    EXPECT_EQ(dns_event_from_line(pl, "dns_log", 0).src_ip, "2001:db8::53");
+}
+
+TEST(Ipv6Pipeline, RulesFireForIpv6SourcesAndKernelPrefixes) {
+    auto re = engine_with(
+        "- {name: B, type: threshold, match_type: ssh_failed, threshold: 3, window_seconds: 60,"
+        " severity: high, action: block, block_seconds: 60}\n");
+    std::size_t alerts = 0;
+    for (int i = 0; i < 3; i++) alerts += re->process(ev("ssh_failed", "2001:db8::9", T + i * 1000)).size();
+    EXPECT_EQ(alerts, 1u);
+    // Kernel IPv6 events name the source /64.
+    alerts = 0;
+    for (int i = 0; i < 3; i++) alerts += re->process(ev("ssh_failed", "2001:db8:1:2::/64", T + i * 1000)).size();
+    EXPECT_EQ(alerts, 1u);
+    EXPECT_TRUE(re->process(ev("ssh_failed", "not-an-address", T)).empty());
+}

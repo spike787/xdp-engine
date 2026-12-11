@@ -98,6 +98,26 @@ inline std::string format_addr(const addr16& a, bool prefix64 = false) {
     return format(k);
 }
 
+// A single address (no range) in canonical text, or nullopt: what an
+// event's source must be. "::ffff:1.2.3.4" and "1.2.3.4" both give
+// "1.2.3.4", so the same client is one key whichever way it was logged.
+inline std::optional<std::string> canonical_addr(const std::string& text) {
+    if (text.find('/') != std::string::npos) return std::nullopt;
+    auto k = parse(text);
+    if (!k) return std::nullopt;
+    return format(*k);
+}
+
+// Does range `outer` contain address or range `inner`?
+inline bool contains(const lpm_key& outer, const lpm_key& inner) {
+    if (inner.prefixlen < outer.prefixlen) return false;
+    addr16 a{}, b{};
+    std::memcpy(a.w, outer.addr, 16);
+    std::memcpy(b.w, inner.addr, 16);
+    mask(b, outer.prefixlen);
+    return std::memcmp(a.w, b.w, 16) == 0;
+}
+
 // Canonical text for anything parse() accepts, or nullopt.
 inline std::optional<std::string> canonical(const std::string& text) {
     auto k = parse(text);

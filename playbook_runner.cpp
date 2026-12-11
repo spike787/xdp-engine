@@ -8,11 +8,26 @@
 #include <iostream>
 #include <stdexcept>
 
-#include <arpa/inet.h>
+#include "addr_prefix.h"
 
-static bool is_valid_ip_pr(const std::string& ip) {
-    struct in_addr addr;
-    return inet_pton(AF_INET, ip.c_str(), &addr) == 1;
+// Exact addresses go in a map; ranges ("203.0.113.0/24", "2001:db8::/32")
+// in a short list checked in order. Either family.
+void PlaybookRunner::add_known(const std::string& text, const std::string& label) {
+    auto k = addrpfx::parse(text);
+    if (!k) return;
+    if (k->prefixlen == 128) known_ips_[addrpfx::format(*k)] = label;
+    else known_ranges_.emplace_back(*k, label);
+}
+
+std::string PlaybookRunner::label_for(const std::string& src) const {
+    auto it = known_ips_.find(src);
+    if (it != known_ips_.end()) return it->second;
+    auto k = addrpfx::parse(src);
+    if (!k) return "unknown";
+    for (const auto& [range, label] : known_ranges_) {
+        if (addrpfx::contains(range, *k)) return label;
+    }
+    return "unknown";
 }
 
 PlaybookRunner::PlaybookRunner(const std::string& yaml_path, const std::string& known_ips_path,
@@ -29,7 +44,7 @@ PlaybookRunner::PlaybookRunner(const std::string& yaml_path, const std::string& 
         std::istringstream iss(line);
         std::string ip, label;
         if (iss >> ip >> label) {
-            if (is_valid_ip_pr(ip)) known_ips_[ip] = label;
+            add_known(ip, label);
         }
     }
     
@@ -42,9 +57,7 @@ PlaybookRunner::PlaybookRunner(const std::string& yaml_path, const std::string& 
             line.erase(line.find_last_not_of(" \t\r\n") + 1);
             if (line.empty() || line[0] == '#') continue;
             
-            if (is_valid_ip_pr(line)) {
-                known_ips_[line] = "in_public_blocklist";
-            }
+            add_known(line, "in_public_blocklist");
         }
     }
 
@@ -143,12 +156,7 @@ void PlaybookRunner::execute(Alert& alert) {
         std::string result = "ok";
         
         if (step == "enrich") {
-            auto label_it = known_ips_.find(alert.src_ip);
-            if (label_it != known_ips_.end()) {
-                alert.label = label_it->second;
-            } else {
-                alert.label = "unknown";
-            }
+            alert.label = label_for(alert.src_ip);
         } else if (step == "block") {
             if (alert.action != "block") {
                 // rules.yaml says this rule only alerts (review F37).

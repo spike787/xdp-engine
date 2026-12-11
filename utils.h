@@ -15,9 +15,8 @@ inline std::optional<std::uint32_t> parse_ipv4(const std::string& text) {
 }
 
 // Dual-stack address parser + canonicalizer (docs/adr/0013-ipv6-proxy-blocking.md).
-// Unlike parse_ipv4() above (which stays IPv4-only, for the kernel-map-
-// keyed bouncers where that's a hard constraint - see ADR-0008's Known
-// gap), this accepts either family as text and returns a canonical string
+// Unlike parse_ipv4() above, this accepts either family as text and
+// returns a canonical string
 // form, so two different textual spellings of the same address (e.g. a
 // decision written as "2001:DB8::1" and a socket peer reported as
 // "2001:db8:0:0:0:0:0:1") compare equal as plain strings.
