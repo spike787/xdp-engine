@@ -583,7 +583,7 @@ int main(int argc, char** argv) {
     std::string access_log = "/var/log/nginx/access.log";
     std::string dns_log;  // optional: --dns-log
     // Floor for a flood from many sources to count (packets/s, all sources).
-    double surge_min_syn_pps = 500, surge_min_udp_pps = 250;
+    double surge_min_syn_pps = 300, surge_min_udp_pps = 250;
 
     use_color = isatty(STDOUT_FILENO);
     xlog::Level log_level = xlog::Level::Info;
@@ -1048,6 +1048,7 @@ int main(int argc, char** argv) {
                         e.ts_iso = evtime::to_iso(e.event_time_ms);
                         e.source = "xdp";
                         e.type = "traffic_surge";
+                        e.target = what;   // SYN or UDP: separate cooldowns (rules.yaml group_by: target)
                         e.src_ip = addrpfx::format_addr(src);  // one recent source, to have something to name
                         e.detail = std::string(what) + " " + std::to_string(static_cast<long>(pps)) + "/s (usual " +
                                    std::to_string(static_cast<long>(usual)) + "/s)";

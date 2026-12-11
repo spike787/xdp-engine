@@ -232,16 +232,16 @@
   spoofable: true
 
 # Total SYN or UDP rate, all sources together, jumped above both a floor
-# (--surge-min-syn 500 / --surge-min-udp 250 per second) and 4x its usual
+# (--surge-min-syn 300 / --surge-min-udp 250 per second) and 4x its usual
 # level: a flood spread over many (often forged) addresses. The source
 # named in the alert is just one recent sender.
 - name: TRAFFIC_SURGE
   type: threshold
   match_type: traffic_surge
-  group_by: global
+  group_by: target          # SYN and UDP surges are counted separately
   threshold: 1
   window_seconds: 60
-  cooldown_seconds: 300
+  cooldown_seconds: 120
   severity: high
   mitre: T1498.001
   action: alert

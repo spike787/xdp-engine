@@ -453,3 +453,15 @@ TEST(AddrPrefix, KernelKeyLayout) {
     std::memcpy(a.w, v6.addr, 16);
     EXPECT_EQ(addrpfx::format_addr(a, true), "2001:db8::/64");
 }
+
+TEST(KernelRules, SynAndUdpSurgesHaveSeparateCooldowns) {
+    RuleEngine rules("rules.yaml");
+    auto surge = [](const char* kind, int64_t t) {
+        Event e;
+        e.type = "traffic_surge"; e.src_ip = "198.19.209.7"; e.target = kind; e.event_time_ms = t; e.severity = 4;
+        return e;
+    };
+    EXPECT_EQ(rules.process(surge("UDP", T)).size(), 1u);
+    EXPECT_EQ(rules.process(surge("UDP", T + 30000)).size(), 0u);   // same kind, within the cooldown
+    EXPECT_EQ(rules.process(surge("SYN", T + 60000)).size(), 1u);   // the other kind isn't muted
+}
