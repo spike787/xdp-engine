@@ -915,7 +915,8 @@ int main(int argc, char** argv) {
             xlog::Fields ef = {{"ip", e.src_ip}, {"type", e.type}, {"user", e.user}, {"detail", e.detail},
                                {"event_ts", e.ts_iso}};
             if (e.type == "ssh_failed") {
-                print_log("[AUTH]", "SSH failure from " + e.src_ip + " (" + e.user + ")", "\x1b[33m", ef);
+                print_log("[AUTH]", "SSH failure from " + e.src_ip + " (" + e.user + (e.detail.empty() ? "" : ", " + e.detail) + ")",
+                          "\x1b[33m", ef);
             } else if (e.type == "ssh_invalid_user" || e.type == "ssh_max_auth") {
                 print_log("[AUTH]", e.type + " from " + e.src_ip + " (" + e.user + ")", "\x1b[33m", ef);
             } else if (e.type == "port_scan") {

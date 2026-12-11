@@ -25,7 +25,9 @@ Notifier::~Notifier() {
 void Notifier::notify(const Alert& alert) {
     // Console notifier always on
     xlog::info("NOTIFY", "Alert triggered: Rule=" + alert.rule + ", IP=" + alert.src_ip + ", Severity=" +
-                             alert.severity + ", BlockDuration=" + std::to_string(alert.block_seconds) + "s",
+                             alert.severity +
+                             (alert.action == "block" ? ", BlockDuration=" + std::to_string(alert.block_seconds) + "s"
+                                                      : ", alert only"),
                {{"rule", alert.rule}, {"ip", alert.src_ip}, {"severity", alert.severity}});
 
     if (webhook_url_.empty()) {
