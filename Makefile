@@ -27,7 +27,7 @@ xdp_prog.bpf.o: xdp_prog.bpf.c
 	$(CLANG) $(BPF_CFLAGS) -c $< -o $@
 
 # Stage 2: C++20 -> native executable, linked against libbpf and yaml-cpp
-engine: engine.cpp rule_engine.cpp rule_engine.h storage.cpp storage.h playbook_runner.cpp playbook_runner.h ban_guard.h notifier.cpp notifier.h http_detector.cpp http_detector.h http_classifier.h http_request.h http_events.h dns_events.h log_parser.h capdrop.h $(LIBINJ)
+engine: engine.cpp rule_engine.cpp rule_engine.h storage.cpp storage.h playbook_runner.cpp playbook_runner.h ban_guard.h notifier.cpp notifier.h http_detector.cpp http_detector.h http_classifier.h http_request.h http_events.h dns_events.h surge_detector.h common.h log_parser.h capdrop.h $(LIBINJ)
 	$(CXX) -std=c++20 -O2 -Wall -Wextra -pthread engine.cpp rule_engine.cpp storage.cpp playbook_runner.cpp notifier.cpp http_detector.cpp -o $@ -lbpf -lelf -lz -lyaml-cpp -lsqlite3 -lcurl $(DETECT_LIBS)
 
 engine-cli: engine-cli.cpp

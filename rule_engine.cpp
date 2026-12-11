@@ -24,7 +24,9 @@ const std::vector<std::string>& known_event_types() {
         // dns_events.h, one per DNS query (not stored)
         "dns_query",
         // XDP ring buffer (engine.cpp)
-        "port_scan", "icmp_seen", "rate_limit_exceeded", "xdp_drop",
+        "port_scan", "icmp_seen", "icmp_sweep", "udp_flood", "rate_limit_exceeded", "xdp_drop",
+        // engine.cpp surge poller: total SYN/UDP rate jumped (many sources)
+        "traffic_surge",
     };
     return types;
 }
@@ -206,8 +208,8 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
 }
 
 bool is_spoofable_event_type(const std::string& type) {
-    return type == "port_scan" || type == "icmp_seen" ||
-           type == "rate_limit_exceeded" || type == "xdp_drop";
+    return type == "port_scan" || type == "icmp_seen" || type == "icmp_sweep" || type == "udp_flood" ||
+           type == "traffic_surge" || type == "rate_limit_exceeded" || type == "xdp_drop";
 }
 
 // IP validation: NEVER trust logs when passing strings to a system

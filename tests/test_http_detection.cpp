@@ -362,3 +362,45 @@ TEST(DnsEvents, TunnelRuleCountsDistinctLongNamesPerSource) {
     for (int i = 0; i < 45; i++) alerts += feed("192.0.2.30", "mzxw6ytboi4dcmrq" + std::to_string(100000 + i * 7919) + "qq.t.example.org", i);
     EXPECT_EQ(alerts, 1u);
 }
+
+// ---------------- kernel-side: flood surge detector ----------------
+#include "../surge_detector.h"
+
+TEST(SurgeDetector, LearnsTheUsualRateAndFlagsJumps) {
+    SurgeDetector d({250, 4.0, 0.2, 30});
+    for (int i = 0; i < 60; i++) EXPECT_FALSE(d.update(40 + (i % 5)));  // normal: ~40/s
+    EXPECT_NEAR(d.usual(), 42, 3);
+    EXPECT_FALSE(d.update(200));   // under the floor (and learned from)
+    double before = d.usual();
+    EXPECT_TRUE(d.update(900));    // over the floor and 4x usual
+    // a long flood isn't learned as normal
+    for (int i = 0; i < 100; i++) EXPECT_TRUE(d.update(1200));
+    EXPECT_EQ(d.usual(), before);
+}
+
+TEST(SurgeDetector, BusyServerRaisesTheBar) {
+    SurgeDetector d({250, 4.0, 0.2, 30});
+    for (int i = 0; i < 100; i++) EXPECT_FALSE(d.update(3000));  // a busy server's normal load
+    EXPECT_FALSE(d.update(6000));                                 // 2x: still normal enough
+    EXPECT_TRUE(d.update(20000));
+}
+
+TEST(SurgeDetector, NothingDuringWarmup) {
+    SurgeDetector d({250, 4.0, 0.05, 30});
+    for (int i = 0; i < 30; i++) EXPECT_FALSE(d.update(i == 10 ? 50000 : 100));
+    EXPECT_TRUE(d.update(5000));
+}
+
+TEST(KernelRules, KernelSignalsAlertOnlyAndAreSpoofable) {
+    RuleEngine rules("rules.yaml");
+    for (const char* name : {"PORT_SCAN", "ICMP_SWEEP", "SYN_FLOOD", "UDP_FLOOD", "TRAFFIC_SURGE"}) {
+        bool found = false;
+        for (const auto& r : rules.get_rules()) {
+            if (r.name != name) continue;
+            found = true;
+            EXPECT_EQ(r.action, "alert") << name;
+            EXPECT_TRUE(r.spoofable) << name;
+        }
+        EXPECT_TRUE(found) << name;
+    }
+}
