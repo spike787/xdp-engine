@@ -55,6 +55,7 @@
 #include "http_events.h"
 #include "dns_events.h"
 #include "surge_detector.h"
+#include "addr_prefix.h"
 #include "log_parser.h"
 #include "event_time.h"
 #include "text_util.h"
@@ -171,115 +172,94 @@ using RingBufPtr = std::unique_ptr<struct ring_buffer, RingBufDeleter>;
 
 class BlockList {
 public:
-    // ADR-0002: blocked_fd here is opened read-only in spirit (engine never
-    // writes to it anymore) - it's only used by print_blocked() to report
-    // whether bouncer-xdp has actually applied a decision yet. allowed_fd is
-    // still writable: the allowlist isn't an enforcement decision, it's a
-    // safety rail engine itself needs to consult before even proposing a
-    // block (see block() below), so engine keeps owning it.
-    BlockList(int allowed_fd, int blocked_fd, int stats_fd, int proto_stats_fd, const std::unordered_set<std::uint32_t>& allow, Storage* storage = nullptr)
+    // ADR-0002: engine never writes blocked_ips (bouncer-xdp mirrors the
+    // decisions there); it only reads it for `list`. allowed_ips is the
+    // engine's own safety rail and it writes that directly. Both are LPM
+    // tries over 16-byte addresses (common.h), so entries can be single
+    // addresses or ranges, IPv4 or IPv6, given as text (addr_prefix.h).
+    BlockList(int allowed_fd, int blocked_fd, int stats_fd, int proto_stats_fd, const std::vector<std::string>& allow,
+              Storage* storage = nullptr)
     : allowed_fd_{allowed_fd}, blocked_fd_{blocked_fd}, stats_fd_{stats_fd}, proto_stats_fd_{proto_stats_fd}, storage_{storage},
       host_{[]{ char buf[256]; return gethostname(buf, sizeof(buf)) == 0 ? std::string(buf) : std::string("local"); }()} {
-        for (std::uint32_t ip : allow) {
-            allow_ip(ip);
-        }
+        for (const auto& a : allow) allow_entry(a);
     }
 
-    bool allow_ip(std::uint32_t ip) {
-        std::uint8_t dummy = 1;
-        if (map_update(allowed_fd_, ip, dummy)) {
-            print_log("[ALLOWED]", ip_to_string(ip));
-            return true;
+    // "1.2.3.4", "10.0.0.0/8", "2001:db8::1", "2001:db8::/48".
+    bool allow_entry(const std::string& text) {
+        auto k = addrpfx::parse(text);
+        if (!k) return false;
+        std::uint8_t one = 1;
+        if (bpf_map_update_elem(allowed_fd_, &*k, &one, BPF_ANY) != 0) return false;
+        print_log("[ALLOWED]", addrpfx::format(*k));
+        return true;
+    }
+
+    bool unallow_entry(const std::string& text) {
+        auto k = addrpfx::parse(text);
+        return k && bpf_map_delete_elem(allowed_fd_, &*k) == 0;
+    }
+
+    // Does any allowlist entry overlap this address or range? A block that
+    // would cover an allowed address is refused.
+    bool overlaps_allowlist(const std::string& text) const {
+        auto k = addrpfx::parse(text);
+        if (!k) return false;
+        lpm_key cur{}, next{};
+        bool have = false;
+        while (bpf_map_get_next_key(allowed_fd_, have ? &cur : nullptr, &next) == 0) {
+            unsigned common_bits = std::min(k->prefixlen, next.prefixlen);
+            addr16 a{}, b{};
+            std::memcpy(a.w, k->addr, 16);
+            std::memcpy(b.w, next.addr, 16);
+            addrpfx::mask(a, common_bits);
+            addrpfx::mask(b, common_bits);
+            if (std::memcmp(a.w, b.w, 16) == 0) return true;
+            cur = next;
+            have = true;
         }
         return false;
     }
 
-    bool unallow_ip(std::uint32_t ip) {
-        return bpf_map_delete_elem(allowed_fd_, &ip) == 0;
-    }
-
-    bool is_allowed(std::uint32_t ip) const {
-        std::uint8_t dummy = 0;
-        return (bpf_map_lookup_elem(allowed_fd_, &ip, &dummy) == 0);
-    }
-
-    // ADR-0002: this no longer touches the kernel map directly. It only
-    // writes the decision to storage - bouncer-xdp picks it up on its next
-    // poll of GET /decisions and applies it. Actual enforcement therefore
-    // lags this call by up to bouncer-xdp's poll interval (default 2s).
-    bool block(std::uint32_t ip, std::string_view reason, std::chrono::seconds duration = std::chrono::seconds(600), bool detect_only = false, bool manual = false) {
+    // ADR-0002: writes the decision to storage; bouncer-xdp picks it up on
+    // its next poll of GET /decisions (default every 2 s) and applies it.
+    bool block(const std::string& text, std::string_view reason, std::chrono::seconds duration = std::chrono::seconds(600),
+               bool detect_only = false, bool manual = false) {
         if (detect_only) return false;
-        if (is_allowed(ip)) {
-            log_warn("refusing to block allow-listed " + ip_to_string(ip));
+        auto canon = addrpfx::canonical(text);
+        if (!canon) {
+            log_warn("not an address or range: " + text);
+            return false;
+        }
+        if (overlaps_allowlist(*canon)) {
+            log_warn("refusing to block " + *canon + ": it is, or covers, an allow-listed address");
             return false;
         }
         if (!storage_) {
-            log_warn("no storage attached - cannot persist block decision for " + ip_to_string(ip));
+            log_warn("no storage attached - cannot persist block decision for " + *canon);
             return false;
         }
-
         std::string label = manual ? "manual" : "automatic";
-        print_log("[BLOCKED]", ip_to_string(ip) + " ttl=" + std::to_string(duration.count()) + "s " + label +
+        print_log("[BLOCKED]", *canon + " ttl=" + std::to_string(duration.count()) + "s " + label +
                    " (decision recorded, bouncer-xdp will enforce)", "\x1b[31m",
-                  {{"ip", ip_to_string(ip)}, {"ttl", std::to_string(duration.count())}, {"kind", label}});
-
+                  {{"ip", *canon}, {"ttl", std::to_string(duration.count())}, {"kind", label}});
         long long expires_unix = (duration.count() > 0)
             ? static_cast<long long>(std::time(nullptr)) + duration.count()
             : 0;
-        storage_->insert_decision({ip_to_string(ip), "block", std::string(reason), std::string(reason), expires_unix, static_cast<int>(duration.count()), host_});
+        storage_->insert_decision({*canon, "block", std::string(reason), std::string(reason), expires_unix,
+                                   static_cast<int>(duration.count()), host_});
         return true;
     }
 
-    void unblock(std::uint32_t ip) {
-        print_log("[RELEASE]", ip_to_string(ip) + " (manual unblock, decision recorded)");
-        if (storage_) {
-            storage_->insert_decision({ip_to_string(ip), "unblock", "manual unblock", "", 0, 0, host_});
-        }
-    }
-
-    // Manual IPv6 decisions (docs/adr/0013-ipv6-proxy-blocking.md). Storage-
-    // only, same as block()/unblock() above once ADR-0002 stopped engine
-    // touching blocked_ips directly - but with no equivalent of
-    // is_allowed() to consult first: allowed_fd_ is a kernel BPF map keyed
-    // by a 32-bit IPv4 address (ADR-0008's Known gap - "allowed_ips...
-    // remain IPv4-only"), so there's no way to check an IPv6 address
-    // against it at all. This skips that safety rail entirely rather than
-    // silently treating "can't check" as either answer - a real, stated
-    // limitation of a manual IPv6 block, not an oversight. ip must already
-    // be a canonical IPv6 string (utils.h's canonicalize_ip()) - this
-    // class doesn't parse, the caller already had to in order to route
-    // here instead of to block()/unblock() above.
-    bool block_ipv6(const std::string& ip, std::string_view reason,
-                    std::chrono::seconds duration = std::chrono::seconds(600)) {
-        if (!storage_) {
-            log_warn("no storage attached - cannot persist block decision for " + ip);
-            return false;
-        }
-        print_log("[BLOCKED]", ip + " ttl=" + std::to_string(duration.count()) +
-                   "s manual (IPv6 - decision recorded; bouncer-proxy can enforce it, "
-                   "bouncer-xdp/bouncer-nft cannot, and it was not checked against the "
-                   "IPv4-only allowlist - see docs/adr/0013-ipv6-proxy-blocking.md)",
-                   "\x1b[31m");
-        long long expires_unix = (duration.count() > 0)
-            ? static_cast<long long>(std::time(nullptr)) + duration.count()
-            : 0;
-        storage_->insert_decision({ip, "block", std::string(reason), std::string(reason),
-                                    expires_unix, static_cast<int>(duration.count()), host_});
+    bool unblock(const std::string& text) {
+        auto canon = addrpfx::canonical(text);
+        if (!canon) return false;
+        print_log("[RELEASE]", *canon + " (manual unblock, decision recorded)");
+        if (storage_) storage_->insert_decision({*canon, "unblock", "manual unblock", "", 0, 0, host_});
         return true;
     }
 
-    void unblock_ipv6(const std::string& ip) {
-        print_log("[RELEASE]", ip + " (manual unblock, decision recorded)");
-        if (storage_) {
-            storage_->insert_decision({ip, "unblock", "manual unblock", "", 0, 0, host_});
-        }
-    }
-
-    // ADR-0002: the authoritative "should this IP be blocked" answer now
-    // lives in storage's decisions, not the kernel map (bouncer-xdp owns
-    // that and only mirrors it there). This reads the decisions and, for
-    // each, does a read-only lookup against the pinned blocked_ips map to
-    // show whether bouncer-xdp has actually caught up yet.
+    // The decisions (ADR-0002), each with whether bouncer-xdp has put it in
+    // the kernel map yet.
     void print_blocked(std::function<void(const std::string&)> out) {
         if (!storage_) { out("Active Blocks: <storage unavailable>"); return; }
         auto decisions = storage_->get_active_decisions();
@@ -292,18 +272,10 @@ public:
             long long left = d.expires_at_unix - now_unix;
             if (left < 0) left = 0;
             std::string exp = (d.expires_at_unix == 0) ? "permanent" : std::to_string(left) + "s left";
-
             std::string enforced = "[pending]";
-            if (auto ip = parse_ipv4_local(d.ip)) {
-                struct block_record rec;
-                if (bpf_map_lookup_elem(blocked_fd_, &*ip, &rec) == 0) enforced = "[enforced]";
-            } else if (d.ip.find(':') != std::string::npos) {
-                // An IPv6 decision (docs/adr/0013-ipv6-proxy-blocking.md):
-                // "[pending]" would wrongly imply bouncer-xdp will catch up
-                // to it eventually - it never will, blocked_ips is a
-                // 32-bit-keyed BPF map (ADR-0008's Known gap). Only
-                // bouncer-proxy can enforce this one.
-                enforced = "[IPv6 - bouncer-proxy only, not bouncer-xdp/bouncer-nft]";
+            if (auto k = addrpfx::parse(d.ip)) {
+                block_record rec;
+                if (bpf_map_lookup_elem(blocked_fd_, &*k, &rec) == 0) enforced = "[enforced]";
             }
             out("  " + d.ip + " (" + exp + ", " + d.reason + ") " + enforced);
         }
@@ -596,6 +568,7 @@ int main(int argc, char** argv) {
     // Normal Start
     std::string iface = cmd_or_iface;
     std::unordered_set<std::uint32_t> allow{*parse_ipv4_local("127.0.0.1")};
+    std::vector<std::string> allow_text{"::1"};   // --allow entries: addresses or ranges, either family
     add_iface_ips(allow, iface);
     add_gateway_ips(allow);
 
@@ -610,7 +583,7 @@ int main(int argc, char** argv) {
     std::string access_log = "/var/log/nginx/access.log";
     std::string dns_log;  // optional: --dns-log
     // Floor for a flood from many sources to count (packets/s, all sources).
-    double surge_min_syn_pps = 500, surge_min_udp_pps = 250;
+    double surge_min_syn_pps = 300, surge_min_udp_pps = 250;
 
     use_color = isatty(STDOUT_FILENO);
     xlog::Level log_level = xlog::Level::Info;
@@ -619,7 +592,9 @@ int main(int argc, char** argv) {
     for (int i = 2; i < argc; i++) {
         std::string_view arg{argv[i]};
         if (arg == "--allow" && i + 1 < argc) {
-            if (auto ip = parse_ipv4_local(argv[++i])) allow.insert(*ip);
+            std::string a = argv[++i];
+            if (addrpfx::parse(a)) allow_text.push_back(a);
+            else std::cerr << "WARN: --allow " << a << " is not an address or range, ignored\n";
         } else if (arg == "--never-block" && i + 1 < argc) {
             if (auto ip = parse_ipv4_local(argv[++i])) extra_never_block.insert(*ip);
             else std::cerr << "WARN: --never-block ignoring invalid IPv4 address " << argv[i] << "\n";
@@ -850,12 +825,14 @@ int main(int argc, char** argv) {
         capdrop::drop_bounding_except({});
         capdrop::drop_all_capabilities("[engine]");
 
-        BlockList blocklist{engine.allowed_fd(), engine.blocked_fd(), engine.stats_fd(), engine.proto_stats_fd(), allow, &storage};
+        std::vector<std::string> allow_entries = allow_text;
+        for (std::uint32_t a : allow) allow_entries.push_back(ip_to_string(a));
+        BlockList blocklist{engine.allowed_fd(), engine.blocked_fd(), engine.stats_fd(), engine.proto_stats_fd(),
+                            allow_entries, &storage};
         
         PlaybookRunner::BlockCallback block_cb = [&](const std::string& ip_str, const std::string& rule, int seconds) -> int {
-            auto ip = parse_ipv4_local(ip_str);
-            if (!ip) return -1;
-            if (blocklist.is_allowed(*ip)) return 1;
+            if (!addrpfx::parse(ip_str)) return -1;
+            if (blocklist.overlaps_allowlist(ip_str)) return 1;
             
             if (!enforce_mode) {
                 print_log("[DETECTED]", "would block " + ip_str + " for " + std::to_string(seconds) + "s (detect mode)",
@@ -863,7 +840,7 @@ int main(int argc, char** argv) {
                 storage.insert_action({get_iso_time_str(), ip_str, "detected", rule});
                 return 1;
             }
-            return blocklist.block(*ip, rule, std::chrono::seconds(seconds), false, false) ? 0 : -1;
+            return blocklist.block(ip_str, rule, std::chrono::seconds(seconds), false, false) ? 0 : -1;
         };
         
         PlaybookRunner::RecordCallback record_cb = [&](const ActionRecord& act) {
@@ -959,11 +936,12 @@ int main(int argc, char** argv) {
         }
 
         auto handle_event = [](void* ctx, void* data, size_t size) -> int {
-            if (size < offsetof(drop_event, detail)) return 0;
+            if (size < sizeof(drop_event)) return 0;
             auto* d = static_cast<const drop_event*>(data);
+            const std::string src = addrpfx::format_addr(d->src, d->detail & EVENT_SRC_PREFIX64);
             if (d->reason == REASON_BLOCKLIST || d->reason == REASON_RATELIMIT) {
-                static std::unordered_map<uint64_t, uint64_t> last_emit_ns;
-                uint64_t key = (static_cast<uint64_t>(d->src_ip) << 32) | d->reason;
+                static std::unordered_map<std::string, uint64_t> last_emit_ns;
+                std::string key = src + "#" + std::to_string(d->reason);
                 auto it = last_emit_ns.find(key);
                 if (it != last_emit_ns.end() && d->ts_ns >= it->second && (d->ts_ns - it->second) < 2000000000ULL) {
                     return 0;
@@ -979,7 +957,7 @@ int main(int argc, char** argv) {
             e.event_time_ms = evtime::now_ms();
             e.ts_iso = evtime::to_iso(e.event_time_ms);
             e.source = "xdp";
-            const uint32_t detail = size >= sizeof(drop_event) ? d->detail : 0;
+            const uint32_t detail = d->detail;
             if (d->reason == REASON_RATELIMIT) {
                 e.type = "rate_limit_exceeded";
                 e.detail = "SYN " + std::to_string(d->total_hits) + "/s";
@@ -1003,7 +981,8 @@ int main(int argc, char** argv) {
             } else {
                 e.type = "xdp_drop";
             }
-            e.src_ip = ip_to_string(d->src_ip);
+            e.src_ip = src;
+            if (detail & EVENT_SRC_PREFIX64) e.detail += (e.detail.empty() ? "" : ", ") + std::string("IPv6 /64");
             e.severity = 4;
             (*on_event_ptr)(e);
             return 0;
@@ -1055,7 +1034,7 @@ int main(int argc, char** argv) {
                 last = t;
                 if (have_prev && secs > 0.2) {
                     std::uint64_t dsyn = 0, dudp = 0, best_syn = 0, best_udp = 0;
-                    std::uint32_t syn_src = 0, udp_src = 0;
+                    addr16 syn_src{}, udp_src{};
                     for (int c = 0; c < ncpu; c++) {
                         std::uint64_t s = now_vals[c].syn - prev[c].syn, u = now_vals[c].udp - prev[c].udp;
                         dsyn += s;
@@ -1063,21 +1042,22 @@ int main(int argc, char** argv) {
                         if (s > best_syn) { best_syn = s; syn_src = now_vals[c].last_syn_src; }
                         if (u > best_udp) { best_udp = u; udp_src = now_vals[c].last_udp_src; }
                     }
-                    auto report = [&](const char* what, double pps, double usual, std::uint32_t src) {
+                    auto report = [&](const char* what, double pps, double usual, const addr16& src) {
                         Event e;
                         e.event_time_ms = evtime::now_ms();
                         e.ts_iso = evtime::to_iso(e.event_time_ms);
                         e.source = "xdp";
                         e.type = "traffic_surge";
-                        e.src_ip = ip_to_string(src);  // one recent source, to have something to name
+                        e.target = what;   // SYN or UDP: separate cooldowns (rules.yaml group_by: target)
+                        e.src_ip = addrpfx::format_addr(src);  // one recent source, to have something to name
                         e.detail = std::string(what) + " " + std::to_string(static_cast<long>(pps)) + "/s (usual " +
                                    std::to_string(static_cast<long>(usual)) + "/s)";
                         e.severity = 4;
                         on_event(e);
                     };
                     double syn_pps = dsyn / secs, udp_pps = dudp / secs;
-                    if (auto usual = syn_surge.update(syn_pps); usual && syn_src) report("SYN", syn_pps, *usual, syn_src);
-                    if (auto usual = udp_surge.update(udp_pps); usual && udp_src) report("UDP", udp_pps, *usual, udp_src);
+                    if (auto usual = syn_surge.update(syn_pps); usual && best_syn) report("SYN", syn_pps, *usual, syn_src);
+                    if (auto usual = udp_surge.update(udp_pps); usual && best_udp) report("UDP", udp_pps, *usual, udp_src);
                 }
                 prev.swap(now_vals);
                 have_prev = true;
@@ -1165,16 +1145,14 @@ int main(int argc, char** argv) {
                 out("Mode switched to: DETECT");
             }
             else if (cmd == "allow") {
-                if (auto ip = parse_ipv4_local(arg)) {
-                    if (blocklist.allow_ip(*ip)) out("allowed " + arg);
-                    else out("failed to allow " + arg);
-                } else out("invalid IPv4 address");
+                if (!addrpfx::parse(arg)) out("invalid address or range (e.g. 1.2.3.4, 10.0.0.0/8, 2001:db8::/48)");
+                else if (blocklist.allow_entry(arg)) out("allowed " + *addrpfx::canonical(arg));
+                else out("failed to allow " + arg);
             }
             else if (cmd == "unallow") {
-                if (auto ip = parse_ipv4_local(arg)) {
-                    if (blocklist.unallow_ip(*ip)) out("unallowed " + arg);
-                    else out("failed to unallow " + arg);
-                } else out("invalid IPv4 address");
+                if (!addrpfx::parse(arg)) out("invalid address or range");
+                else if (blocklist.unallow_entry(arg)) out("unallowed " + *addrpfx::canonical(arg));
+                else out("failed to unallow " + arg + " (not in the allowlist exactly as given?)");
             }
             else if (cmd == "alerts") {
                 storage.print_last_alerts(10, out);
@@ -1241,33 +1219,20 @@ int main(int argc, char** argv) {
             else if (cmd == "list")  blocklist.print_blocked(out);
             else if (cmd == "stats") blocklist.print_stats(out);
             else if (cmd == "block" || cmd == "unblock") {
-                if (auto ip = parse_ipv4_local(arg)) {
-                    if (cmd == "block") {
-                        try {
-                            int seconds = arg2.empty() ? 600 : std::stoi(arg2);
-                            blocklist.block(*ip, "manual", std::chrono::seconds(seconds), false, true);
-                            out("ok");
-                        } catch (...) {
-                            out("error: invalid ttl");
-                        }
+                if (!addrpfx::parse(arg)) {
+                    out("invalid address or range (e.g. 1.2.3.4, 10.0.0.0/24, 2001:db8::1, 2001:db8::/64)");
+                } else if (cmd == "block") {
+                    try {
+                        int seconds = arg2.empty() ? 600 : std::stoi(arg2);
+                        out(blocklist.block(arg, "manual", std::chrono::seconds(seconds), false, true) ? "ok"
+                                                                                                     : "refused (see log)");
+                    } catch (...) {
+                        out("error: invalid ttl");
                     }
-                    else if (cmd == "unblock") { blocklist.unblock(*ip); out("ok"); }
-                } else if (auto canon = canonicalize_ip(arg); canon && is_canonical_ipv6(*canon)) {
-                    // docs/adr/0013-ipv6-proxy-blocking.md: parse_ipv4_local
-                    // above already ruled out IPv4 - this is the IPv6 path,
-                    // storage-only (see block_ipv6()'s own comment for why
-                    // it skips the kernel allowlist check entirely).
-                    if (cmd == "block") {
-                        try {
-                            int seconds = arg2.empty() ? 600 : std::stoi(arg2);
-                            blocklist.block_ipv6(*canon, "manual", std::chrono::seconds(seconds));
-                            out("ok");
-                        } catch (...) {
-                            out("error: invalid ttl");
-                        }
-                    }
-                    else { blocklist.unblock_ipv6(*canon); out("ok"); }
-                } else out("invalid IPv4/IPv6 address");
+                } else {
+                    blocklist.unblock(arg);
+                    out("ok");
+                }
             }
             else if (cmd == "approve" || cmd == "deny") {
                 try {

@@ -29,7 +29,10 @@
 #include <iostream>
 #include <string>
 #include <thread>
+#include <ctime>
+#include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #include <curl/curl.h>
 #include <nlohmann/json.hpp>
@@ -37,17 +40,11 @@
 #include "bouncer_diff.h"
 #include "capdrop.h"
 #include "common.h"
+#include "addr_prefix.h"
 
 namespace {
 
 volatile sig_atomic_t g_running = 1;
-
-std::string ip_to_string(std::uint32_t ip_net) {
-    char buf[INET_ADDRSTRLEN]{};
-    in_addr addr{.s_addr = ip_net};
-    inet_ntop(AF_INET, &addr, buf, sizeof buf);
-    return buf;
-}
 
 std::string pin_path(const std::string& name) {
     return std::string(XDP_ENGINE_PIN_DIR) + "/" + name;
@@ -86,14 +83,15 @@ void apply_tls_options(CURL* curl, const LapiTlsConfig& tls) {
     }
 }
 
-// Fetches GET {lapi_url}/decisions and fills `out_ips` with the set of
-// IPv4 addresses (network byte order, matching blocked_ips' key type)
-// that should be blocked right now. Returns false on any network/auth/
-// parse failure, in which case the caller should leave the previous
-// enforced state untouched rather than blocking everyone or no one.
+// Fetches GET {lapi_url}/decisions and fills `out` with what should be
+// blocked right now: canonical address or range (addr_prefix.h) ->
+// expiry (Unix seconds, 0 = permanent). IPv4 and IPv6 alike. Returns
+// false on any network/auth/parse failure, in which case the caller
+// leaves the previous enforced state untouched rather than blocking
+// everyone or no one.
 bool fetch_decisions(const std::string& lapi_url, const std::string& token,
                      const LapiTlsConfig& tls,
-                     std::unordered_set<std::uint32_t>& out_ips) {
+                     std::unordered_map<std::string, long long>& out) {
     CURL* curl = curl_easy_init();
     if (!curl) return false;
 
@@ -127,13 +125,15 @@ bool fetch_decisions(const std::string& lapi_url, const std::string& token,
 
     try {
         auto arr = nlohmann::json::parse(response);
-        out_ips.clear();
+        out.clear();
         for (const auto& d : arr) {
-            std::string ip_str = d.value("ip", "");
-            in_addr addr{};
-            if (!ip_str.empty() && inet_pton(AF_INET, ip_str.c_str(), &addr) == 1) {
-                out_ips.insert(addr.s_addr);
-            }
+            auto canon = addrpfx::canonical(d.value("ip", ""));
+            if (!canon) continue;
+            long long exp = d.value("expires_at_unix", 0LL);
+            auto it = out.find(*canon);
+            // the same address twice: the later expiry (or permanent) wins
+            if (it == out.end()) out[*canon] = exp;
+            else if (it->second != 0 && (exp == 0 || exp > it->second)) it->second = exp;
         }
         return true;
     } catch (const std::exception& e) {
@@ -210,45 +210,67 @@ bool already_attached() {
     return access(pin_path("link_xdp_firewall").c_str(), F_OK) == 0;
 }
 
-// Walks the kernel's blocked_ips map and returns every IP currently
-// enforced there. This is only needed on resume: when we re-attach fresh,
-// the map starts empty and `currently_enforced` tracking it from {} is
-// correct. But on resume against an *existing* pinned map, some other
-// (now-dead) bouncer-xdp process may have left IPs blocked that are no
-// longer in Local API's /decisions - without seeding `currently_enforced`
-// from the real map contents first, diff_decisions() would never compute
-// those as `to_remove` (its to_remove is `currently_enforced - desired`,
-// and an empty currently_enforced can never produce a removal), leaving
-// them blocked forever.
-std::unordered_set<std::uint32_t> read_enforced_ips(int blocked_fd) {
-    std::unordered_set<std::uint32_t> out;
-    std::uint32_t key;
-    std::uint32_t next_key;
+// Walks the kernel's blocked_ips trie and returns every entry in it
+// (canonical text -> its record). Needed on resume: some other (now-dead)
+// bouncer-xdp may have left entries that Local API no longer lists, and
+// only seeding from the real map lets the first poll release them.
+std::unordered_map<std::string, block_record> read_enforced(int blocked_fd) {
+    std::unordered_map<std::string, block_record> out;
+    lpm_key key{}, next{};
     bool have_key = false;
-    while (bpf_map_get_next_key(blocked_fd, have_key ? &key : nullptr, &next_key) == 0) {
-        out.insert(next_key);
-        key = next_key;
+    while (bpf_map_get_next_key(blocked_fd, have_key ? &key : nullptr, &next) == 0) {
+        block_record rec{};
+        if (bpf_map_lookup_elem(blocked_fd, &next, &rec) == 0) out[addrpfx::format(next)] = rec;
+        key = next;
         have_key = true;
     }
     return out;
 }
 
+// Unix expiry -> CLOCK_MONOTONIC nanoseconds, the clock bpf_ktime_get_ns()
+// reads, so the kernel stops dropping at the right time even if nothing
+// in user space is running then (review F29). 0 stays 0 (permanent);
+// an expiry already past returns 1 (expired).
+std::uint64_t unix_to_mono_ns(long long expires_unix) {
+    if (expires_unix == 0) return 0;
+    timespec mono{};
+    clock_gettime(CLOCK_MONOTONIC, &mono);
+    long long left = expires_unix - static_cast<long long>(time(nullptr));
+    if (left <= 0) return 1;
+    return static_cast<std::uint64_t>(mono.tv_sec + left) * 1000000000ULL + static_cast<std::uint64_t>(mono.tv_nsec);
+}
+
+std::uint64_t mono_now_ns() {
+    timespec mono{};
+    clock_gettime(CLOCK_MONOTONIC, &mono);
+    return static_cast<std::uint64_t>(mono.tv_sec) * 1000000000ULL + static_cast<std::uint64_t>(mono.tv_nsec);
+}
+
 // --- cleanup subcommand --------------------------------------------------
 
 int run_cleanup(const std::string& iface) {
+    // The program is attached through a pinned bpf_link: detach the link
+    // itself (review F30). bpf_xdp_detach() can't remove a link-based
+    // attachment and is only the fallback for an old netlink attachment.
+    int link_fd = bpf_obj_get(pin_path("link_xdp_firewall").c_str());
+    if (link_fd >= 0) {
+        if (bpf_link_detach(link_fd) == 0) std::cout << "Detached the XDP link from " << iface << "\n";
+        else std::cerr << "Failed to detach the XDP link: " << std::strerror(errno) << "\n";
+        close(link_fd);
+    }
     unsigned int ifindex = if_nametoindex(iface.c_str());
     if (ifindex == 0) {
         std::cerr << "Interface " << iface << " not found.\n";
     } else {
         __u32 prog_id = 0;
-        if (bpf_xdp_query_id(ifindex, 0, &prog_id) == 0 && prog_id > 0) {
+        if (link_fd < 0 && bpf_xdp_query_id(ifindex, 0, &prog_id) == 0 && prog_id > 0) {
             DECLARE_LIBBPF_OPTS(bpf_xdp_attach_opts, attach_opts);
             if (bpf_xdp_detach(ifindex, 0, &attach_opts) == 0) {
                 std::cout << "Detached XDP program (ID: " << prog_id << ") from " << iface << "\n";
             } else {
                 std::cerr << "Failed to detach XDP program.\n";
             }
-        } else {
+        } else if (link_fd < 0) {
             std::cout << "No XDP program attached to " << iface << ".\n";
         }
     }
@@ -410,45 +432,70 @@ int main(int argc, char** argv) {
     std::cout << "[bouncer-xdp] polling " << lapi_url << "/decisions every "
               << poll_interval_s << "s\n";
 
-    // Seed currently_enforced from the real map contents. On a fresh
-    // attach the map is empty, so this is a no-op; on resume it's what
-    // lets the first poll correctly release anything that should no
-    // longer be blocked (see read_enforced_ips's comment).
-    std::unordered_set<std::uint32_t> currently_enforced = read_enforced_ips(blocked_fd);
-    if (!currently_enforced.empty()) {
-        std::cout << "[bouncer-xdp] resuming with " << currently_enforced.size()
-                  << " IP(s) already enforced in the kernel map\n";
+    // Seed from the real map contents. On a fresh attach the map is empty;
+    // on resume this lets the first poll release anything that should no
+    // longer be blocked (see read_enforced's comment).
+    std::unordered_map<std::string, long long> enforced;   // canonical -> expiry (Unix s, 0 = permanent)
+    {
+        auto existing = read_enforced(blocked_fd);
+        const std::uint64_t mono = mono_now_ns();
+        const long long unix_now = static_cast<long long>(time(nullptr));
+        for (const auto& [k, rec] : existing) {
+            enforced[k] = rec.expires_at_ns == 0 ? 0
+                        : unix_now + static_cast<long long>((rec.expires_at_ns > mono ? rec.expires_at_ns - mono : 0) / 1000000000ULL);
+        }
+        if (!enforced.empty()) {
+            std::cout << "[bouncer-xdp] resuming with " << enforced.size()
+                      << " address(es)/range(s) already enforced in the kernel map\n";
+        }
     }
 
-    while (g_running) {
-        std::unordered_set<std::uint32_t> desired;
-        if (fetch_decisions(lapi_url, lapi_token, tls, desired)) {
-            auto diff = diff_decisions(currently_enforced, desired);
+    auto remove_entry = [&](const std::string& k, const char* why) {
+        if (auto key = addrpfx::parse(k)) bpf_map_delete_elem(blocked_fd, &*key);
+        std::cout << "[bouncer-xdp] [RELEASE] " << k << " (" << why << ")\n";
+        enforced.erase(k);
+    };
 
-            for (std::uint32_t ip : diff.to_add) {
+    while (g_running) {
+        std::unordered_map<std::string, long long> desired;
+        if (fetch_decisions(lapi_url, lapi_token, tls, desired)) {
+            for (const auto& [k, exp] : desired) {
+                auto have = enforced.find(k);
+                if (have != enforced.end() && have->second == exp) continue;   // unchanged
+                auto key = addrpfx::parse(k);
+                if (!key) continue;
                 block_record rec{};
-                rec.hits = 0;
-                rec.expires_at_ns = 0; // Local API already filters to active decisions
-                                       // on every poll, so expiry is re-derived from
-                                       // whether the IP still shows up next time around
-                                       // rather than tracked in-kernel here.
-                if (bpf_map_update_elem(blocked_fd, &ip, &rec, BPF_ANY) == 0) {
-                    std::cout << "[bouncer-xdp] [ENFORCE] blocking " << ip_to_string(ip) << "\n";
-                    currently_enforced.insert(ip);
+                rec.expires_at_ns = unix_to_mono_ns(exp);
+                if (rec.expires_at_ns == 1) continue;   // already expired
+                if (have != enforced.end()) {
+                    block_record old{};   // keep the hit count across an extension
+                    if (bpf_map_lookup_elem(blocked_fd, &*key, &old) == 0) rec.hits = old.hits;
+                }
+                if (bpf_map_update_elem(blocked_fd, &*key, &rec, BPF_ANY) == 0) {
+                    std::cout << "[bouncer-xdp] [ENFORCE] " << (have == enforced.end() ? "blocking " : "updating ") << k
+                              << (exp ? " until " + std::to_string(exp) : std::string(" permanently")) << "\n";
+                    enforced[k] = exp;
                 } else {
-                    std::cerr << "[bouncer-xdp] failed to block " << ip_to_string(ip)
-                              << ": " << std::strerror(errno) << "\n";
+                    std::cerr << "[bouncer-xdp] failed to block " << k << ": " << std::strerror(errno) << "\n";
                 }
             }
-            for (std::uint32_t ip : diff.to_remove) {
-                bpf_map_delete_elem(blocked_fd, &ip);
-                std::cout << "[bouncer-xdp] [RELEASE] unblocking " << ip_to_string(ip) << "\n";
-                currently_enforced.erase(ip);
+            std::vector<std::string> gone;
+            for (const auto& [k, exp] : enforced) {
+                if (!desired.count(k)) gone.push_back(k);
             }
+            for (const auto& k : gone) remove_entry(k, "no longer listed");
         }
-        // On fetch failure: deliberately leave currently_enforced and the kernel
-        // map untouched (fail static, not fail open) until Local API is reachable
-        // again.
+        // Whether or not Local API answered: delete what has expired. If it
+        // is down, blocks still end on time instead of lasting until it
+        // comes back (fail static for live blocks, not forever).
+        {
+            const long long unix_now = static_cast<long long>(time(nullptr));
+            std::vector<std::string> expired;
+            for (const auto& [k, exp] : enforced) {
+                if (exp != 0 && exp <= unix_now) expired.push_back(k);
+            }
+            for (const auto& k : expired) remove_entry(k, "expired");
+        }
 
         for (int i = 0; i < poll_interval_s * 10 && g_running; ++i) {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
