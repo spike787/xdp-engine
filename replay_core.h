@@ -11,6 +11,7 @@
 #include "event_time.h"
 #include "http_classifier.h"
 #include "http_events.h"
+#include "addr_prefix.h"
 #include "dns_events.h"
 #include "log_parser.h"
 #include "rule_engine.h"
@@ -56,7 +57,7 @@ inline ReplayResult replay_lines(const std::vector<std::string>& lines,
         result.lines_matched++;
 
         auto ip_it = p.fields.find("ip");
-        if (ip_it == p.fields.end() || !parse_ipv4(ip_it->second)) continue;
+        if (ip_it == p.fields.end() || !addrpfx::canonical_addr(ip_it->second)) continue;
         if (p.event_time_ms <= 0) result.lines_without_time++;
 
         std::vector<Event> events;

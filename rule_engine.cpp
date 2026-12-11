@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <iostream>
 #include <re2/re2.h>
+#include "addr_prefix.h"
 #include <stdexcept>
 #include "event_time.h"
 
@@ -213,11 +214,11 @@ bool is_spoofable_event_type(const std::string& type) {
 }
 
 // IP validation: NEVER trust logs when passing strings to a system
+// An address of either family, or a range (kernel events for IPv6 name
+// the /64 they came from).
 static bool is_valid_ip(const std::string& ip) {
-    struct in_addr addr;
-    return inet_pton(AF_INET, ip.c_str(), &addr) == 1;
+    return addrpfx::parse(ip).has_value();
 }
-
 // The event field a rule groups or counts by.
 const std::string& RuleEngine::field_of(const Event& e, const std::string& name) {
     static const std::string global = "*";

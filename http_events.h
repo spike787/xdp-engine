@@ -11,6 +11,7 @@
 #include "event.h"
 #include "event_time.h"
 #include "http_classifier.h"
+#include "addr_prefix.h"
 #include "http_request.h"
 #include "log_parser.h"
 
@@ -26,7 +27,7 @@ inline Event event_from_typed_line(const ParsedLine& p, const std::string& sourc
     e.ts_iso = evtime::to_iso(e.event_time_ms);
     e.source = source;
     e.type = p.emit_type;
-    e.src_ip = field_or(p, "ip");
+    e.src_ip = addrpfx::canonical_addr(field_or(p, "ip")).value_or(field_or(p, "ip"));
     e.user = sanitize_utf8(field_or(p, "user"), kDisplayFieldCap);
     std::string d = field_or(p, "detail");
     while (!d.empty() && d.back() == ' ') d.pop_back();
@@ -66,7 +67,7 @@ inline std::vector<Event> http_events_from_line(const ParsedLine& p, const HttpC
                                                 const std::string& source, int64_t fallback_ms,
                                                 HttpRequest* request_out = nullptr) {
     std::vector<Event> events;
-    const std::string ip = field_or(p, "ip");
+    const std::string ip = addrpfx::canonical_addr(field_or(p, "ip")).value_or(field_or(p, "ip"));
     // "target" from the current nginx parser; "path" from older parser files
     std::string target = field_or(p, "target", field_or(p, "path"));
     int status = 0;

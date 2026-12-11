@@ -9,28 +9,7 @@
 
 #include "../nft_bouncer_core.h"
 
-namespace {
-std::uint32_t ip(const std::string& dotted) {
-    std::uint32_t out = 0;
-    EXPECT_TRUE(ipv4_string_to_net(dotted, out));
-    return out;
-}
-} // namespace
-
-// --- ipv4_string_to_net / ipv4_net_to_string -----------------------------
-
-TEST(NftBouncerCoreTest, Ipv4RoundTripsThroughNetworkOrder) {
-    std::uint32_t net = 0;
-    ASSERT_TRUE(ipv4_string_to_net("203.0.113.9", net));
-    EXPECT_EQ(ipv4_net_to_string(net), "203.0.113.9");
-}
-
-TEST(NftBouncerCoreTest, Ipv4StringToNetRejectsGarbage) {
-    std::uint32_t net = 0;
-    EXPECT_FALSE(ipv4_string_to_net("not-an-ip", net));
-    EXPECT_FALSE(ipv4_string_to_net("999.999.999.999", net));
-    EXPECT_FALSE(ipv4_string_to_net("", net));
-}
+using Set = std::unordered_set<std::string>;
 
 // --- parse_set_elements ---------------------------------------------------
 
@@ -41,9 +20,9 @@ TEST(NftBouncerCoreTest, ParsesPlainStringElements) {
                   "type": "ipv4_addr", "handle": 1,
                   "elem": ["203.0.113.9", "198.51.100.1"]}}
     ]})";
-    std::unordered_set<std::uint32_t> out;
+    Set out;
     ASSERT_TRUE(parse_set_elements(json, out));
-    EXPECT_EQ(out, (std::unordered_set<std::uint32_t>{ip("203.0.113.9"), ip("198.51.100.1")}));
+    EXPECT_EQ(out, (Set{"203.0.113.9", "198.51.100.1"}));
 }
 
 TEST(NftBouncerCoreTest, EmptySetHasNoElemKeyAtAllAndParsesAsEmpty) {
@@ -53,7 +32,7 @@ TEST(NftBouncerCoreTest, EmptySetHasNoElemKeyAtAllAndParsesAsEmpty) {
         {"set": {"family": "inet", "name": "blocked_ips", "table": "xdp_engine",
                   "type": "ipv4_addr", "handle": 1}}
     ]})";
-    std::unordered_set<std::uint32_t> out = {ip("1.2.3.4")}; // pre-seeded, must be cleared
+    Set out = {"1.2.3.4"}; // pre-seeded, must be cleared
     ASSERT_TRUE(parse_set_elements(json, out));
     EXPECT_TRUE(out.empty());
 }
@@ -67,13 +46,13 @@ TEST(NftBouncerCoreTest, ParsesObjectFormElementsWithExtraState) {
                   "type": "ipv4_addr", "handle": 1,
                   "elem": [{"elem": {"val": "203.0.113.9", "timeout": 600}}]}}
     ]})";
-    std::unordered_set<std::uint32_t> out;
+    Set out;
     ASSERT_TRUE(parse_set_elements(json, out));
-    EXPECT_EQ(out, (std::unordered_set<std::uint32_t>{ip("203.0.113.9")}));
+    EXPECT_EQ(out, (Set{"203.0.113.9"}));
 }
 
 TEST(NftBouncerCoreTest, MalformedJsonReturnsFalse) {
-    std::unordered_set<std::uint32_t> out;
+    Set out;
     EXPECT_FALSE(parse_set_elements("not json at all", out));
 }
 
@@ -84,7 +63,7 @@ TEST(NftBouncerCoreTest, NftErrorOutputHasNoSetKeyAndReturnsFalse) {
     // parse_set_elements in nft_bouncer_core.h for why that distinction
     // matters to the caller).
     std::string json = R"({"nftables": [{"metainfo": {"version": "1.0.9"}}]})";
-    std::unordered_set<std::uint32_t> out;
+    Set out;
     EXPECT_FALSE(parse_set_elements(json, out));
 }
 
@@ -115,21 +94,61 @@ TEST(NftBouncerCoreTest, DifferentCommentDoesNotMatch) {
     EXPECT_FALSE(chain_has_rule_comment(json, "xdp-engine-bouncer-nft"));
 }
 
+TEST(NftBouncerCoreTest, ParsesPrefixElementsOfAnIntervalSet) {
+    // `nft -j list set` on an interval set: a CIDR is a "prefix" object,
+    // a single address stays a string. IPv6 is printed compressed but is
+    // canonicalised anyway.
+    std::string json = R"({"nftables": [
+        {"set": {"family": "inet", "name": "blocked_ips6", "table": "xdp_engine",
+                  "type": "ipv6_addr", "flags": ["interval"], "handle": 2,
+                  "elem": [{"prefix": {"addr": "2001:db8:bad::", "len": 48}},
+                           "2001:DB8::7",
+                           {"elem": {"val": {"prefix": {"addr": "198.51.100.0", "len": 24}}, "counter": {}}},
+                           {"range": ["10.0.0.1", "10.0.0.9"]}]}}
+    ]})";
+    Set out;
+    ASSERT_TRUE(parse_set_elements(json, out));
+    EXPECT_EQ(out, (Set{"2001:db8:bad::/48", "2001:db8::7", "198.51.100.0/24"}));
+    EXPECT_TRUE(set_has_interval_flag(json));
+}
+
+TEST(NftBouncerCoreTest, SetFromAnOlderVersionHasNoIntervalFlag) {
+    std::string json = R"({"nftables": [
+        {"set": {"family": "inet", "name": "blocked_ips", "table": "xdp_engine",
+                  "type": "ipv4_addr", "handle": 1}}
+    ]})";
+    EXPECT_FALSE(set_has_interval_flag(json));
+    EXPECT_FALSE(set_has_interval_flag("garbage"));
+}
+
+TEST(NftBouncerCoreTest, AddressesInsideABlockedRangeAreLeftOut) {
+    Set in{"198.51.100.0/24", "198.51.100.7", "198.51.100.0/25", "203.0.113.1",
+           "2001:db8::/32", "2001:db8:1::5", "2001:db9::1"};
+    EXPECT_EQ(drop_covered(in), (Set{"198.51.100.0/24", "203.0.113.1", "2001:db8::/32", "2001:db9::1"}));
+}
+
 // --- build_diff_script -----------------------------------------------------
 
 TEST(NftBouncerCoreTest, EmptyDiffProducesEmptyScript) {
-    EXPECT_EQ(build_diff_script("xdp_engine", "blocked_ips", DecisionDiff<std::uint32_t>{}), "");
+    EXPECT_EQ(build_diff_script("xdp_engine", "blocked_ips", "blocked_ips6", DecisionDiff<std::string>{}), "");
 }
 
-TEST(NftBouncerCoreTest, AddsUseAddElementAndRemovesUseDestroyElement) {
-    DecisionDiff<std::uint32_t> diff;
-    diff.to_add = {ip("203.0.113.9")};
-    diff.to_remove = {ip("198.51.100.1")};
+TEST(NftBouncerCoreTest, EachFamilyGoesToItsOwnSetAndRemovalsComeFirst) {
+    DecisionDiff<std::string> diff;
+    diff.to_add = {"198.51.100.0/24", "2001:db8:bad::/48"};
+    diff.to_remove = {"198.51.100.1", "2001:db8::9"};
 
-    std::string script = build_diff_script("xdp_engine", "blocked_ips", diff);
+    std::string script = build_diff_script("xdp_engine", "blocked_ips", "blocked_ips6", diff);
 
-    EXPECT_NE(script.find("add element inet xdp_engine blocked_ips { 203.0.113.9 }"), std::string::npos);
-    EXPECT_NE(script.find("destroy element inet xdp_engine blocked_ips { 198.51.100.1 }"), std::string::npos);
+    auto add4 = script.find("add element inet xdp_engine blocked_ips { 198.51.100.0/24 }");
+    auto add6 = script.find("add element inet xdp_engine blocked_ips6 { 2001:db8:bad::/48 }");
+    auto rm4 = script.find("destroy element inet xdp_engine blocked_ips { 198.51.100.1 }");
+    auto rm6 = script.find("destroy element inet xdp_engine blocked_ips6 { 2001:db8::9 }");
+    ASSERT_NE(add4, std::string::npos);
+    ASSERT_NE(add6, std::string::npos);
+    ASSERT_NE(rm4, std::string::npos);
+    ASSERT_NE(rm6, std::string::npos);
+    EXPECT_LT(std::max(rm4, rm6), std::min(add4, add6));
     // destroy, not delete - a stale removal must not abort the whole
     // transaction (see nft_bouncer_core.h's comment on build_diff_script).
     EXPECT_EQ(script.find("delete element"), std::string::npos);
@@ -138,16 +157,18 @@ TEST(NftBouncerCoreTest, AddsUseAddElementAndRemovesUseDestroyElement) {
 // --- build_setup_script / build_rule_script --------------------------------
 
 TEST(NftBouncerCoreTest, SetupScriptOnlyUsesIdempotentAddVerb) {
-    std::string script = build_setup_script("xdp_engine", "blocked_ips", "input");
+    std::string script = build_setup_script("xdp_engine", "blocked_ips", "blocked_ips6", "input");
     EXPECT_NE(script.find("add table inet xdp_engine"), std::string::npos);
-    EXPECT_NE(script.find("add set inet xdp_engine blocked_ips"), std::string::npos);
+    EXPECT_NE(script.find("add set inet xdp_engine blocked_ips { type ipv4_addr; flags interval; }"),
+              std::string::npos);
+    EXPECT_NE(script.find("add set inet xdp_engine blocked_ips6 { type ipv6_addr; flags interval; }"),
+              std::string::npos);
     EXPECT_NE(script.find("add chain inet xdp_engine input"), std::string::npos);
-    EXPECT_NE(script.find("type ipv4_addr"), std::string::npos);
     EXPECT_NE(script.find("hook input"), std::string::npos);
 }
 
 TEST(NftBouncerCoreTest, RuleScriptWithIfaceAddsIifnameMatch) {
-    std::string script = build_rule_script("xdp_engine", "blocked_ips", "input", "eth0",
+    std::string script = build_rule_script("xdp_engine", "ip", "blocked_ips", "input", "eth0",
                                             "xdp-engine-bouncer-nft");
     EXPECT_NE(script.find("iifname \"eth0\""), std::string::npos);
     EXPECT_NE(script.find("ip saddr @blocked_ips drop"), std::string::npos);
@@ -155,8 +176,8 @@ TEST(NftBouncerCoreTest, RuleScriptWithIfaceAddsIifnameMatch) {
 }
 
 TEST(NftBouncerCoreTest, RuleScriptWithoutIfaceOmitsIifnameMatch) {
-    std::string script = build_rule_script("xdp_engine", "blocked_ips", "input", "",
-                                            "xdp-engine-bouncer-nft");
+    std::string script = build_rule_script("xdp_engine", "ip6", "blocked_ips6", "input", "",
+                                            "xdp-engine-bouncer-nft-v6");
     EXPECT_EQ(script.find("iifname"), std::string::npos);
-    EXPECT_NE(script.find("ip saddr @blocked_ips drop"), std::string::npos);
+    EXPECT_NE(script.find("ip6 saddr @blocked_ips6 drop"), std::string::npos);
 }

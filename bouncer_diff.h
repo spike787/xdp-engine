@@ -8,17 +8,10 @@
 // the minimal set of adds/removes to reconcile the two. See
 // docs/adr/0002-bouncer-xdp-separation.md.
 //
-// Templated on the key type (docs/adr/0013-ipv6-proxy-blocking.md):
-// bouncer-xdp/bouncer-nft still instantiate this at std::uint32_t (their
-// enforcement surfaces - a BPF map, an nftables ipv4_addr set - are
-// inherently IPv4-only, see ADR-0008's Known gap), unchanged from before
-// this became a template. bouncer-proxy, which has no kernel object to
-// match a key type and enforces purely against an in-memory set,
-// instantiates it at std::string (a canonicalized address, either family
-// - see utils.h's canonicalize_ip()) instead. The logic itself has no
-// IP-specific assumption anywhere in it - it was already a pure set diff
-// over any hashable key - so this is a type-level change only, not a
-// behavior change for either existing caller.
+// Templated on the key type. Callers use std::string: an address or range
+// of either family in addrpfx::canonical() form (addr_prefix.h), so two
+// spellings of the same address compare equal. The logic itself is a
+// plain set diff over any hashable key.
 #ifndef BOUNCER_DIFF_H
 #define BOUNCER_DIFF_H
 

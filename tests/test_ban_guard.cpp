@@ -15,15 +15,12 @@
 
 using namespace std::chrono_literals;
 
-namespace {
-std::uint32_t ip(const char* s) { return *parse_ipv4(s); }
-}  // namespace
 
 // ---- BanGuard ----
 
 TEST(BanGuardTest, NeverBlockAddressIsRefusedEvenForHandshakeBackedAlerts) {
     BanGuard g;
-    g.add_never_block(ip("192.0.2.53"));
+    g.add_never_block("192.0.2.53");
     auto d = g.evaluate("192.0.2.53", /*spoofable=*/false, 600);
     EXPECT_EQ(d.verdict, BanVerdict::NeverBlock);
     d = g.evaluate("192.0.2.53", /*spoofable=*/true, 300);
@@ -90,6 +87,35 @@ TEST(BanGuardTest, SpoofableBlocksHaveTheirOwnRateBudget) {
     EXPECT_EQ(g.evaluate("198.51.97.1", true, 300, t0 + 61s).verdict, BanVerdict::Block);
 }
 
+TEST(BanGuardTest, NeverBlockCoversRangesAndIpv6) {
+    BanGuard g;
+    g.add_never_block("2001:db8:53::/48");
+    g.add_never_block("192.0.2.53");
+    EXPECT_EQ(g.evaluate("2001:db8:53:1::9", false, 600).verdict, BanVerdict::NeverBlock);
+    EXPECT_EQ(g.evaluate("2001:db8:53:7::/64", true, 60).verdict, BanVerdict::NeverBlock);
+    // A range that would cover a never-block address is refused too.
+    EXPECT_EQ(g.evaluate("192.0.2.0/24", false, 600).verdict, BanVerdict::NeverBlock);
+    EXPECT_EQ(g.evaluate("::ffff:192.0.2.53", false, 600).verdict, BanVerdict::NeverBlock);
+    EXPECT_EQ(g.evaluate("2001:db8:54::1", false, 600).verdict, BanVerdict::Block);
+    EXPECT_EQ(g.evaluate("not-an-ip", false, 600).verdict, BanVerdict::InvalidIp);
+}
+
+TEST(BanGuardTest, Ipv6SubnetCapIsPerSlash48) {
+    BanGuardConfig c;
+    c.per_subnet_cap = 2;
+    BanGuard g(c);
+    auto t0 = BanGuard::Clock::now();
+    for (const char* a : {"2001:db8:1:1::1", "2001:db8:1:2::/64"}) {
+        ASSERT_EQ(g.evaluate(a, false, 600, t0).verdict, BanVerdict::Block) << a;
+        g.record_block(a, false, t0);
+    }
+    EXPECT_EQ(g.evaluate("2001:db8:1:ffff::9", false, 600, t0).verdict, BanVerdict::SubnetCap);
+    EXPECT_EQ(g.evaluate("2001:db8:2::9", false, 600, t0).verdict, BanVerdict::Block);
+    EXPECT_EQ(BanGuard::neighbourhood("2001:db8:1:2::/64"), "2001:db8:1::/48");
+    EXPECT_EQ(BanGuard::neighbourhood("10.20.30.40"), "10.20.30.0/24");
+    EXPECT_EQ(BanGuard::neighbourhood("10.20.0.0/16"), "10.20.0.0/16");
+}
+
 TEST(BanGuardTest, PerSubnetCapLimitsBlocksInOneSlash24) {
     BanGuardConfig cfg;
     cfg.per_subnet_cap = 2;
@@ -119,32 +145,37 @@ TEST(BanGuardTest, ScoreTableStaysBoundedUnderRandomSourceFlood) {
 TEST(BanGuardTest, InvalidIpIsRejected) {
     BanGuard g;
     EXPECT_EQ(g.evaluate("not-an-ip", false, 600).verdict, BanVerdict::InvalidIp);
-    EXPECT_EQ(g.evaluate("2001:db8::1", false, 600).verdict, BanVerdict::InvalidIp);
+    EXPECT_EQ(g.evaluate("10.0.0.300", false, 600).verdict, BanVerdict::InvalidIp);
+    EXPECT_EQ(g.evaluate("2001:db8::1", false, 600).verdict, BanVerdict::Block);
 }
 
 // ---- Never-block discovery helpers ----
 
-TEST(NeverBlockDiscoveryTest, ParsesIpv4NameserversFromResolvConf) {
+TEST(NeverBlockDiscoveryTest, ParsesNameserversOfBothFamiliesFromResolvConf) {
     std::istringstream in(
         "# generated\n"
         "nameserver 192.0.2.53\n"
         "nameserver   198.51.100.53   # secondary\n"
-        "nameserver 2001:db8::53\n"
+        "nameserver 2001:DB8:0::53\n"
+        "nameserver fe80::1%eth0\n"
         "search example.org\n"
         "nameserver garbage\n");
     auto ns = parse_resolv_conf_nameservers(in);
-    ASSERT_EQ(ns.size(), 2u);
-    EXPECT_EQ(ns[0], ip("192.0.2.53"));
-    EXPECT_EQ(ns[1], ip("198.51.100.53"));
+    ASSERT_EQ(ns.size(), 3u);
+    EXPECT_EQ(ns[0], "192.0.2.53");
+    EXPECT_EQ(ns[1], "198.51.100.53");
+    EXPECT_EQ(ns[2], "2001:db8::53");
 }
 
 TEST(NeverBlockDiscoveryTest, ParsesClientFromSshConnectionEnv) {
     auto v = parse_ssh_connection_env("203.0.113.44 51514 192.0.2.10 22");
     ASSERT_TRUE(v.has_value());
-    EXPECT_EQ(*v, ip("203.0.113.44"));
+    EXPECT_EQ(*v, "203.0.113.44");
     EXPECT_FALSE(parse_ssh_connection_env(nullptr).has_value());
     EXPECT_FALSE(parse_ssh_connection_env("").has_value());
-    EXPECT_FALSE(parse_ssh_connection_env("fe80::1 51514 fe80::2 22").has_value());
+    auto v6 = parse_ssh_connection_env("2001:db8::44 51514 2001:db8::10 22");
+    ASSERT_TRUE(v6.has_value());
+    EXPECT_EQ(*v6, "2001:db8::44");
 }
 
 // ---- Rule spoofability ----
@@ -311,4 +342,34 @@ TEST(BindPolicyTest, RecognizesLoopbackAddresses) {
     EXPECT_FALSE(is_loopback_bind_address("::"));
     EXPECT_FALSE(is_loopback_bind_address("10.99.0.1"));
     EXPECT_FALSE(is_loopback_bind_address(""));
+}
+
+// ---- Known-IP labels (enrich step) ----
+
+TEST(PlaybookEnrichTest, KnownIpsAcceptIpv6AndRanges) {
+    const std::string dir = "/tmp/enrich_" + std::to_string(getpid());
+    const std::string book = dir + "_book.yaml", known = dir + "_known.txt", bl = dir + "_bl.txt";
+    std::ofstream(book) << "SSH_BRUTE_FORCE:\n  - step: enrich\n  - step: notify\n";
+    std::ofstream(known) << "192.0.2.10 office\n2001:DB8:AA::10 office6\n198.51.100.0/24 partner\n";
+    std::ofstream(bl) << "# feed\n2001:db8:bad::/48\n203.0.113.66\n";
+    std::vector<std::string> labels;
+    PlaybookRunner runner{
+        book, known, bl,
+        [](const std::string&, const std::string&, int) { return 0; },
+        [](const ActionRecord&) {},
+        [&](const Alert& a) { labels.push_back(a.label); },
+        [](const std::string&) { return 0; },
+        [](const std::string&) {}};
+    for (const char* ip : {"192.0.2.10", "2001:db8:aa::10", "198.51.100.77", "2001:db8:bad:1::5",
+                           "203.0.113.66", "203.0.113.67", "2001:db8:bad::/64"}) {
+        Alert a;
+        a.rule = "SSH_BRUTE_FORCE";
+        a.src_ip = ip;
+        a.action = "alert";
+        runner.execute(a);
+    }
+    std::vector<std::string> want{"office", "office6", "partner", "in_public_blocklist",
+                                  "in_public_blocklist", "unknown", "in_public_blocklist"};
+    EXPECT_EQ(labels, want);
+    for (const auto& f : {book, known, bl}) std::remove(f.c_str());
 }

@@ -54,6 +54,9 @@ private:
     std::unordered_map<std::string, std::vector<std::string>> playbooks_;
     std::unordered_map<std::string, std::vector<int>> ladders_;
     std::unordered_map<std::string, std::string> known_ips_;
+    std::vector<std::pair<lpm_key, std::string>> known_ranges_;
+    void add_known(const std::string& text, const std::string& label);
+    std::string label_for(const std::string& src) const;
     BlockCallback block_cb_;
     RecordCallback record_cb_;
     NotifyCallback notify_cb_;

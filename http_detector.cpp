@@ -2,6 +2,7 @@
 #include "http_detector.h"
 #include "logger.h"
 #include "http_events.h"
+#include "addr_prefix.h"
 #include <fstream>
 #include <iostream>
 #include <unordered_map>
@@ -9,11 +10,10 @@
 #include <chrono>
 #include <ctime>
 
+// IPv4 or IPv6 (review F18): a client the detector used to drop silently.
 static bool is_valid_ip(const std::string& ip) {
-    struct in_addr addr;
-    return inet_pton(AF_INET, ip.c_str(), &addr) == 1;
+    return addrpfx::canonical_addr(ip).has_value();
 }
-
 HttpDetector::HttpDetector(const std::string& log_file, const RuleEngine& rule_engine, EventCallback cb,
                            std::string state_dir)
     : log_file_{log_file}, state_dir_{std::move(state_dir)}, cb_{std::move(cb)}, classifier_(rule_engine) {

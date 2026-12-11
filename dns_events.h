@@ -54,7 +54,7 @@ inline Event dns_event_from_line(const ParsedLine& p, const std::string& source,
     e.ts_iso = evtime::to_iso(e.event_time_ms);
     e.source = source;
     e.type = "dns_query";
-    e.src_ip = field_or(p, "ip");
+    e.src_ip = addrpfx::canonical_addr(field_or(p, "ip")).value_or(field_or(p, "ip"));
     std::string name = field_or(p, "qname");
     for (auto& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     while (!name.empty() && name.back() == '.') name.pop_back();

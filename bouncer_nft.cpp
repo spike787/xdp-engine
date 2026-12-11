@@ -113,7 +113,7 @@ void apply_tls_options(CURL* curl, const LapiTlsConfig& tls) {
 
 bool fetch_decisions(const std::string& lapi_url, const std::string& token,
                      const LapiTlsConfig& tls,
-                     std::unordered_set<std::uint32_t>& out_ips) {
+                     std::unordered_set<std::string>& out_ips) {
     CURL* curl = curl_easy_init();
     if (!curl) return false;
 
@@ -149,11 +149,8 @@ bool fetch_decisions(const std::string& lapi_url, const std::string& token,
         auto arr = nlohmann::json::parse(response);
         out_ips.clear();
         for (const auto& d : arr) {
-            std::string ip_str = d.value("ip", "");
-            std::uint32_t ip_net = 0;
-            if (!ip_str.empty() && ipv4_string_to_net(ip_str, ip_net)) {
-                out_ips.insert(ip_net);
-            }
+            // Address or range, either family (canonical text).
+            if (auto c = addrpfx::canonical(d.value("ip", ""))) out_ips.insert(*c);
         }
         return true;
     } catch (const std::exception& e) {
@@ -164,10 +161,24 @@ bool fetch_decisions(const std::string& lapi_url, const std::string& token,
 
 // --- setup / resume / cleanup --------------------------------------------
 
-// Idempotently ensures table/set/chain/rule exist. Safe to call on every
+// Idempotently ensures table/sets/chain/rules exist. Safe to call on every
 // startup, resume or fresh. Returns false on any nft failure.
 bool setup(const std::string& iface) {
-    if (!run_nft_script(build_setup_script(NFT_TABLE, NFT_SET, NFT_CHAIN))) {
+    // An older bouncer-nft made blocked_ips without the interval flag,
+    // which ranges need, and nft can't change a set's flags in place.
+    // The table is ours alone: drop it and rebuild; the first poll puts
+    // every current decision back.
+    std::string old_set;
+    if (run_nft_capture(std::string("nft -j list set inet ") + NFT_TABLE + " " + NFT_SET, old_set) &&
+        !set_has_interval_flag(old_set)) {
+        std::cout << "[bouncer-nft] rebuilding table inet " << NFT_TABLE
+                  << " (set made by an older version, no range support)\n";
+        if (!run_nft_script(std::string("destroy table inet ") + NFT_TABLE + "\n")) {
+            std::cerr << "[bouncer-nft] failed to remove the old table\n";
+            return false;
+        }
+    }
+    if (!run_nft_script(build_setup_script(NFT_TABLE, NFT_SET, NFT_SET6, NFT_CHAIN))) {
         std::cerr << "[bouncer-nft] failed to create table/set/chain\n";
         return false;
     }
@@ -177,8 +188,9 @@ bool setup(const std::string& iface) {
         std::string("nft -j list chain inet ") + NFT_TABLE + " " + NFT_CHAIN;
     bool have_chain_listing = run_nft_capture(list_chain_cmd, chain_json);
 
-    if (have_chain_listing && chain_has_rule_comment(chain_json, NFT_RULE_COMMENT)) {
-        std::cout << "[bouncer-nft] enforcement rule already present (resuming)\n";
+    if (have_chain_listing && chain_has_rule_comment(chain_json, NFT_RULE_COMMENT) &&
+        chain_has_rule_comment(chain_json, NFT_RULE_COMMENT6)) {
+        std::cout << "[bouncer-nft] enforcement rules already present (resuming)\n";
         return true;
     }
 
@@ -194,11 +206,15 @@ bool setup(const std::string& iface) {
                      "anyway, but a duplicate rule may result if one already exists\n";
     }
 
-    if (!run_nft_script(build_rule_script(NFT_TABLE, NFT_SET, NFT_CHAIN, iface, NFT_RULE_COMMENT))) {
-        std::cerr << "[bouncer-nft] failed to add enforcement rule\n";
-        return false;
+    struct Want { const char* family; const char* set; const char* comment; };
+    for (const Want& w : {Want{"ip", NFT_SET, NFT_RULE_COMMENT}, Want{"ip6", NFT_SET6, NFT_RULE_COMMENT6}}) {
+        if (have_chain_listing && chain_has_rule_comment(chain_json, w.comment)) continue;
+        if (!run_nft_script(build_rule_script(NFT_TABLE, w.family, w.set, NFT_CHAIN, iface, w.comment))) {
+            std::cerr << "[bouncer-nft] failed to add the " << w.family << " enforcement rule\n";
+            return false;
+        }
     }
-    std::cout << "[bouncer-nft] added enforcement rule"
+    std::cout << "[bouncer-nft] added enforcement rules"
               << (iface.empty() ? " (all interfaces)" : " (iface=" + iface + ")") << "\n";
     return true;
 }
@@ -210,11 +226,17 @@ bool setup(const std::string& iface) {
 // must not conflate a false return with an empty set. See the fatal exit
 // in main() for why resuming on a false return would silently reintroduce
 // the exact stale-block bug ADR-0002 already fixed once for bouncer-xdp.
-bool read_enforced_ips(std::unordered_set<std::uint32_t>& out) {
-    std::string set_json;
-    std::string cmd = std::string("nft -j list set inet ") + NFT_TABLE + " " + NFT_SET;
-    if (!run_nft_capture(cmd, set_json)) return false;
-    return parse_set_elements(set_json, out);
+bool read_enforced_ips(std::unordered_set<std::string>& out) {
+    std::unordered_set<std::string> all;
+    for (const char* set : {NFT_SET, NFT_SET6}) {
+        std::string set_json;
+        std::unordered_set<std::string> part;
+        std::string cmd = std::string("nft -j list set inet ") + NFT_TABLE + " " + set;
+        if (!run_nft_capture(cmd, set_json) || !parse_set_elements(set_json, part)) return false;
+        all.insert(part.begin(), part.end());
+    }
+    out = std::move(all);
+    return true;
 }
 
 int run_cleanup() {
@@ -309,7 +331,7 @@ int main(int argc, char** argv) {
 
     if (!setup(iface)) return 1;
 
-    std::unordered_set<std::uint32_t> currently_enforced;
+    std::unordered_set<std::string> currently_enforced;
     if (!read_enforced_ips(currently_enforced)) {
         std::cerr << "[bouncer-nft] could not read current set contents after setup - "
                      "refusing to start with an unknown baseline (a previous run's stale "
@@ -319,26 +341,26 @@ int main(int argc, char** argv) {
     }
     if (!currently_enforced.empty()) {
         std::cout << "[bouncer-nft] resuming with " << currently_enforced.size()
-                  << " IP(s) already enforced in the nftables set\n";
+                  << " address(es)/range(s) already enforced in the nftables sets\n";
     }
 
     std::cout << "[bouncer-nft] polling " << lapi_url << "/decisions every "
               << poll_interval_s << "s\n";
 
     while (g_running) {
-        std::unordered_set<std::uint32_t> desired;
+        std::unordered_set<std::string> desired;
         if (fetch_decisions(lapi_url, lapi_token, tls, desired)) {
-            auto diff = diff_decisions(currently_enforced, desired);
-            std::string script = build_diff_script(NFT_TABLE, NFT_SET, diff);
+            auto diff = diff_decisions(currently_enforced, drop_covered(desired));
+            std::string script = build_diff_script(NFT_TABLE, NFT_SET, NFT_SET6, diff);
 
             if (run_nft_script(script)) {
-                for (std::uint32_t ip : diff.to_add) {
-                    std::cout << "[bouncer-nft] [ENFORCE] blocking " << ipv4_net_to_string(ip) << "\n";
-                    currently_enforced.insert(ip);
-                }
-                for (std::uint32_t ip : diff.to_remove) {
-                    std::cout << "[bouncer-nft] [RELEASE] unblocking " << ipv4_net_to_string(ip) << "\n";
+                for (const auto& ip : diff.to_remove) {
+                    std::cout << "[bouncer-nft] [RELEASE] unblocking " << ip << "\n";
                     currently_enforced.erase(ip);
+                }
+                for (const auto& ip : diff.to_add) {
+                    std::cout << "[bouncer-nft] [ENFORCE] blocking " << ip << "\n";
+                    currently_enforced.insert(ip);
                 }
             } else {
                 std::cerr << "[bouncer-nft] failed to apply diff (" << diff.to_add.size()

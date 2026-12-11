@@ -92,13 +92,10 @@ std::string ip_to_string(std::uint32_t ip_net) {
     return buf;
 }
 
-std::optional<std::uint32_t> parse_ipv4_local(const std::string& text) {
-    in_addr addr{};
-    if (inet_pton(AF_INET, text.c_str(), &addr) != 1) return std::nullopt;
-    return addr.s_addr;
-}
 
-void add_iface_ips(std::unordered_set<std::uint32_t>& allow, const std::string& ifname) {
+// The interface's own addresses, both families (link-local included:
+// neighbours talk to us from and to those too).
+void add_iface_ips(std::vector<std::string>& allow, const std::string& ifname) {
     struct ifaddrs *ifaddr, *ifa;
     if (getifaddrs(&ifaddr) == -1) {
         // Silent failure here means the engine's own interface IP never gets
@@ -109,16 +106,24 @@ void add_iface_ips(std::unordered_set<std::uint32_t>& allow, const std::string& 
         return;
     }
     for (ifa = ifaddr; ifa != nullptr; ifa = ifa->ifa_next) {
-        if (ifa->ifa_addr == nullptr) continue;
-        if (ifa->ifa_addr->sa_family == AF_INET && std::string(ifa->ifa_name) == ifname) {
+        if (ifa->ifa_addr == nullptr || std::string(ifa->ifa_name) != ifname) continue;
+        char buf[INET6_ADDRSTRLEN]{};
+        if (ifa->ifa_addr->sa_family == AF_INET) {
             auto* sa = reinterpret_cast<struct sockaddr_in*>(ifa->ifa_addr);
-            allow.insert(sa->sin_addr.s_addr);
+            inet_ntop(AF_INET, &sa->sin_addr, buf, sizeof buf);
+        } else if (ifa->ifa_addr->sa_family == AF_INET6) {
+            auto* sa = reinterpret_cast<struct sockaddr_in6*>(ifa->ifa_addr);
+            inet_ntop(AF_INET6, &sa->sin6_addr, buf, sizeof buf);
+        } else {
+            continue;
         }
+        allow.emplace_back(buf);
     }
     freeifaddrs(ifaddr);
 }
 
-void add_gateway_ips(std::unordered_set<std::uint32_t>& allow) {
+// Default-route next hops, both families.
+void add_gateway_ips(std::vector<std::string>& allow) {
     std::ifstream in("/proc/net/route");
     std::string line;
     std::getline(in, line);
@@ -129,10 +134,24 @@ void add_gateway_ips(std::unordered_set<std::uint32_t>& allow) {
             if (dest == "00000000") {
                 unsigned int gw_ip;
                 if (std::sscanf(gw.c_str(), "%X", &gw_ip) == 1 && gw_ip != 0) {
-                    allow.insert(gw_ip);
+                    allow.push_back(ip_to_string(gw_ip));
                 }
             }
         }
+    }
+    // dest dest_len src src_len next_hop metric refcnt use flags iface,
+    // addresses as 32 hex digits.
+    std::ifstream in6("/proc/net/ipv6_route");
+    while (std::getline(in6, line)) {
+        std::istringstream iss(line);
+        std::string dest, dlen, src, slen, hop;
+        if (!(iss >> dest >> dlen >> src >> slen >> hop)) continue;
+        if (dlen != "00" || hop.size() != 32 || hop == std::string(32, '0')) continue;
+        in6_addr a{};
+        for (int i = 0; i < 16; ++i) a.s6_addr[i] = static_cast<std::uint8_t>(std::stoi(hop.substr(i * 2, 2), nullptr, 16));
+        char buf[INET6_ADDRSTRLEN]{};
+        inet_ntop(AF_INET6, &a, buf, sizeof buf);
+        allow.emplace_back(buf);
     }
 }
 
@@ -420,9 +439,8 @@ private:
         if (!parser_.parse_line(line, p)) return;
 
         auto ip_it = p.fields.find("ip");
-        // IPv4 only for now (IPv6 parity is a later phase): v6 sources parse
-        // but are not turned into events.
-        if (ip_it == p.fields.end() || !parse_ipv4_local(ip_it->second)) return;
+        // A line without a usable client address (either family) is skipped.
+        if (ip_it == p.fields.end() || !addrpfx::canonical_addr(ip_it->second)) return;
 
         // Same construction as replay-cli (http_events.h).
         Event e = event_from_typed_line(p, parser_.source(), evtime::now_ms());
@@ -447,7 +465,7 @@ private:
         ParsedLine p;
         if (!parser_.parse_line(line, p)) return;
         auto ip_it = p.fields.find("ip");
-        if (ip_it == p.fields.end() || !parse_ipv4_local(ip_it->second)) return;
+        if (ip_it == p.fields.end() || !addrpfx::canonical_addr(ip_it->second)) return;
         if (cb_) cb_(dns_event_from_line(p, parser_.source(), evtime::now_ms()));
     }
     EventCallback cb_;
@@ -523,7 +541,7 @@ int main(int argc, char** argv) {
     std::cout << std::unitbuf;
 
     if (argc < 2) {
-        std::cerr << "Usage: sudo " << argv[0] << " <iface> [--enforce] [--allow IP]... [--never-block IP]... [--auth-log P|journald] [--access-log P] [--dns-log P] [--surge-min-syn N] [--surge-min-udp N] [--state-dir D] [--log-level L] [--log-format text|json]\n";
+        std::cerr << "Usage: sudo " << argv[0] << " <iface> [--enforce] [--allow IP|RANGE]... [--never-block IP|RANGE]... [--auth-log P|journald] [--access-log P] [--dns-log P] [--surge-min-syn N] [--surge-min-udp N] [--state-dir D] [--log-level L] [--log-format text|json]\n";
         std::cerr << "       sudo " << argv[0] << " cleanup <iface>\n";
         std::cerr << "       sudo " << argv[0] << " reset\n";
         std::cerr << "       sudo " << argv[0] << " report\n";
@@ -567,12 +585,23 @@ int main(int argc, char** argv) {
 
     // Normal Start
     std::string iface = cmd_or_iface;
-    std::unordered_set<std::uint32_t> allow{*parse_ipv4_local("127.0.0.1")};
-    std::vector<std::string> allow_text{"::1"};   // --allow entries: addresses or ranges, either family
+    // Kernel allowlist: addresses or ranges, either family.
+    std::vector<std::string> allow{"127.0.0.1", "::1"};
     add_iface_ips(allow, iface);
     add_gateway_ips(allow);
 
-    std::unordered_set<std::uint32_t> extra_never_block;
+    // Same address listed twice (lo's own 127.0.0.1, say) is harmless
+    // but clutters the banner; keep the first of each.
+    auto dedupe = [](std::vector<std::string>& v) {
+        std::unordered_set<std::string> seen;
+        std::vector<std::string> out;
+        for (auto& a : v) {
+            std::string c = addrpfx::canonical(a).value_or(a);
+            if (seen.insert(c).second) out.push_back(c);
+        }
+        v = std::move(out);
+    };
+    std::vector<std::string> extra_never_block;
     std::atomic<bool> enforce_mode{false};
     std::string auth_log;
     if (access("/var/log/secure", R_OK) == 0) auth_log = "/var/log/secure";
@@ -593,11 +622,12 @@ int main(int argc, char** argv) {
         std::string_view arg{argv[i]};
         if (arg == "--allow" && i + 1 < argc) {
             std::string a = argv[++i];
-            if (addrpfx::parse(a)) allow_text.push_back(a);
+            if (addrpfx::parse(a)) allow.push_back(a);
             else std::cerr << "WARN: --allow " << a << " is not an address or range, ignored\n";
         } else if (arg == "--never-block" && i + 1 < argc) {
-            if (auto ip = parse_ipv4_local(argv[++i])) extra_never_block.insert(*ip);
-            else std::cerr << "WARN: --never-block ignoring invalid IPv4 address " << argv[i] << "\n";
+            std::string a = argv[++i];
+            if (addrpfx::parse(a)) extra_never_block.push_back(a);
+            else std::cerr << "WARN: --never-block " << a << " is not an address or range, ignored\n";
         } else if (arg == "--enforce") {
             enforce_mode = true;
         } else if ((arg == "--ttl" || arg == "--threshold" || arg == "--window") && i + 1 < argc) {
@@ -736,14 +766,14 @@ int main(int argc, char** argv) {
     // spoofed packet would most like to get us to block. These are not
     // added to the kernel allowlist itself, which would also exempt them
     // from XDP rate limiting.
-    std::unordered_set<std::uint32_t> never_block = allow;
-    never_block.insert(extra_never_block.begin(), extra_never_block.end());
+    std::vector<std::string> never_block = allow;
+    never_block.insert(never_block.end(), extra_never_block.begin(), extra_never_block.end());
     {
         // systemd-resolved points /etc/resolv.conf at its 127.0.0.53 stub;
         // the real upstream resolvers are in its own resolv.conf.
         for (const char* path : {"/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"}) {
             std::ifstream resolv(path);
-            for (auto ip : parse_resolv_conf_nameservers(resolv)) never_block.insert(ip);
+            for (auto& ip : parse_resolv_conf_nameservers(resolv)) never_block.push_back(ip);
         }
         // Remote hosts of logged-in sessions (usually the operator starting
         // the engine over SSH). utmp only lists sessions that passed
@@ -751,18 +781,23 @@ int main(int argc, char** argv) {
         // attacker mid-brute-force a free pass.
         setutxent();
         while (struct utmpx* u = getutxent()) {
-            if (u->ut_type != USER_PROCESS || u->ut_addr_v6[0] == 0) continue;
-            // IPv4 sessions keep the address in the first word; IPv6 ones
-            // fill the rest, and are out of scope here (ADR-0008).
-            if (u->ut_addr_v6[1] || u->ut_addr_v6[2] || u->ut_addr_v6[3]) continue;
-            never_block.insert(static_cast<std::uint32_t>(u->ut_addr_v6[0]));
+            if (u->ut_type != USER_PROCESS) continue;
+            const auto* w = u->ut_addr_v6;
+            if (!w[0] && !w[1] && !w[2] && !w[3]) continue;
+            char buf[INET6_ADDRSTRLEN]{};
+            // IPv4 sessions keep the address in the first word only.
+            if (!w[1] && !w[2] && !w[3]) inet_ntop(AF_INET, w, buf, sizeof buf);
+            else inet_ntop(AF_INET6, w, buf, sizeof buf);
+            never_block.emplace_back(buf);
         }
         endutxent();
         for (const char* var : {"SSH_CONNECTION", "SSH_CLIENT"}) {
-            if (auto ip = parse_ssh_connection_env(std::getenv(var))) never_block.insert(*ip);
+            if (auto ip = parse_ssh_connection_env(std::getenv(var))) never_block.push_back(*ip);
         }
     }
 
+    dedupe(allow);
+    dedupe(never_block);
     std::string mode_str = enforce_mode ? "ENFORCE" : "DETECT";
 
     diag << "=== ENGINE STARTUP BANNER ===\n";
@@ -776,9 +811,9 @@ int main(int argc, char** argv) {
     diag << "Access Log:" << access_log << "\n";
     diag << "DNS Log:   " << (dns_log.empty() ? "(none; --dns-log enables DNS_TUNNEL)" : dns_log) << "\n";
     diag << "Allowed:   ";
-    for (auto ip : allow) diag << ip_to_string(ip) << " ";
+    for (const auto& a : allow) diag << a << " ";
     diag << "\nNeverBlock:";
-    for (auto ip : never_block) diag << " " << ip_to_string(ip);
+    for (const auto& a : never_block) diag << " " << a;
     diag << "\nDashboard: http://127.0.0.1:5000/?showcase=1\n";
     diag << "=============================\n";
     
@@ -825,8 +860,7 @@ int main(int argc, char** argv) {
         capdrop::drop_bounding_except({});
         capdrop::drop_all_capabilities("[engine]");
 
-        std::vector<std::string> allow_entries = allow_text;
-        for (std::uint32_t a : allow) allow_entries.push_back(ip_to_string(a));
+        const std::vector<std::string>& allow_entries = allow;
         BlockList blocklist{engine.allowed_fd(), engine.blocked_fd(), engine.stats_fd(), engine.proto_stats_fd(),
                             allow_entries, &storage};
         
@@ -872,7 +906,7 @@ int main(int argc, char** argv) {
 
         // Never-block list (ban_guard.h), handed over before any watcher
         // thread starts.
-        for (std::uint32_t ip : never_block) runner.ban_guard().add_never_block(ip);
+        for (const auto& a : never_block) runner.ban_guard().add_never_block(a);
         
         EventCallback on_event = [&](const Event& e) {
             auto run_rules = [&] {
