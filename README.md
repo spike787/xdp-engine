@@ -154,6 +154,8 @@ Useful options:
 - `--auth-log PATH|journald`, `--access-log PATH` and `--dns-log PATH`
   (optional, dnsmasq query log) pick the logs to read;
   `--state-dir DIR` (default `./state`) keeps read positions across restarts.
+- `--surge-min-syn N` / `--surge-min-udp N`: the lowest total rate (per
+  second, all sources) that can count as a flood from many addresses.
 - `--log-level debug|info|warn|error` and `--log-format text|json`. Every
   line is flushed as it's written; with `json`, stdout is one JSON object
   per line and the startup checks go to stderr.
