@@ -39,6 +39,7 @@
 
 #include "bouncer_diff.h"
 #include "capdrop.h"
+#include "privdrop.h"
 #include "common.h"
 #include "addr_prefix.h"
 
@@ -287,7 +288,7 @@ int main(int argc, char** argv) {
         std::cerr << "Usage: sudo " << argv[0]
                   << " <iface> [--lapi-url URL] [--lapi-token TOKEN] [--poll-interval SEC]\n"
                      "       [--lapi-ca-cert FILE] [--lapi-client-cert FILE] "
-                     "[--lapi-client-key FILE] [--lapi-insecure-skip-verify]\n";
+                     "[--lapi-client-key FILE] [--lapi-insecure-skip-verify] [--user NAME]\n";
         std::cerr << "       sudo " << argv[0] << " cleanup <iface>\n";
         return 1;
     }
@@ -305,6 +306,7 @@ int main(int argc, char** argv) {
     std::string lapi_url = getenv_or("LOCAL_API_URL", "http://127.0.0.1:8088");
     std::string lapi_token = getenv_or("LOCAL_API_TOKEN", "");
     int poll_interval_s = 2;
+    std::string run_as;  // --user: switch to this user once attached
     LapiTlsConfig tls;
     tls.ca_cert = getenv_or("LAPI_CA_CERT", "");
     tls.client_cert = getenv_or("LAPI_CLIENT_CERT", "");
@@ -320,6 +322,20 @@ int main(int argc, char** argv) {
         else if (arg == "--lapi-client-cert" && i + 1 < argc) tls.client_cert = argv[++i];
         else if (arg == "--lapi-client-key" && i + 1 < argc) tls.client_key = argv[++i];
         else if (arg == "--lapi-insecure-skip-verify") tls.insecure_skip_verify = true;
+        else if (arg == "--user" && i + 1 < argc) run_as = argv[++i];
+        else {
+            std::cerr << "[bouncer-xdp] unknown option " << arg << " (run without arguments for usage)\n";
+            return 1;
+        }
+    }
+    std::optional<privdrop::Target> drop_target;
+    if (!run_as.empty()) {
+        std::string err;
+        drop_target = privdrop::lookup(run_as, err);
+        if (!drop_target) {
+            std::cerr << "[bouncer-xdp] --user: " << err << "\n";
+            return 1;
+        }
     }
 
     if (lapi_token.empty()) {
@@ -426,8 +442,15 @@ int main(int argc, char** argv) {
     // which needs no capability either - so we drop everything now rather
     // than carrying full root privilege for a process that polls an HTTP
     // endpoint in a loop for the rest of its life.
-    capdrop::drop_bounding_except({});
-    capdrop::drop_all_capabilities("[bouncer-xdp]");
+    if (drop_target) {
+        if (auto e = privdrop::drop_to(*drop_target, {}, "[bouncer-xdp]"); !e.empty()) {
+            std::cerr << "[bouncer-xdp] could not switch to user " << run_as << ": " << e << "\n";
+            return 1;
+        }
+    } else {
+        capdrop::drop_bounding_except({});
+        capdrop::drop_all_capabilities("[bouncer-xdp]");
+    }
 
     std::cout << "[bouncer-xdp] polling " << lapi_url << "/decisions every "
               << poll_interval_s << "s\n";

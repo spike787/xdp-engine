@@ -54,6 +54,7 @@ inline std::string mask_to_names(std::uint64_t mask) {
         {CAP_SETUID, "CAP_SETUID"},       {CAP_SETGID, "CAP_SETGID"},
         {CAP_SETPCAP, "CAP_SETPCAP"},     {CAP_SYS_ADMIN, "CAP_SYS_ADMIN"},
         {CAP_NET_RAW, "CAP_NET_RAW"},     {CAP_DAC_OVERRIDE, "CAP_DAC_OVERRIDE"},
+        {CAP_DAC_READ_SEARCH, "CAP_DAC_READ_SEARCH"}, {CAP_CHOWN, "CAP_CHOWN"},
     };
     if (mask == 0) return "(none)";
     std::string out;

@@ -4,6 +4,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <cerrno>
 #include <cstring>
 
 int main(int argc, char** argv) {
@@ -29,12 +30,21 @@ int main(int argc, char** argv) {
     strncpy(addr.sun_path, "/run/xdp_engine.sock", sizeof(addr.sun_path) - 1);
     
     if (connect(fd, (struct sockaddr*)&addr, sizeof(addr)) != 0) {
-        std::cerr << "connect error (is the engine running as root?)\n";
+        const int err = errno;
+        if (err == ENOENT || err == ECONNREFUSED) {
+            std::cerr << "engine-cli: the engine isn't running (no " << addr.sun_path << ").\n";
+        } else if (err == EACCES || err == EPERM) {
+            std::cerr << "engine-cli: permission denied on " << addr.sun_path << ".\n"
+                      << "Use sudo, or join the xdp-engine group (sudo usermod -aG xdp-engine $USER),\n"
+                      << "then log out and back in.\n";
+        } else {
+            std::cerr << "engine-cli: cannot connect to " << addr.sun_path << ": " << std::strerror(err) << "\n";
+        }
         close(fd);
         return 1;
     }
     
-    write(fd, cmd.c_str(), cmd.length());
+    (void)!write(fd, cmd.c_str(), cmd.length());
     
     char buf[1024];
     while (true) {
