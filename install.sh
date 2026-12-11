@@ -64,6 +64,7 @@ if [[ -f $PREFIX/engine.db && ! -e $DATA/engine.db ]]; then
     mv "$PREFIX"/engine.db* "$DATA/"
 fi
 [[ -d $PREFIX/state && ! -e $DATA/state ]] && mv "$PREFIX/state" "$DATA/state"
+install -d -m 0700 -o "$SVC_USER" -g "$SVC_USER" "$DATA/state"
 chown -R "$SVC_USER:$SVC_USER" "$DATA"
 
 install -d -m 0750 -o root -g "$SVC_USER" "$CONF"

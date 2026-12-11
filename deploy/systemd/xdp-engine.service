@@ -16,7 +16,10 @@ ExecStart=/opt/xdp-engine/engine ${IFACE} --user xdp-engine --db /var/lib/xdp-en
 Restart=on-failure
 RestartSec=2
 
-CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_BPF CAP_CHOWN CAP_SETUID CAP_SETGID CAP_SETPCAP
+# Setup runs as root in a folder owned by xdp-engine, so it needs
+# CAP_DAC_OVERRIDE/CAP_FOWNER/CAP_CHOWN; all but CAP_DAC_READ_SEARCH are
+# dropped when it switches user.
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_FOWNER CAP_BPF CAP_CHOWN CAP_SETUID CAP_SETGID CAP_SETPCAP
 ProtectSystem=strict
 # /run for the control socket, /tmp for "engine-cli export".
 ReadWritePaths=/var/lib/xdp-engine /run /tmp

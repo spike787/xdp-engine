@@ -235,12 +235,22 @@ int main(int argc, char** argv) {
         res.set_content(format_prometheus_metrics(summary), "text/plain; version=0.0.4; charset=utf-8");
     });
 
-    std::cout << "[local-api] listening on " << bind_addr << ":" << port << " (db=" << db_path << ", tls="
-              << (tls_enabled ? (tls_client_ca.empty() ? "server-only" : "mutual") : "off")
-              << ")\n";
-    if (!svr.listen(bind_addr, port)) {
-        std::cerr << "[local-api] failed to listen on " << bind_addr << ":" << port << "\n";
+    // httplib's default also sets SO_REUSEPORT, which lets a second
+    // local-api (same user) silently share the port with an old one and
+    // answer half the requests. Plain SO_REUSEADDR only: quick restarts
+    // still work, a second copy fails loudly.
+    svr.set_socket_options([](socket_t sock) {
+        int yes = 1;
+        setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
+    });
+    if (!svr.bind_to_port(bind_addr, port)) {
+        std::cerr << "[local-api] cannot listen on " << bind_addr << ":" << port
+                  << " - most likely another program (an older local-api?) already uses that port. "
+                     "Check with: sudo ss -ltnp 'sport = :" << port << "'\n";
         return 1;
     }
-    return 0;
+    std::cout << "[local-api] listening on " << bind_addr << ":" << port << " (db=" << db_path << ", tls="
+              << (tls_enabled ? (tls_client_ca.empty() ? "server-only" : "mutual") : "off")
+              << ")" << std::endl;
+    return svr.listen_after_bind() ? 0 : 1;
 }
