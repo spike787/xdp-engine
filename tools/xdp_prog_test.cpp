@@ -42,6 +42,7 @@
 #include <bpf/libbpf.h>
 
 #include "common.h" // block_record, drop_event, REASON_*
+#include "addr_prefix.h"
 
 namespace {
 
@@ -232,6 +233,77 @@ std::vector<std::uint8_t> make_pkt(const PktOpts& o) {
     return pkt;
 }
 
+struct Pkt6Opts {
+    const char* src = "2001:db8:1:2::5";
+    const char* dst = "2001:db8::1";
+    std::uint8_t proto = 6;
+    std::uint8_t tcp_flags = 0x02;
+    std::uint16_t dport = 80;
+    std::uint16_t sport = 51234;
+    std::uint8_t icmp_type = 128;   // echo request
+    bool hop_by_hop = false;        // an 8-byte Hop-by-Hop header before the payload
+    int fragment = -1;              // -1: none; else a Fragment header with this offset (8-byte units)
+};
+
+std::vector<std::uint8_t> make_pkt6(const Pkt6Opts& o) {
+    std::vector<std::uint8_t> l4;
+    if (o.proto == 6) {
+        TcpHdr tcp{};
+        tcp.sport = htons(o.sport);
+        tcp.dport = htons(o.dport);
+        tcp.data_off = 5 << 4;
+        tcp.flags = o.tcp_flags;
+        auto* b = reinterpret_cast<std::uint8_t*>(&tcp);
+        l4.assign(b, b + sizeof tcp);
+    } else if (o.proto == 17) {
+        std::uint16_t udp[4] = {htons(o.sport), htons(o.dport), htons(12), 0};
+        auto* b = reinterpret_cast<std::uint8_t*>(udp);
+        l4.assign(b, b + sizeof udp);
+        l4.insert(l4.end(), {1, 2, 3, 4});
+    } else {
+        l4 = {o.icmp_type, 0, 0, 0, 0, 0, 0, 0};
+    }
+    std::vector<std::uint8_t> ext;
+    std::uint8_t first = o.proto;
+    if (o.fragment >= 0) {
+        std::uint16_t off = htons(static_cast<std::uint16_t>(o.fragment << 3));
+        std::vector<std::uint8_t> fh = {o.proto, 0, static_cast<std::uint8_t>(off & 0xff), static_cast<std::uint8_t>(off >> 8), 0, 0, 0, 1};
+        ext.insert(ext.begin(), fh.begin(), fh.end());
+        first = 44;
+    }
+    if (o.hop_by_hop) {
+        std::vector<std::uint8_t> hh = {first, 0, 1, 4, 0, 0, 0, 0};   // PadN option
+        ext.insert(ext.begin(), hh.begin(), hh.end());
+        first = 0;
+    }
+    std::vector<std::uint8_t> pkt(sizeof(EthHdr) + sizeof(Ipv6Hdr), 0);
+    auto* eth = reinterpret_cast<EthHdr*>(pkt.data());
+    std::memset(eth->dst, 0x11, 6);
+    std::memset(eth->src, 0x22, 6);
+    eth->ethertype = htons(kEthPIpv6);
+    auto* ip6 = reinterpret_cast<Ipv6Hdr*>(pkt.data() + sizeof(EthHdr));
+    ip6->ver_tc_hi = 0x60;
+    ip6->payload_len = htons(static_cast<std::uint16_t>(ext.size() + l4.size()));
+    ip6->nexthdr = first;
+    ip6->hop_limit = 64;
+    inet_pton(AF_INET6, o.src, ip6->saddr);
+    inet_pton(AF_INET6, o.dst, ip6->daddr);
+    pkt.insert(pkt.end(), ext.begin(), ext.end());
+    pkt.insert(pkt.end(), l4.begin(), l4.end());
+    return pkt;
+}
+
+// Kernel map key for an address or range ("1.2.3.4", "10.0.0.0/8", "2001:db8::/48").
+lpm_key pk(const char* text) { return *addrpfx::parse(text); }
+// An address as the kernel reports it in events (IPv4-mapped for IPv4).
+addr16 a16(const char* text) {
+    lpm_key k = pk(text);
+    addr16 a{};
+    std::memcpy(a.w, k.addr, 16);
+    return a;
+}
+bool same(const addr16& a, const addr16& b) { return std::memcmp(&a, &b, sizeof a) == 0; }
+
 std::uint32_t ip_key(const char* dotted) {
     std::uint32_t k = 0;
     inet_pton(AF_INET, dotted, &k);
@@ -243,7 +315,7 @@ struct EventSink {
     int by_reason[8] = {};
     std::uint32_t last_detail[8] = {};
     std::uint64_t last_hits[8] = {};
-    std::uint32_t last_src[8] = {};
+    addr16 last_src[8] = {};
 };
 int on_event(void* ctx, void* data, size_t len) {
     auto* sink = static_cast<EventSink*>(ctx);
@@ -256,7 +328,7 @@ int on_event(void* ctx, void* data, size_t len) {
         sink->by_reason[e->reason]++;
         sink->last_detail[e->reason] = e->detail;
         sink->last_hits[e->reason] = e->total_hits;
-        sink->last_src[e->reason] = e->src_ip;
+        sink->last_src[e->reason] = e->src;
     }
     return 0;
 }
@@ -346,18 +418,21 @@ int main() {
         check(proto_count(kProtoIcmpIdx) == icmp_before + 1, "IPv6 ICMPv6: proto_stats[icmp] +1 (shared w/ IPv4 ICMP)");
     }
 
-    // --- IPv6 with a Hop-by-Hop extension header ahead of its real payload:
-    // demonstrates ADR-0008's stated extension-header limitation concretely
-    // (classified by the extension header's own protocol number, landing in
-    // "other" - not silently misreported as something else, but not resolved
-    // to the real payload protocol either) ---
+    // --- IPv6 with a Hop-by-Hop extension header ahead of TCP: the header
+    // chain is walked, so the packet counts as TCP ---
     {
-        std::uint64_t other_before = proto_count(kProtoOtherIdx);
+        std::uint64_t tcp_before = proto_count(kProtoTcpIdx);
+        Pkt6Opts o; o.hop_by_hop = true; o.tcp_flags = 0x10;
+        std::uint32_t verdict = run(prog_fd, make_pkt6(o));
+        check(verdict == kXdpPass, "IPv6 Hop-by-Hop + TCP: XDP_PASS");
+        check(proto_count(kProtoTcpIdx) == tcp_before + 1, "IPv6 Hop-by-Hop + TCP: counted as TCP (extension headers walked)");
+    }
+    // --- an IPv6 Hop-by-Hop header cut short: no read past the end ---
+    {
+        std::uint64_t passed_before = passed_count();
         auto pkt = make_eth_ipv6(IPPROTO_HOPOPTS, /*include_tcp_header=*/false);
-        std::uint32_t verdict = run(prog_fd, pkt);
-        check(verdict == kXdpPass, "IPv6 Hop-by-Hop ext header: XDP_PASS");
-        check(proto_count(kProtoOtherIdx) == other_before + 1,
-              "IPv6 Hop-by-Hop ext header: proto_stats[other] +1 (known limitation, not a bug)");
+        check(run(prog_fd, pkt) == kXdpPass, "IPv6 truncated extension header: XDP_PASS");
+        check(passed_count() == passed_before, "IPv6 truncated extension header: not classified");
     }
 
     // --- Truncated IPv6 header: must not read out of bounds, must not crash,
@@ -413,7 +488,7 @@ int main() {
 
     // --- F17: blocklist must apply to VLAN-tagged frames too ---
     {
-        std::uint32_t k = ip_key("198.51.100.3");
+        lpm_key k = pk("198.51.100.3");
         block_record rec{};
         bpf_map_update_elem(blocked_fd, &k, &rec, BPF_ANY);
         PktOpts plain; plain.src = "198.51.100.3";
@@ -467,7 +542,7 @@ int main() {
         for (const auto& h : hosts) { sweep.dst = h.c_str(); run(prog_fd, make_pkt(sweep)); }
         drain();
         check(sink.by_reason[REASON_ICMPSWEEP] == 1, "echo requests to 20 addresses: exactly one ICMP sweep event");
-        check(sink.last_src[REASON_ICMPSWEEP] == ip_key("198.51.100.16"), "ICMP sweep event names the sweeping source");
+        check(same(sink.last_src[REASON_ICMPSWEEP], a16("198.51.100.16")), "ICMP sweep event names the sweeping source");
 
         PktOpts reply = echo; reply.src = "198.51.100.6"; reply.icmp_type = 0;
         PktOpts unreach = echo; unreach.src = "198.51.100.7"; unreach.icmp_type = 3;
@@ -479,7 +554,7 @@ int main() {
         drain();
         check(sink.by_reason[REASON_ICMPSWEEP] == 0, "echo replies / dest-unreachable to 20 addresses: no event (not probing)");
 
-        std::uint32_t kb = ip_key("198.51.100.8");
+        lpm_key kb = pk("198.51.100.8");
         block_record rec{};
         bpf_map_update_elem(blocked_fd, &kb, &rec, BPF_ANY);
         PktOpts blocked = echo; blocked.src = "198.51.100.8";
@@ -489,7 +564,7 @@ int main() {
         check(sink.by_reason[REASON_ICMPSWEEP] == 0, "sweep from a blocked source: no event");
         bpf_map_delete_elem(blocked_fd, &kb);
 
-        std::uint32_t ka = ip_key("198.51.100.9");
+        lpm_key ka = pk("198.51.100.9");
         std::uint8_t one = 1;
         bpf_map_update_elem(allowed_fd, &ka, &one, BPF_ANY);
         PktOpts allowed = echo; allowed.src = "198.51.100.9";
@@ -624,10 +699,131 @@ int main() {
         for (int c = 0; c < ncpus; c++) {
             dsyn += after[c].syn - before[c].syn;
             dudp += after[c].udp - before[c].udp;
-            named = named || after[c].last_udp_src == ip_key("198.51.100.71");
+            named = named || same(after[c].last_udp_src, a16("198.51.100.71"));
         }
         check(dsyn == 5 && dudp == 5, "surge counters: 5 SYNs and 5 UDP counted, replies to ephemeral ports not");
         check(named, "surge counters keep a recent UDP source");
+    }
+
+    // --- address ranges (LPM tries): block a /24, allow inside a blocked range ---
+    {
+        lpm_key net = pk("198.51.102.0/24");
+        block_record rec{};
+        bpf_map_update_elem(blocked_fd, &net, &rec, BPF_ANY);
+        PktOpts in; in.src = "198.51.102.77"; in.tcp_flags = 0x10;
+        PktOpts out; out.src = "198.51.103.1"; out.tcp_flags = 0x10;
+        check(run(prog_fd, make_pkt(in)) == kXdpDrop, "blocked 198.51.102.0/24: an address inside is dropped");
+        check(run(prog_fd, make_pkt(out)) == kXdpPass, "blocked 198.51.102.0/24: an address outside passes");
+        lpm_key office = pk("198.51.102.64/26");
+        std::uint8_t one = 1;
+        bpf_map_update_elem(allowed_fd, &office, &one, BPF_ANY);
+        check(run(prog_fd, make_pkt(in)) == kXdpPass, "allowed /26 inside a blocked /24: the allowlist wins");
+        bpf_map_delete_elem(allowed_fd, &office);
+        bpf_map_delete_elem(blocked_fd, &net);
+        check(run(prog_fd, make_pkt(in)) == kXdpPass, "range unblocked: passes again");
+    }
+
+    // --- kernel-side expiry backstop (F29) ---
+    {
+        lpm_key k = pk("198.51.104.1");
+        block_record expired{};
+        expired.expires_at_ns = 1;   // long past on CLOCK_MONOTONIC
+        bpf_map_update_elem(blocked_fd, &k, &expired, BPF_ANY);
+        PktOpts o; o.src = "198.51.104.1"; o.tcp_flags = 0x10;
+        check(run(prog_fd, make_pkt(o)) == kXdpPass, "expired block: passes even if user space never removed it");
+        block_record future{};
+        future.expires_at_ns = ~0ULL;
+        bpf_map_update_elem(blocked_fd, &k, &future, BPF_ANY);
+        check(run(prog_fd, make_pkt(o)) == kXdpDrop, "block not yet expired: dropped");
+        bpf_map_delete_elem(blocked_fd, &k);
+    }
+
+    // --- IPv6 enforcement: exact address and /48 range ---
+    {
+        Pkt6Opts o; o.src = "2001:db8:bad:1::5"; o.tcp_flags = 0x10;
+        check(run(prog_fd, make_pkt6(o)) == kXdpPass, "IPv6 source, not blocked: XDP_PASS");
+        lpm_key one6 = pk("2001:db8:bad:1::5");
+        block_record rec{};
+        bpf_map_update_elem(blocked_fd, &one6, &rec, BPF_ANY);
+        check(run(prog_fd, make_pkt6(o)) == kXdpDrop, "IPv6 address blocked: XDP_DROP");
+        bpf_map_delete_elem(blocked_fd, &one6);
+        lpm_key net6 = pk("2001:db8:bad::/48");
+        bpf_map_update_elem(blocked_fd, &net6, &rec, BPF_ANY);
+        Pkt6Opts other = o; other.src = "2001:db8:bad:ffff::1";
+        Pkt6Opts outside = o; outside.src = "2001:db8:bae::1";
+        check(run(prog_fd, make_pkt6(other)) == kXdpDrop, "IPv6 /48 blocked: another address inside is dropped");
+        check(run(prog_fd, make_pkt6(outside)) == kXdpPass, "IPv6 /48 blocked: an address outside passes");
+        Pkt6Opts hh = other; hh.hop_by_hop = true;
+        check(run(prog_fd, make_pkt6(hh)) == kXdpDrop, "IPv6 /48 blocked: dropped with a Hop-by-Hop header too");
+        bpf_map_delete_elem(blocked_fd, &net6);
+        // an IPv4 range never matches IPv6 and the other way round
+        lpm_key all4 = pk("0.0.0.0/0");
+        bpf_map_update_elem(blocked_fd, &all4, &rec, BPF_ANY);
+        check(run(prog_fd, make_pkt6(o)) == kXdpPass, "0.0.0.0/0 blocked: IPv6 still passes");
+        bpf_map_delete_elem(blocked_fd, &all4);
+    }
+
+    // --- IPv6 detection, kept per /64 ---
+    {
+        drain();
+        Pkt6Opts o;
+        for (int i = 0; i < 15; i++) {
+            std::string src = "2001:db8:5:6::" + std::to_string(100 + i);   // a new address every probe
+            o.src = src.c_str();
+            o.dport = static_cast<std::uint16_t>(1000 + i);
+            run(prog_fd, make_pkt6(o));
+        }
+        drain();
+        check(sink.by_reason[REASON_PORTSCAN] == 1, "IPv6 SYNs to 15 ports, new address each time within one /64: one scan event");
+        check((sink.last_detail[REASON_PORTSCAN] & EVENT_SRC_PREFIX64) && same(sink.last_src[REASON_PORTSCAN], a16("2001:db8:5:6::")),
+              "IPv6 scan event names the /64");
+
+        Pkt6Opts frag = o; frag.src = "2001:db8:7::1"; frag.fragment = 100;
+        for (int i = 0; i < 20; i++) { frag.dport = static_cast<std::uint16_t>(2000 + i); run(prog_fd, make_pkt6(frag)); }
+        drain();
+        check(sink.by_reason[REASON_PORTSCAN] == 0, "IPv6 non-first fragments: never parsed as TCP");
+
+        Pkt6Opts echo; echo.src = "2001:db8:8::1"; echo.proto = 58; echo.icmp_type = 128;
+        Pkt6Opts ns = echo; ns.src = "2001:db8:9::1"; ns.icmp_type = 135;   // neighbour solicitation
+        for (int h = 1; h <= 10; h++) {
+            std::string d = "2001:db8:100::" + std::to_string(h);
+            echo.dst = d.c_str();
+            ns.dst = d.c_str();
+            run(prog_fd, make_pkt6(echo));
+            run(prog_fd, make_pkt6(ns));
+        }
+        drain();
+        check(sink.by_reason[REASON_ICMPSWEEP] == 1, "ICMPv6 echo to 10 addresses: one sweep event; neighbour discovery: none");
+
+        Pkt6Opts u; u.src = "2001:db8:a::1"; u.proto = 17; u.dport = 53;
+        for (int i = 0; i < 400; i++) run(prog_fd, make_pkt6(u));
+        drain();
+        check(sink.by_reason[REASON_UDPFLOOD] == 1, "IPv6 UDP flood from one /64: one event");
+    }
+
+    // --- event budget (F27): one kind can't take the whole ring buffer ---
+    {
+        int budget_fd = bpf_object__find_map_fd_by_name(obj, "event_budget");
+        drain();
+        int scanners = EVENT_BUDGET_PER_SEC + 300;
+        for (int s = 0; s < scanners; s++) {
+            std::string src = "100.64." + std::to_string(s / 250) + "." + std::to_string(s % 250 + 1);
+            PktOpts o; o.src = src.c_str();
+            for (int port = 1; port <= 10; port++) { o.dport = static_cast<std::uint16_t>(port); run(prog_fd, make_pkt(o)); }
+        }
+        drain();
+        std::vector<event_budget> b(ncpus);
+        std::uint32_t r = REASON_PORTSCAN;
+        bpf_map_lookup_elem(budget_fd, &r, b.data());
+        std::uint64_t suppressed = 0;
+        for (const auto& x : b) suppressed += x.suppressed;
+        check(sink.by_reason[REASON_PORTSCAN] <= EVENT_BUDGET_PER_SEC * ncpus && suppressed > 0,
+              "1300 scanners in a second: events capped per reason, the rest counted (" + std::to_string(suppressed) + ")");
+        // another reason still gets through in the same second
+        Pkt6Opts u; u.src = "2001:db8:b::1"; u.proto = 17; u.dport = 53;
+        for (int i = 0; i < 400; i++) run(prog_fd, make_pkt6(u));
+        drain();
+        check(sink.by_reason[REASON_UDPFLOOD] == 1, "a UDP flood event still gets through while scans are capped");
     }
 
     ring_buffer__free(rb);

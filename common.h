@@ -6,20 +6,40 @@
  * Shared header between kernel (eBPF) and user space (C++).
  * Use standard fixed-width types compatible with both.
  */
+/*
+ * Addresses: every address is 16 bytes in network byte order. IPv4 is
+ * stored IPv4-mapped (::ffff:a.b.c.d, RFC 4291), so one set of maps and
+ * one code path serve both families, and an IPv4 range a.b.c.0/24 is the
+ * 128-bit prefix ::ffff:a.b.c.0/120.
+ */
+struct addr16 {
+    __u32 w[4];
+};
+
+/* Key of the allow / block LPM tries: the first `prefixlen` bits of addr. */
+struct lpm_key {
+    __u32 prefixlen;   /* host byte order, 0..128 */
+    __u32 addr[4];     /* network byte order */
+};
+
 struct block_record {
     __u64 hits;
-    __u64 expires_at_ns; // 0 means permanent block
+    __u64 expires_at_ns; // CLOCK_MONOTONIC (bpf_ktime_get_ns); 0 means permanent
 };
 
 /* Event sent from XDP to user space: a drop, or something detected */
 struct drop_event {
-    __u64 ts_ns;      // Timestamp (bpf_ktime_get_ns)
-    __u32 src_ip;     // Source address (network byte order)
-    __u32 reason;     // REASON_*
-    __u64 total_hits; // Count behind the event (drops, ports, pps, destinations)
-    __u32 detail;     // REASON_PORTSCAN: SCAN_KIND_* bits seen in the window
-    __u32 pad;
+    __u64 ts_ns;          // Timestamp (bpf_ktime_get_ns)
+    struct addr16 src;    // Source (IPv4-mapped for IPv4; the /64 for IPv6 detections, see EVENT_SRC_PREFIX64)
+    __u32 reason;         // REASON_*
+    __u32 detail;         // REASON_PORTSCAN: SCAN_KIND_* bits; EVENT_SRC_PREFIX64
+    __u64 total_hits;     // Count behind the event (drops, ports, pps, destinations)
 };
+
+/* drop_event.detail: `src` is an IPv6 /64, not one address. Detection state
+ * for IPv6 is kept per /64, because one host normally holds a whole /64 and
+ * can use a new address from it for every packet. */
+#define EVENT_SRC_PREFIX64 0x10000
 
 #define REASON_BLOCKLIST  0  // dropped: source is blocked
 #define REASON_RATELIMIT  1  // SYNs from one source over the limit (dropped)
@@ -44,10 +64,24 @@ struct drop_event {
 /* Per-CPU packet counters the engine reads every second to spot floods
  * from many (forged) sources, which no per-source counter can see. */
 struct surge_counter {
-    __u64 syn;          // SYN-only packets
-    __u64 udp;          // UDP to non-ephemeral ports
-    __u32 last_syn_src; // a recent source, to name in the alert
-    __u32 last_udp_src;
+    __u64 syn;                  // SYN-only packets
+    __u64 udp;                  // UDP to non-ephemeral ports
+    struct addr16 last_syn_src; // a recent source, to name in the alert
+    struct addr16 last_udp_src;
+};
+
+/* Per-CPU, per-reason budget for ring-buffer events (review F27): at most
+ * EVENT_BUDGET_PER_SEC events of one reason per CPU per second, so a flood
+ * of one kind can't crowd the others out of the ring buffer. What's held
+ * back, and what the ring buffer had no room for, is counted. */
+#define EVENT_BUDGET_PER_SEC 1000
+#define EVENT_REASONS        8
+struct event_budget {
+    __u64 window_start_ns;
+    __u32 sent;
+    __u32 pad;
+    __u64 suppressed;   // over budget
+    __u64 lost;         // ring buffer full
 };
 
 /*

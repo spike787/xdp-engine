@@ -424,3 +424,32 @@ TEST(RuleOptions, DistributedFloodCountsPerPathAcrossSources) {
     }
     EXPECT_EQ(q, 0u);
 }
+
+// ---------------- Phase D: addresses and ranges for the kernel maps ----------------
+#include "../addr_prefix.h"
+
+TEST(AddrPrefix, ParsesAndPrintsBothFamiliesAndRanges) {
+    EXPECT_EQ(addrpfx::canonical("203.0.113.9"), "203.0.113.9");
+    EXPECT_EQ(addrpfx::canonical("203.0.113.77/24"), "203.0.113.0/24");   // masked to the prefix
+    EXPECT_EQ(addrpfx::canonical("0.0.0.0/0"), "0.0.0.0/0");
+    EXPECT_EQ(addrpfx::canonical("2001:DB8:0:0::1"), "2001:db8::1");
+    EXPECT_EQ(addrpfx::canonical("2001:db8:1:2:3::/64"), "2001:db8:1:2::/64");
+    EXPECT_EQ(addrpfx::canonical("::ffff:198.51.100.4"), "198.51.100.4");  // IPv4-mapped prints as IPv4
+    for (const char* bad : {"", "1.2.3", "1.2.3.4/33", "2001:db8::/129", "1.2.3.4/", "1.2.3.4/x", "host.example"}) {
+        EXPECT_FALSE(addrpfx::parse(bad)) << bad;
+    }
+}
+
+TEST(AddrPrefix, KernelKeyLayout) {
+    auto k = *addrpfx::parse("10.1.2.0/24");
+    EXPECT_EQ(k.prefixlen, 96u + 24u);
+    EXPECT_EQ(k.addr[0], 0u);
+    EXPECT_EQ(k.addr[2], htonl(0x0000ffffu));
+    EXPECT_EQ(k.addr[3], htonl(0x0a010200u));
+    auto v6 = *addrpfx::parse("2001:db8::/32");
+    EXPECT_EQ(v6.prefixlen, 32u);
+    EXPECT_EQ(v6.addr[0], htonl(0x20010db8u));
+    addr16 a{};
+    std::memcpy(a.w, v6.addr, 16);
+    EXPECT_EQ(addrpfx::format_addr(a, true), "2001:db8::/64");
+}
