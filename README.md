@@ -262,7 +262,7 @@ there.
 | `alerts` | The 10 most recent alerts |
 | `approve <id>` / `deny <id>` | Answer a block waiting for approval (rules with `approval: true`; cancelled after 2 minutes) |
 | `export [events\|alerts\|all] [prefix]` | Write CSV files: `events` (default), `alerts` (with MITRE IDs) or both. A relative prefix goes under `/tmp` (default `/tmp/export_<time>`). The database keeps events for 24 hours and alerts, actions and old decisions for 7 days |
-| `quit` | Leave the engine's own console (only when running in a terminal) |
+| `quit` | Stop the engine (from `engine-cli` too). Blocks already in the kernel stay; nothing new is detected until it starts again. As a service, systemd doesn't restart it after a clean `quit`: use `sudo systemctl restart xdp-engine` |
 
 ## Configuration files
 
