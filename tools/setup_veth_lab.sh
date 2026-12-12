@@ -83,7 +83,7 @@ case "${1:-}" in
         echo "  LOCAL_API_TOKEN=your-secret ./build/local-api engine.db 8088"
         echo "  sudo ./build/engine $IFACE_IN --enforce"
         echo "  sudo ip netns exec $NETNS bash      (attacks from here target $IP_IN)"
-        echo "Dashboard: cd dashboard && python3 app.py"
+        echo "Dashboard: http://127.0.0.1:8088/ui/ (from local-api)"
         ;;
     stop)
         echo "[*] Removing the lab..."

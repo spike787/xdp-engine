@@ -30,6 +30,12 @@
 #include <mutex>
 #include <string>
 
+#include <chrono>
+#include <filesystem>
+#include <unistd.h>
+
+#include "dashboard_api.h"
+#include "paths.h"
 #include "storage.h"
 #include "utils.h"
 
@@ -98,6 +104,26 @@ private:
     std::unique_ptr<Storage> storage_;
     std::string last_error_;
 };
+
+// The web dashboard's files: LOCAL_API_DASHBOARD_DIR, else the first of
+// ./dashboard (source folder), <program>/../dashboard (build/local-api) and
+// <program>/dashboard (installed in /opt/xdp-engine) that has index.html.
+// Empty if none does.
+std::string find_dashboard_dir() {
+    auto has_index = [](const std::string& d) { return access((d + "/index.html").c_str(), R_OK) == 0; };
+    if (const char* env = std::getenv("LOCAL_API_DASHBOARD_DIR")) return has_index(env) ? env : "";
+    const std::string prog = paths::program_dir();
+    for (const std::string& d : {std::string("dashboard"), prog + "/../dashboard", prog + "/dashboard"}) {
+        if (has_index(d)) return d;
+    }
+    return "";
+}
+
+// Attacker-controlled text (usernames, URLs) may not be valid UTF-8; never
+// let that make a response fail.
+std::string to_json_text(const nlohmann::json& j) {
+    return j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+}
 
 } // namespace
 
@@ -288,6 +314,94 @@ int main(int argc, char** argv) {
         res.set_content(format_prometheus_metrics(summary), "text/plain; version=0.0.4; charset=utf-8");
     });
 
+    // --- Web dashboard (dashboard/): its files, and read-only JSON for it.
+    // The pages hold no data; every /api/dashboard/ call needs the token.
+    const std::string dashboard_dir = find_dashboard_dir();
+    if (!dashboard_dir.empty()) {
+        svr.set_mount_point("/ui", dashboard_dir);
+        // Only this server's own files: no inline or third-party script or
+        // style, no framing, no referrer.
+        svr.set_file_request_handler([](const httplib::Request&, httplib::Response& res) {
+            res.set_header("Content-Security-Policy",
+                           "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+                           "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+            res.set_header("X-Content-Type-Options", "nosniff");
+            res.set_header("Referrer-Policy", "no-referrer");
+            res.set_header("Cache-Control", "no-cache");
+        });
+        svr.Get("/", [](const httplib::Request&, httplib::Response& res) { res.set_redirect("/ui/"); });
+        svr.Get("/ui", [](const httplib::Request&, httplib::Response& res) { res.set_redirect("/ui/"); });
+    } else {
+        svr.Get("/", [](const httplib::Request&, httplib::Response& res) {
+            res.set_content("local-api is running. The web dashboard's files were not found "
+                            "(set LOCAL_API_DASHBOARD_DIR to the dashboard/ folder).\n",
+                            "text/plain; charset=utf-8");
+        });
+    }
+
+    auto json_reply = [](httplib::Response& res, const nlohmann::json& body) {
+        res.set_header("Cache-Control", "no-store");
+        res.set_header("X-Content-Type-Options", "nosniff");
+        res.set_content(to_json_text(body), "application/json");
+    };
+
+    svr.Get("/api/dashboard/overview", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!check_auth(req, res)) return;
+        Storage* storage = open_db(res);
+        if (!storage) return;
+        std::error_code ec;
+        const auto size = std::filesystem::file_size(db_path, ec);
+        const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::system_clock::now().time_since_epoch())
+                                .count();
+        try {
+            json_reply(res, dashboard::overview(*storage, now_ms, ec ? 0 : size));
+        } catch (const std::exception& e) {
+            res.status = 500;
+            json_reply(res, {{"error", e.what()}});
+        }
+    });
+
+    svr.Get("/api/dashboard/feed", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!check_auth(req, res)) return;
+        Storage* storage = open_db(res);
+        if (!storage) return;
+        int limit = 150;
+        if (req.has_param("limit")) {
+            try {
+                limit = std::stoi(req.get_param_value("limit"));
+            } catch (...) {
+                res.status = 400;
+                json_reply(res, {{"error", "limit must be a number"}});
+                return;
+            }
+        }
+        try {
+            json_reply(res, dashboard::feed(*storage, limit));
+        } catch (const std::exception& e) {
+            res.status = 500;
+            json_reply(res, {{"error", e.what()}});
+        }
+    });
+
+    svr.Get(R"(/api/dashboard/alerts/(\d{1,18}))", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!check_auth(req, res)) return;
+        Storage* storage = open_db(res);
+        if (!storage) return;
+        try {
+            auto detail = dashboard::alert_detail(*storage, std::stoll(req.matches[1].str()));
+            if (detail.is_null()) {
+                res.status = 404;
+                json_reply(res, {{"error", "no such alert"}});
+                return;
+            }
+            json_reply(res, detail);
+        } catch (const std::exception& e) {
+            res.status = 500;
+            json_reply(res, {{"error", e.what()}});
+        }
+    });
+
     // httplib's default also sets SO_REUSEPORT, which lets a second
     // local-api (same user) silently share the port with an old one and
     // answer half the requests. Plain SO_REUSEADDR only: quick restarts
@@ -301,6 +415,11 @@ int main(int argc, char** argv) {
                   << " - most likely another program (an older local-api?) already uses that port. "
                      "Check with: sudo ss -ltnp 'sport = :" << port << "'\n";
         return 1;
+    }
+    if (!dashboard_dir.empty()) {
+        std::cout << "[local-api] web dashboard: http" << (tls_enabled ? "s" : "") << "://"
+                  << (bind_addr == "0.0.0.0" ? "127.0.0.1" : bind_addr) << ":" << port << "/ui/ (files in "
+                  << dashboard_dir << ")" << std::endl;
     }
     std::cout << "[local-api] listening on " << bind_addr << ":" << port << " (db=" << db_path << ", tls="
               << (tls_enabled ? (tls_client_ca.empty() ? "server-only" : "mutual") : "off")

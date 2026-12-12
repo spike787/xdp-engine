@@ -40,8 +40,12 @@ and says so.
 | `GET /decisions` | Active block decisions, as served to bouncers |
 | `GET /export?type=alerts\|events&format=csv\|json&since=&until=` | Evidence export, filterable by ISO-8601 timestamp range |
 | `GET /metrics` | Prometheus exposition format — see below |
+| `GET /ui/` | The web dashboard's files (no data in them, no token needed); `/` redirects here |
+| `GET /api/dashboard/overview` | Health, totals, active blocks, alerts per minute, busiest sources and rules, packet counters |
+| `GET /api/dashboard/feed?limit=N` | The newest events, alerts and actions, newest first (N up to 500) |
+| `GET /api/dashboard/alerts/<id>` | One alert, the events from its source in the 5 minutes before, and what the engine did |
 
-Every request other than `/healthz` requires `Authorization: Bearer <token>`
+Every request other than `/healthz` and `/ui/` requires `Authorization: Bearer <token>`
 matching `LOCAL_API_TOKEN`. If that variable is unset, the API logs a
 warning and runs unauthenticated, which it only allows on loopback.
 
@@ -54,6 +58,12 @@ it.
 |---|---|
 | `LOCAL_API_BIND` | Listen address. Default `127.0.0.1`. |
 | `LOCAL_API_TOKEN` | Bearer token. Required unless the bind address is loopback. |
+| `LOCAL_API_DASHBOARD_DIR` | Where the dashboard's files are. Default: the first of `./dashboard`, `<program folder>/../dashboard` and `<program folder>/dashboard` (installed: `/opt/xdp-engine/dashboard`) that has `index.html`. Without one, `/ui/` isn't served. |
+
+The dashboard pages are sent with a strict Content-Security-Policy (only
+this server's own scripts and styles, no framing), and the page asks for
+the token, keeping it for the browser tab unless you tick "Keep me signed
+in on this browser".
 
 ```bash
 curl -H "Authorization: Bearer your-secret" \

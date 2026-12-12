@@ -44,9 +44,13 @@ who is a member of the `xdp-engine` group.
 5. **Enforcement state.** Only the bouncer writes the block list. The
    engine writes the allowlist and detection limits but never blocks
    directly; every block is a decision that goes through Local API.
-6. **The dashboard.** Read-only database connection; attacker-controlled
-   strings are rendered as text. It has no login, so it listens on
-   `127.0.0.1` by default.
+6. **The dashboard.** Served by local-api; its data needs the same token
+   as `/decisions`, and its queries are refused if they could write.
+   Attacker-controlled strings are only ever set as text, and the pages
+   carry a strict Content-Security-Policy (no inline or third-party
+   script). The token is kept in the browser tab's session storage, so a
+   script injected into the page could read it; the policy is what keeps
+   such a script out.
 
 ## Built-in mitigations
 - **Least privilege.** Installed as services, every program runs as the

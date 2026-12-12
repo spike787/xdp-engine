@@ -10,7 +10,8 @@
 #   1. clients can connect once everything is running;
 #   2. an SSH brute force in the auth log gets the attacker blocked in the kernel;
 #   3. the block stays in force while the engine is stopped and after it restarts;
-#   4. packets with forged source addresses raise alerts but never create blocks.
+#   4. packets with forged source addresses raise alerts but never create blocks;
+#   5. local-api serves the dashboard, and its data (behind the token) shows the block.
 #
 # Run as root from the repository root after `make`:
 #   sudo tests/integration/netns_e2e.sh
@@ -196,6 +197,22 @@ if can_connect "$CLIENT_IP"; then
     pass "$CLIENT_IP, whose address was forged, still connects"
 else
     fail "$CLIENT_IP was locked out by packets it never sent"
+fi
+
+echo "== 5. the dashboard"
+ui_headers=$(curl -s -D - -o /dev/null "http://127.0.0.1:$API_PORT/ui/")
+if grep -q "^HTTP/1.1 200" <<<"$ui_headers" && grep -qi "^Content-Security-Policy: default-src 'self'" <<<"$ui_headers"; then
+    pass "local-api serves the dashboard with its security policy"
+else
+    fail "no dashboard at /ui/ (or no Content-Security-Policy)"
+fi
+code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$API_PORT/api/dashboard/overview")
+if [ "$code" = 401 ]; then pass "dashboard data needs the token"; else fail "dashboard data without a token answered $code"; fi
+overview=$(curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$API_PORT/api/dashboard/overview")
+if grep -q "\"ip\":\"$ATTACKER_IP\"" <<<"$overview" && grep -q '"running":true' <<<"$overview"; then
+    pass "the dashboard shows the engine running and $ATTACKER_IP blocked"
+else
+    fail "dashboard overview is missing the block or the running engine: ${overview:0:300}"
 fi
 
 echo

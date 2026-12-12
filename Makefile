@@ -12,7 +12,7 @@ B := build
 #   src/api/      local-api
 #   src/bouncers/ bouncer-xdp, bouncer-nft
 #   src/cli/      engine-cli
-INCLUDES := -I. -Isrc/common -Isrc/engine -Isrc/bouncers
+INCLUDES := -I. -Isrc/common -Isrc/engine -Isrc/bouncers -Isrc/api
 CXXFLAGS := -std=c++20 -O2 -Wall -Wextra -pthread $(INCLUDES)
 
 # Ubuntu keeps architecture-specific headers (asm/types.h) in a multiarch directory.
@@ -75,8 +75,8 @@ $(B)/engine-cli: src/cli/engine-cli.cpp | $(B)
 	$(CXX) -O2 -Wall -Wextra $< -o $@
 
 # Local API: reads the engine's database and serves it over HTTP.
-$(B)/local-api: src/api/local_api.cpp src/common/storage.cpp $(COMMON_H) | $(B)
-	$(CXX) $(CXXFLAGS) src/api/local_api.cpp src/common/storage.cpp -o $@ -lsqlite3 $(HTTPLIB_FLAGS)
+$(B)/local-api: src/api/local_api.cpp src/api/dashboard_api.cpp src/api/dashboard_api.h src/common/storage.cpp $(COMMON_H) | $(B)
+	$(CXX) $(CXXFLAGS) src/api/local_api.cpp src/api/dashboard_api.cpp src/common/storage.cpp -o $@ -lsqlite3 $(HTTPLIB_FLAGS)
 
 # bouncer-xdp (ADR-0002): loads and attaches the XDP program and keeps the
 # kernel block list in step with Local API.
@@ -101,8 +101,8 @@ bench: $(B)/bench_flood
 
 TEST_SRC := $(wildcard tests/test_*.cpp)
 TEST_LIBS := -lgtest -lgtest_main -lyaml-cpp -lsqlite3 -lbpf -lelf -lz -lcurl -lcrypto $(DETECT_LIBS) $(HTTPLIB_FLAGS)
-TEST_DEPS := $(TEST_SRC) tests/test_support.h $(ENGINE_LIB_SRC) $(COMMON_H) $(ENGINE_H) $(BOUNCER_H) $(LIBINJ)
-TEST_BUILD_SRC := $(TEST_SRC) $(ENGINE_LIB_SRC)
+TEST_DEPS := $(TEST_SRC) tests/test_support.h $(ENGINE_LIB_SRC) src/api/dashboard_api.cpp src/api/dashboard_api.h $(COMMON_H) $(ENGINE_H) $(BOUNCER_H) $(LIBINJ)
+TEST_BUILD_SRC := $(TEST_SRC) $(ENGINE_LIB_SRC) src/api/dashboard_api.cpp
 # Tests run from the repository root (they read config/), wherever started.
 TEST_DEFS := -DXDP_REPO_ROOT='"$(CURDIR)"'
 

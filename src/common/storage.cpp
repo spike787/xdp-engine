@@ -483,6 +483,46 @@ void Storage::insert_metrics(uint64_t ts, uint64_t dropped, uint64_t passed, uin
     sqlite3_step(delete_metrics_stmt_.get());
 }
 
+nlohmann::json Storage::query_rows(const std::string& sql, const std::vector<QueryArg>& args) {
+    std::lock_guard<std::mutex> lock(db_mutex_);
+    sqlite3_stmt* raw = nullptr;
+    const char* tail = nullptr;
+    if (sqlite3_prepare_v2(db_.get(), sql.c_str(), -1, &raw, &tail) != SQLITE_OK) {
+        throw std::runtime_error(std::string("query failed: ") + sqlite3_errmsg(db_.get()));
+    }
+    StmtPtr st{raw};
+    if (!sqlite3_stmt_readonly(raw)) throw std::runtime_error("query_rows only runs read-only queries");
+    if (tail && std::string(tail).find_first_not_of(" \t\r\n;") != std::string::npos) {
+        throw std::runtime_error("query_rows runs one statement");
+    }
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const int idx = static_cast<int>(i) + 1;
+        if (const auto* n = std::get_if<int64_t>(&args[i])) sqlite3_bind_int64(raw, idx, *n);
+        else sqlite3_bind_text(raw, idx, std::get<std::string>(args[i]).c_str(), -1, SQLITE_TRANSIENT);
+    }
+    nlohmann::json rows = nlohmann::json::array();
+    const int cols = sqlite3_column_count(raw);
+    int rc;
+    while ((rc = sqlite3_step(raw)) == SQLITE_ROW) {
+        nlohmann::json row = nlohmann::json::object();
+        for (int c = 0; c < cols; ++c) {
+            const char* name = sqlite3_column_name(raw, c);
+            switch (sqlite3_column_type(raw, c)) {
+                case SQLITE_INTEGER: row[name] = sqlite3_column_int64(raw, c); break;
+                case SQLITE_FLOAT: row[name] = sqlite3_column_double(raw, c); break;
+                case SQLITE_NULL: row[name] = nullptr; break;
+                default: {
+                    const auto* t = sqlite3_column_text(raw, c);
+                    row[name] = t ? reinterpret_cast<const char*>(t) : "";
+                }
+            }
+        }
+        rows.push_back(std::move(row));
+    }
+    if (rc != SQLITE_DONE) throw std::runtime_error(std::string("query failed: ") + sqlite3_errmsg(db_.get()));
+    return rows;
+}
+
 void Storage::write_counters(uint64_t ts, const std::vector<std::pair<std::string, uint64_t>>& counters) {
     std::lock_guard<std::mutex> lock(db_mutex_);
     sqlite3* db = db_.get();

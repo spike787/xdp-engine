@@ -46,7 +46,8 @@ flowchart TD
     G -->|polled| H["Bouncers<br>xdp / nftables"]
     H -->|enforce| B
     F -->|audit log| I[("SQLite<br><code>engine.db</code>")]
-    I --> J["Web dashboard<br><code>dashboard/app.py</code>"]
+    I --> G
+    G --> J["Web dashboard<br><code>/ui/</code>, served by local-api"]
 ```
 
 Detection decides, `local-api` records and serves the decision, and
@@ -68,7 +69,7 @@ and [`ROADMAP.md`](docs/ROADMAP.md) for where this project is headed next
 | `config/` | what you edit to tune detection: `rules.yaml`, `playbooks.yaml`, `parsers/`, optional label lists |
 | `build/` | everything `make` produces (not in git) |
 | `deploy/` | systemd units and the settings template used by `install.sh` |
-| `dashboard/` | the web dashboard |
+| `dashboard/` | the web dashboard (HTML, CSS, JavaScript; local-api serves it) |
 | `tests/`, `fuzz/` | unit tests, fuzzing corpora |
 | `tools/` | replay, benchmark, lab and certificate helpers |
 | `testbench/` | attack scenarios, demo runner, dataset generator |
@@ -90,7 +91,7 @@ next to its own folder (`build/../config`), then inside it (the installed
 
 ```bash
 sudo dnf install -y clang llvm libbpf-devel elfutils-libelf-devel \
-    sqlite-devel yaml-cpp-devel libcurl-devel openssl-devel gtest-devel re2-devel python3-flask make gcc-c++
+    sqlite-devel yaml-cpp-devel libcurl-devel openssl-devel gtest-devel re2-devel make gcc-c++
 ```
 
 ### Ubuntu / Debian
@@ -98,7 +99,7 @@ sudo dnf install -y clang llvm libbpf-devel elfutils-libelf-devel \
 ```bash
 sudo apt update
 sudo apt install -y clang llvm libbpf-dev libelf-dev libsqlite3-dev \
-    libyaml-cpp-dev libcurl4-openssl-dev libssl-dev libgtest-dev libre2-dev python3-flask make g++
+    libyaml-cpp-dev libcurl4-openssl-dev libssl-dev libgtest-dev libre2-dev make g++
 ```
 
 ## Building
@@ -127,29 +128,10 @@ More tests (each pull request runs all of them on GitHub):
 
 ## Running the stack
 
-Start the dashboard, enforcement, the Local API, and the engine, in that
-order — each later step depends on the one before it.
+Start enforcement, the Local API (which also serves the dashboard), and
+the engine, in that order — each later step depends on the one before it.
 
-**1. Web dashboard**
-
-```bash
-cd dashboard && python3 app.py
-```
-
-Open `http://127.0.0.1:5000/?showcase=1`. The dashboard has no login, so
-it listens on `127.0.0.1` only; from another machine use an SSH tunnel
-(`ssh -L 5000:127.0.0.1:5000 <host>`), or set `DASHBOARD_HOST=0.0.0.0` if
-you accept exposing it on the LAN. The mode badge in the top right
-shows **Loading Mode…** until the engine connects, then switches to
-**Detect** (blue) or **Enforce** (red) depending on how the engine was
-started. Below it: a live packet-drop counter and rate meter, currently
-blocked IPs with countdown timers, and a color-coded feed of detections
-and mitigation events as they happen. It reads `ENGINE_DB` if set, else
-the installed services' database (`/var/lib/xdp-engine/engine.db`, for
-members of the `xdp-engine` group), else `engine.db` in the project
-folder, and prints which one it opened.
-
-**2. Enforcement** — pick an interface first:
+**1. Enforcement** — pick an interface first:
 
 ```bash
 ip route get 1.1.1.1 | awk '{print $5; exit}'
@@ -162,9 +144,9 @@ This loads `xdp_prog.bpf.c`, attaches it, and pins its maps under
 clean it up, and the alternative bouncer (`bouncer-nft`) for hosts
 without XDP support.
 
-**3. Local API**, so the bouncer has decisions to poll. It reads the
-database the engine writes, `engine.db` in the folder you start the engine
-from:
+**2. Local API**, so the bouncer has decisions to poll, and the web
+dashboard. It reads the database the engine writes, `engine.db` in the
+folder you start the engine from:
 
 ```bash
 LOCAL_API_TOKEN=your-secret ./build/local-api engine.db 8088
@@ -176,7 +158,18 @@ listens on `127.0.0.1:8088`. For bouncers on other hosts, add
 `LOCAL_API_BIND=0.0.0.0` (a token is then mandatory); see
 [Local API](docs/local-api.md).
 
-**4. The engine itself:**
+The dashboard is at `http://127.0.0.1:8088/ui/`; sign in with the token.
+It says in one line whether the engine is enforcing, how many addresses
+are blocked and how many alerts there were; below that, alerts per minute
+for the last hour, the activity feed (repeats grouped, each alert with
+what happened to it; click one for the evidence), what is blocked now,
+the busiest sources and rules, and the engine's health.
+`http://127.0.0.1:8088/ui/?view=wall` is a big-screen version with only
+alerts and blocks. The dashboard only reads; times are in your browser's
+time zone. From another machine, use an SSH tunnel
+(`ssh -L 8088:127.0.0.1:8088 <host>`).
+
+**3. The engine itself:**
 
 ```bash
 sudo ./build/engine wlp8s0
@@ -189,7 +182,7 @@ sudo ./build/engine wlp8s0 --enforce
 ```
 
 The engine waits up to 20 s for `bouncer-xdp`. If it then says
-"bouncer-xdp is not attached", start step 2 first; if it says the bouncer
+"bouncer-xdp is not attached", start step 1 first; if it says the bouncer
 is attached to a different interface, the message tells you how to clear
 it.
 
