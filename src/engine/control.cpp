@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "control.h"
 
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -64,6 +65,40 @@ bool control_peer_allowed(int client_fd, gid_t allowed_gid) {
     return false;
 }
 
+ReadStatus read_command(int fd, std::string& out, int timeout_ms) {
+    out.clear();
+    char buf[512];
+    for (;;) {
+        struct pollfd p{fd, POLLIN, 0};
+        const int r = poll(&p, 1, timeout_ms);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) return out.empty() ? ReadStatus::Timeout : ReadStatus::Ok;
+        const ssize_t n = read(fd, buf, sizeof buf);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;  // end of input (or an error): use what arrived
+        out.append(buf, static_cast<std::size_t>(n));
+        if (const auto nl = out.find('\n'); nl != std::string::npos) {
+            out.resize(nl);
+            break;
+        }
+        if (out.size() > kMaxCommandBytes) return ReadStatus::TooLong;
+    }
+    if (out.size() > kMaxCommandBytes) return ReadStatus::TooLong;
+    out.erase(out.find_last_not_of(" \t\r") + 1);
+    return out.empty() ? ReadStatus::Empty : ReadStatus::Ok;
+}
+
+bool write_all(int fd, const std::string& data) {
+    std::size_t done = 0;
+    while (done < data.size()) {
+        const ssize_t n = send(fd, data.data() + done, data.size() - done, MSG_NOSIGNAL);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        done += static_cast<std::size_t>(n);
+    }
+    return true;
+}
+
 ControlServer::ControlServer(int listen_fd, gid_t allowed_gid, CommandHandler& commands)
     : fd_(listen_fd), allowed_gid_(allowed_gid), commands_(commands) {
     thread_ = std::jthread{[this](std::stop_token st) { run(st); }};
@@ -78,20 +113,24 @@ void ControlServer::run(std::stop_token st) {
         int client_fd = accept4(fd_, nullptr, nullptr, SOCK_CLOEXEC);
         if (client_fd < 0) continue;
         if (control_peer_allowed(client_fd, allowed_gid_)) {
-            char buf[257];
-            int n = read(client_fd, buf, 256);
-            if (n > 0) {
-                buf[n] = '\0';
-                std::string req(buf);
-                req.erase(req.find_last_not_of(" \t\r\n") + 1);
-                commands_.handle(req, [client_fd](const std::string& msg) {
-                    std::string reply = msg + "\n";
-                    (void)!write(client_fd, reply.c_str(), reply.length());
-                });
+            std::string req;
+            switch (read_command(client_fd, req)) {
+                case ReadStatus::Ok: {
+                    bool peer_gone = false;
+                    commands_.handle(req, [client_fd, &peer_gone](const std::string& msg) {
+                        if (!peer_gone) peer_gone = !write_all(client_fd, msg + "\n");
+                    });
+                    break;
+                }
+                case ReadStatus::TooLong:
+                    write_all(client_fd, "error: command longer than " + std::to_string(kMaxCommandBytes) + " bytes\n");
+                    break;
+                case ReadStatus::Empty:
+                case ReadStatus::Timeout:
+                    break;
             }
         } else {
-            const char* msg = "error: not allowed (needs root or group xdp-engine)\n";
-            (void)!write(client_fd, msg, std::strlen(msg));
+            write_all(client_fd, "error: not allowed (needs root or group xdp-engine)\n");
         }
         close(client_fd);
     }

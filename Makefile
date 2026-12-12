@@ -101,16 +101,18 @@ engine engine-cli local-api bouncer-xdp bouncer-nft replay-cli: %: $(B)/%
 bench: $(B)/bench_flood
 
 TEST_SRC := $(wildcard tests/test_*.cpp)
-TEST_LIBS := -lgtest -lgtest_main -lyaml-cpp -lsqlite3 -lbpf -lelf -lz $(DETECT_LIBS)
-TEST_DEPS := $(TEST_SRC) $(ENGINE_LIB_SRC) $(COMMON_H) $(ENGINE_H) $(BOUNCER_H) $(LIBINJ)
+TEST_LIBS := -lgtest -lgtest_main -lyaml-cpp -lsqlite3 -lbpf -lelf -lz -lcurl $(DETECT_LIBS) $(HTTPLIB_FLAGS)
+TEST_DEPS := $(TEST_SRC) tests/test_support.h $(ENGINE_LIB_SRC) $(COMMON_H) $(ENGINE_H) $(BOUNCER_H) $(LIBINJ)
 TEST_BUILD_SRC := $(TEST_SRC) $(filter-out src/engine/notifier.cpp,$(ENGINE_LIB_SRC))
+# Tests run from the repository root (they read config/), wherever started.
+TEST_DEFS := -DXDP_REPO_ROOT='"$(CURDIR)"'
 
 # Unit tests. Run from the repository root: they read config/.
 test: $(B)/test_logic
 	./$(B)/test_logic
 
 $(B)/test_logic: $(TEST_DEPS) | $(B)
-	$(CXX) $(CXXFLAGS) $(TEST_BUILD_SRC) -o $@ $(TEST_LIBS)
+	$(CXX) $(CXXFLAGS) $(TEST_DEFS) $(TEST_BUILD_SRC) -o $@ $(TEST_LIBS)
 
 # Sanitizer build of the engine.
 ASAN_FLAGS := -fsanitize=address,undefined -g -O1
@@ -124,13 +126,13 @@ $(B)/engine_asan: src/engine/main.cpp $(ENGINE_LIB_SRC) $(COMMON_H) $(ENGINE_H) 
 test-asan: $(B)/test_logic_asan
 	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 ./$(B)/test_logic_asan
 $(B)/test_logic_asan: $(TEST_DEPS) | $(B)
-	$(CXX) -std=c++20 $(ASAN_FLAGS) -fno-sanitize-recover=undefined -Wall -Wextra -pthread $(INCLUDES) \
+	$(CXX) -std=c++20 $(ASAN_FLAGS) -fno-sanitize-recover=undefined -Wall -Wextra -pthread $(INCLUDES) $(TEST_DEFS) \
 	    $(TEST_BUILD_SRC) -o $@ $(TEST_LIBS)
 
 test-tsan: $(B)/test_logic_tsan
 	TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 ./$(B)/test_logic_tsan
 $(B)/test_logic_tsan: $(TEST_DEPS) | $(B)
-	$(CXX) -std=c++20 -fsanitize=thread -g -O1 -Wall -Wextra -pthread $(INCLUDES) \
+	$(CXX) -std=c++20 -fsanitize=thread -g -O1 -Wall -Wextra -pthread $(INCLUDES) $(TEST_DEFS) \
 	    $(TEST_BUILD_SRC) -o $@ $(TEST_LIBS)
 
 # Parser fuzzing (ADR-0007). Needs clang's libFuzzer+ASan+UBSan runtime

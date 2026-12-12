@@ -13,6 +13,7 @@
 #include "log_parser.h"
 #include "log_tailer.h"
 #include "text_util.h"
+#include "test_support.h"
 
 namespace {
 
@@ -102,7 +103,7 @@ TEST(TextUtilCapTest, DetectionCapIsLargerThanDisplayCap) {
 
 // A writer that is mid-line when we poll must not produce a torn line.
 TEST(LogTailerPartialLineTest, FragmentIsHeldUntilNewline) {
-    std::string path = "/tmp/test_tailer_partial_" + std::to_string(getpid()) + ".log";
+    std::string path = tmp_path("test_tailer_partial_") + std::to_string(getpid()) + ".log";
     std::filesystem::remove(path);
     { std::ofstream out(path); }
 

@@ -20,5 +20,9 @@ struct PreflightResult {
 // WARN lines go to `diag`, FAIL lines to stderr.
 PreflightResult run_preflight(const Options& o, std::ostream& diag);
 
+// How the XDP program is attached to `iface` (native, generic, ...), as
+// reported by the kernel.
+std::string xdp_attach_mode(const std::string& iface);
+
 void print_banner(const Options& o, const std::vector<std::string>& allow, const std::vector<std::string>& never_block,
                   std::ostream& diag);

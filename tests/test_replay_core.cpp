@@ -5,12 +5,13 @@
 #include <fstream>
 #include <unistd.h>
 #include "replay_core.h"
+#include "test_support.h"
 
 namespace {
 
 std::string write_temp(const std::string& prefix, const std::string& content) {
     static int counter = 0;
-    std::string path = "/tmp/" + prefix + "_" + std::to_string(getpid()) + "_" +
+    std::string path = tmp_path("") + prefix + "_" + std::to_string(getpid()) + "_" +
                         std::to_string(counter++) + ".yaml";
     std::ofstream f(path);
     f << content;

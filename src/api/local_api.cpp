@@ -10,7 +10,10 @@
 // safe for concurrent readers) rather than owning its own copy of the
 // data, so it can run on the same host as the agent today and, once the
 // storage layer gains a networked backend, on a separate host later
-// without changing this file's logic.
+// without changing this file's logic. It opens it read-only and never
+// creates it: until the engine has set the database up, every data
+// endpoint answers 503, which bouncers treat as "keep what you enforce",
+// never as "nothing is blocked".
 //
 // TLS/mTLS (ADR-0012): optional, off by default so existing plaintext
 // deployments keep working unchanged. Set LOCAL_API_TLS_CERT/_KEY to turn
@@ -24,6 +27,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <string>
 
 #include "storage.h"
@@ -65,6 +69,35 @@ bool file_readable(const std::string& path) {
     std::ifstream f(path);
     return f.good();
 }
+
+// The database, opened read-only on first use and retried on each request
+// until that works (the engine may start after local-api).
+class ReadOnlyDb {
+public:
+    explicit ReadOnlyDb(std::string path) : path_(std::move(path)) {}
+
+    Storage* get(std::string& why) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!storage_) {
+            try {
+                storage_ = std::make_unique<Storage>(path_, Storage::ReadOnly{});
+                std::cout << "[local-api] opened " << path_ << " read-only" << std::endl;
+            } catch (const std::exception& e) {
+                why = e.what();
+                if (why != last_error_) std::cerr << "[local-api] database not available: " << why << std::endl;
+                last_error_ = why;
+                return nullptr;
+            }
+        }
+        return storage_.get();
+    }
+
+private:
+    std::string path_;
+    std::mutex mutex_;
+    std::unique_ptr<Storage> storage_;
+    std::string last_error_;
+};
 
 } // namespace
 
@@ -124,7 +157,21 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    Storage storage(db_path);
+    ReadOnlyDb db{db_path};
+    {
+        std::string why;
+        db.get(why);  // say at startup whether the database is there yet
+    }
+    // 503 and false when the database can't be read yet.
+    auto open_db = [&db](httplib::Response& res) -> Storage* {
+        std::string why;
+        Storage* s = db.get(why);
+        if (!s) {
+            res.status = 503;
+            res.set_content(nlohmann::json{{"error", "database not available: " + why}}.dump(), "application/json");
+        }
+        return s;
+    };
 
     // A plain httplib::Server when TLS is off (unchanged default behavior
     // for every existing deployment); an SSLServer, constructed through the
@@ -176,7 +223,9 @@ int main(int argc, char** argv) {
 
     svr.Get("/decisions", [&](const httplib::Request& req, httplib::Response& res) {
         if (!check_auth(req, res)) return;
-        auto decisions = storage.get_active_decisions();
+        Storage* storage = open_db(res);
+        if (!storage) return;
+        auto decisions = storage->get_active_decisions();
         nlohmann::json arr = nlohmann::json::array();
         for (const auto& d : decisions) {
             arr.push_back({
@@ -211,9 +260,11 @@ int main(int argc, char** argv) {
             res.set_content(R"({"error":"type must be alerts or events"})", "application/json");
             return;
         }
+        Storage* storage = open_db(res);
+        if (!storage) return;
         try {
-            body = (type == "alerts") ? storage.export_alerts(format, since, until)
-                                      : storage.export_events(format, since, until);
+            body = (type == "alerts") ? storage->export_alerts(format, since, until)
+                                      : storage->export_events(format, since, until);
         } catch (const std::invalid_argument& e) {
             res.status = 400;
             res.set_content(nlohmann::json{{"error", e.what()}}.dump(), "application/json");
@@ -231,7 +282,9 @@ int main(int argc, char** argv) {
     // Prometheus sends a static bearer token.
     svr.Get("/metrics", [&](const httplib::Request& req, httplib::Response& res) {
         if (!check_auth(req, res)) return;
-        auto summary = storage.get_metrics_summary();
+        Storage* storage = open_db(res);
+        if (!storage) return;
+        auto summary = storage->get_metrics_summary();
         res.set_content(format_prometheus_metrics(summary), "text/plain; version=0.0.4; charset=utf-8");
     });
 

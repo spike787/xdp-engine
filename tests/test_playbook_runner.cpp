@@ -7,6 +7,7 @@
 #include <memory>
 #include <unistd.h>
 #include "playbook_runner.h"
+#include "test_support.h"
 
 namespace {
 
@@ -18,7 +19,7 @@ struct Harness {
     std::unique_ptr<PlaybookRunner> runner;
 
     Harness() {
-        dir = "/tmp/test_pbr_" + std::to_string(getpid()) + "_" +
+        dir = tmp_path("test_pbr_") + std::to_string(getpid()) + "_" +
               std::to_string(reinterpret_cast<uintptr_t>(this));
         std::string mk = "mkdir -p " + dir;
         if (std::system(mk.c_str()) != 0) throw std::runtime_error("mkdir failed");

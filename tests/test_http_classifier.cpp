@@ -6,11 +6,12 @@
 #include <unistd.h>
 #include "http_classifier.h"
 #include "rule_engine.h"
+#include "test_support.h"
 
 namespace {
 
 std::string write_temp_rules(const std::string& content) {
-    std::string path = "/tmp/test_http_classifier_" + std::to_string(getpid()) + "_" +
+    std::string path = tmp_path("test_http_classifier_") + std::to_string(getpid()) + "_" +
                         std::to_string(reinterpret_cast<uintptr_t>(&content)) + ".yaml";
     std::ofstream f(path);
     f << content;

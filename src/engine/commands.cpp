@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: MIT
 #include "commands.h"
 
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <algorithm>
+#include <cerrno>
+#include <cstring>
 #include <chrono>
 #include <ctime>
 #include <fstream>
@@ -87,9 +93,10 @@ void CommandHandler::set_mode(bool enforce, const Reply& out) {
 }
 
 // Writes the whole database's events and/or alerts as CSV (local-api's
-// GET /export takes a time range). A relative prefix goes under /tmp:
-// the engine may hold no capabilities and run as a user who can't write
-// the current folder, and /tmp is writable by anyone.
+// GET /export takes a time range). A relative prefix goes into the export
+// folder (exports/ next to the database), created owner and group only.
+// Files are always new: an existing file or a symlink in the way is an
+// error, never overwritten or followed.
 void CommandHandler::export_csv(const std::string& type, const std::string& prefix_arg, const Reply& out) {
     if (type != "events" && type != "alerts" && type != "all") {
         out("Usage: export [events|alerts|all] [output-prefix]");
@@ -100,15 +107,28 @@ void CommandHandler::export_csv(const std::string& type, const std::string& pref
     char tag[32];
     strftime(tag, sizeof(tag), "%Y%m%d_%H%M%S", gmtime(&ts.tv_sec));
     std::string prefix = prefix_arg.empty() ? (std::string("export_") + tag) : prefix_arg;
-    if (!prefix.empty() && prefix.front() != '/') prefix = "/tmp/" + prefix;
+    if (prefix.front() != '/') {
+        if (mkdir(export_dir_.c_str(), 0750) != 0 && errno != EEXIST) {
+            out("FAILED to create " + export_dir_ + ": " + std::strerror(errno));
+            return;
+        }
+        prefix = export_dir_ + "/" + prefix;
+    }
 
     auto write_one = [&](const std::string& kind) -> std::string {
         std::string csv = (kind == "alerts") ? storage_.export_alerts("csv", "", "") : storage_.export_events("csv", "", "");
         std::string filename = prefix + "_" + kind + ".csv";
-        std::ofstream f(filename, std::ios::binary | std::ios::trunc);
-        if (!f) return "FAILED to write " + filename;
-        f << csv;
-        f.close();
+        const int fd = open(filename.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0640);
+        if (fd < 0) return "FAILED to write " + filename + ": " + std::strerror(errno);
+        bool ok = true;
+        for (std::size_t done = 0; ok && done < csv.size();) {
+            const ssize_t n = write(fd, csv.data() + done, csv.size() - done);
+            if (n < 0 && errno == EINTR) continue;
+            ok = n > 0;
+            if (ok) done += static_cast<std::size_t>(n);
+        }
+        if (close(fd) != 0) ok = false;
+        if (!ok) return "FAILED to write " + filename;
         long rows = std::count(csv.begin(), csv.end(), '\n');
         if (rows > 0) rows -= 1;  // header line
         return filename + " (" + std::to_string(rows) + " rows)";

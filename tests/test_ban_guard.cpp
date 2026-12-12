@@ -6,6 +6,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include "test_support.h"
 
 #include "ban_guard.h"
 #include "log_parser.h"
@@ -214,7 +215,7 @@ struct RunnerHarness {
     // a block step for it is what exercises BanGuard's spoofable scoring.
     static std::string playbook_path() {
         static std::string p = [] {
-            std::string path = "/tmp/banguard_playbooks_" + std::to_string(getpid()) + ".yaml";
+            std::string path = tmp_path("banguard_playbooks_") + std::to_string(getpid()) + ".yaml";
             std::ofstream(path) << "PORT_SCAN:\n  - step: block\n  - step: record\n"
                                    "SSH_BRUTE_FORCE:\n  - step: block\n  - step: record\n";
             return path;
@@ -347,7 +348,7 @@ TEST(BindPolicyTest, RecognizesLoopbackAddresses) {
 // ---- Known-IP labels (enrich step) ----
 
 TEST(PlaybookEnrichTest, KnownIpsAcceptIpv6AndRanges) {
-    const std::string dir = "/tmp/enrich_" + std::to_string(getpid());
+    const std::string dir = tmp_path("enrich_") + std::to_string(getpid());
     const std::string book = dir + "_book.yaml", known = dir + "_known.txt", bl = dir + "_bl.txt";
     std::ofstream(book) << "SSH_BRUTE_FORCE:\n  - step: enrich\n  - step: notify\n";
     std::ofstream(known) << "192.0.2.10 office\n2001:DB8:AA::10 office6\n198.51.100.0/24 partner\n";

@@ -3,15 +3,22 @@
 #include <nlohmann/json.hpp>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <unistd.h>
 #include "storage.h"
 #include "event_time.h"
+#include "test_support.h"
 
 namespace {
 
 std::string fresh_db_path() {
-    return "/tmp/test_storage_" + std::to_string(getpid()) + "_" +
+    return tmp_path("test_storage_") + std::to_string(getpid()) + "_" +
            std::to_string(reinterpret_cast<uintptr_t>(&fresh_db_path)) + ".db";
+}
+
+std::string this_host() {
+    char name[256] = {};
+    return gethostname(name, sizeof name - 1) == 0 && name[0] ? name : "local";
 }
 
 } // namespace
@@ -95,7 +102,7 @@ TEST(StorageExportTest, AlertsExportAsJsonAndCsv) {
     ASSERT_EQ(parsed.size(), 1u);
     EXPECT_EQ(parsed[0]["rule"], "SSH_BRUTE_FORCE");
     EXPECT_EQ(parsed[0]["mitre"], "T1110");
-    EXPECT_EQ(parsed[0]["host"], "local"); // schema default for pre-existing single-host rows
+    EXPECT_EQ(parsed[0]["host"], this_host());  // the machine that recorded it
 
     auto csv_str = storage.export_alerts("csv", "", "");
     EXPECT_NE(csv_str.find("rule,src_ip"), std::string::npos);
@@ -143,7 +150,16 @@ TEST(StorageExportTest, EventsExportIncludesHostColumn) {
     auto parsed = nlohmann::json::parse(json_str);
     ASSERT_EQ(parsed.size(), 1u);
     EXPECT_EQ(parsed[0]["type"], "ssh_failed");
-    EXPECT_EQ(parsed[0]["host"], "local");
+    EXPECT_EQ(parsed[0]["host"], this_host());
+
+    Alert a{};
+    a.rule = "SSH_BRUTE_FORCE";
+    a.src_ip = "10.0.0.5";
+    a.ts_iso = "2026-11-26T22:00:01Z";
+    storage.insert_alert(a);
+    auto alerts = nlohmann::json::parse(storage.export_alerts("json", "", ""));
+    ASSERT_EQ(alerts.size(), 1u);
+    EXPECT_EQ(alerts[0]["host"], this_host());
 
     std::filesystem::remove(path);
 }
@@ -349,4 +365,54 @@ TEST(StorageExportTest, BoundsAcceptDatesAndUnixSecondsAndRejectJunk) {
     EXPECT_EQ(nlohmann::json::parse(s.export_events("json", "", "1796838857")).size(), 0u);
     EXPECT_THROW(s.export_events("json", "yesterday", ""), std::invalid_argument);
     std::filesystem::remove(path);
+}
+
+TEST(StorageReadOnly, MissingDatabaseIsAnErrorAndIsNotCreated) {
+    const auto path = tmp_path("ro_missing.db");
+    EXPECT_THROW(Storage(path, Storage::ReadOnly{}), std::runtime_error);
+    EXPECT_FALSE(std::filesystem::exists(path));
+}
+
+TEST(StorageReadOnly, EmptyFileIsNotSetUpYet) {
+    const auto path = tmp_path("ro_empty.db");
+    { std::ofstream(path).put('\0').flush(); }
+    std::filesystem::resize_file(path, 0);
+    try {
+        Storage s(path, Storage::ReadOnly{});
+        FAIL() << "opened a database the engine never set up";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("start the engine once"), std::string::npos) << e.what();
+    }
+    EXPECT_EQ(std::filesystem::file_size(path), 0u);  // nothing written
+}
+
+TEST(StorageReadOnly, ReadsWhatTheEngineWrites) {
+    const auto path = tmp_path("ro_shared.db");
+    Storage engine(path);
+    Storage api(path, Storage::ReadOnly{});
+    EXPECT_TRUE(api.get_active_decisions().empty());
+    const long long future = static_cast<long long>(std::time(nullptr)) + 600;
+    engine.insert_decision({"203.0.113.4", "block", "SSH_BRUTE_FORCE", "SSH_BRUTE_FORCE", future, 600, "h1"});
+    auto d = api.get_active_decisions();
+    ASSERT_EQ(d.size(), 1u);
+    EXPECT_EQ(d[0].ip, "203.0.113.4");
+    EXPECT_EQ(api.export_alerts("json", "", ""), "[]");
+}
+
+TEST(StorageMetricsTest, OfflineRowKeepsCountersAndIsTheLatest) {
+    const auto path = tmp_path("offline.db");
+    Storage s(path);
+    s.mark_offline(100);  // no rows yet: zeros
+    s.insert_metrics(200, 5, 50, 40, 10, 5, 0, 200, "ENFORCE");
+    s.mark_offline(210);
+    auto m = s.get_metrics_summary();
+    ASSERT_TRUE(m.packets.has_data);
+    EXPECT_EQ(m.packets.ts, 210u);
+    EXPECT_EQ(m.packets.xdp_mode, "OFFLINE");
+    EXPECT_EQ(m.packets.dropped, 5u);
+    EXPECT_EQ(m.packets.passed, 50u);
+
+    s.insert_metrics(300, 6, 60, 40, 10, 5, 0, 200, "ENFORCE");
+    s.mark_offline(300);  // same second: the later row still wins
+    EXPECT_EQ(s.get_metrics_summary().packets.xdp_mode, "OFFLINE");
 }

@@ -65,6 +65,13 @@ class MetricsMonitor {
 public:
     MetricsMonitor(BlockList& blocklist, Storage& storage, const XdpMaps& maps, const std::atomic<bool>& enforce_mode);
 
+    // Stops writing rows and waits for the thread (before the final
+    // OFFLINE row, so nothing lands after it).
+    void stop() {
+        thread_.request_stop();
+        if (thread_.joinable()) thread_.join();
+    }
+
 private:
     void run(std::stop_token st);
     BlockList& blocklist_;

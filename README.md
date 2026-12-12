@@ -170,7 +170,9 @@ from:
 LOCAL_API_TOKEN=your-secret ./build/local-api engine.db 8088
 ```
 
-It listens on `127.0.0.1:8088`. For bouncers on other hosts, add
+It opens the database read-only and never creates it: until the engine
+has run once, it answers `503` and bouncers keep what they enforce. It
+listens on `127.0.0.1:8088`. For bouncers on other hosts, add
 `LOCAL_API_BIND=0.0.0.0` (a token is then mandatory); see
 [Local API](docs/local-api.md).
 
@@ -270,7 +272,7 @@ there.
 | `stats` | Packet counters: dropped, passed, TCP/UDP/ICMP |
 | `alerts` | The 10 most recent alerts |
 | `approve <id>` / `deny <id>` | Answer a block waiting for approval (rules with `approval: true`; cancelled after 2 minutes) |
-| `export [events\|alerts\|all] [prefix]` | Write CSV files: `events` (default), `alerts` (with MITRE IDs) or both. A relative prefix goes under `/tmp` (default `/tmp/export_<time>`). The database keeps events for 24 hours and alerts, actions and old decisions for 7 days |
+| `export [events\|alerts\|all] [prefix]` | Write CSV files: `events` (default), `alerts` (with MITRE IDs) or both. A relative prefix goes into `exports/` next to the database (as a service, `/var/lib/xdp-engine/exports/`; default name `export_<time>`), readable by the owner and the `xdp-engine` group only. An existing file is never overwritten. The database keeps events for 24 hours and alerts, actions and old decisions for 7 days |
 | `quit` | Stop the engine (from `engine-cli` too). Blocks already in the kernel stay; nothing new is detected until it starts again. As a service, systemd doesn't restart it after a clean `quit`: use `sudo systemctl restart xdp-engine` |
 
 ## Configuration files

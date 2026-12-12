@@ -89,7 +89,7 @@ sudo ./build/bouncer-nft cleanup
 |---|---|---|
 | `--lapi-url URL` | `LOCAL_API_URL` | Local API address (default `http://127.0.0.1:8088`) |
 | `--lapi-token TOKEN` | `LOCAL_API_TOKEN` | bearer token |
-| `--poll-interval SEC` | | seconds between polls (default 2) |
+| `--poll-interval SEC` | | whole seconds between polls, 1 to 3600 (default 2). Each wait varies by up to 10% so bouncers don't all poll at once; the connection to Local API is kept open between polls |
 | `--lapi-ca-cert FILE` | `LAPI_CA_CERT` | CA for a TLS Local API |
 | `--lapi-client-cert FILE`, `--lapi-client-key FILE` | `LAPI_CLIENT_CERT`, `LAPI_CLIENT_KEY` | client certificate for mTLS |
 | `--lapi-insecure-skip-verify` | `LAPI_TLS_INSECURE_SKIP_VERIFY=1` | don't check the server certificate (lab only) |

@@ -130,6 +130,7 @@ case "$1" in
         echo "    Shared control plane (run here, in the default namespace;"
         echo "    LOCAL_API_BIND=0.0.0.0 makes it reachable via $BRIDGE_IP from"
         echo "    every namespace below; it listens on 127.0.0.1 by default):"
+        echo "      ./build/engine init-db /tmp/multihost_lab.db"
         echo "      LOCAL_API_TOKEN=lab-secret LOCAL_API_BIND=0.0.0.0 ./build/local-api /tmp/multihost_lab.db 8088"
         echo ""
         echo "    Enforcement nodes, each in its own namespace:"

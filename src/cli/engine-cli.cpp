@@ -44,14 +44,25 @@ int main(int argc, char** argv) {
         return 1;
     }
     
-    (void)!write(fd, cmd.c_str(), cmd.length());
-    
-    char buf[1024];
-    while (true) {
-        int n = read(fd, buf, sizeof(buf) - 1);
+    cmd += "\n";
+    for (std::size_t done = 0; done < cmd.size();) {
+        const ssize_t n = send(fd, cmd.data() + done, cmd.size() - done, MSG_NOSIGNAL);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            std::cerr << "engine-cli: sending the command failed: " << std::strerror(errno) << "\n";
+            close(fd);
+            return 1;
+        }
+        done += static_cast<std::size_t>(n);
+    }
+    shutdown(fd, SHUT_WR);  // the whole command is sent
+
+    char buf[4096];
+    for (;;) {
+        const ssize_t n = read(fd, buf, sizeof buf);
+        if (n < 0 && errno == EINTR) continue;
         if (n <= 0) break;
-        buf[n] = '\0';
-        std::cout << buf;
+        std::cout.write(buf, n);
     }
     
     close(fd);
