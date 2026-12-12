@@ -11,114 +11,94 @@
 
 using Set = std::unordered_set<std::string>;
 
-// --- parse_set_elements ---------------------------------------------------
+// --- parse_table_state ----------------------------------------------------
 
-TEST(NftBouncerCoreTest, ParsesPlainStringElements) {
-    std::string json = R"({"nftables": [
-        {"metainfo": {"version": "1.0.9"}},
-        {"set": {"family": "inet", "name": "blocked_ips", "table": "xdp_engine",
-                  "type": "ipv4_addr", "handle": 1,
-                  "elem": ["203.0.113.9", "198.51.100.1"]}}
-    ]})";
-    Set out;
-    ASSERT_TRUE(parse_set_elements(json, out));
-    EXPECT_EQ(out, (Set{"203.0.113.9", "198.51.100.1"}));
+namespace {
+// Real `nft -j list table inet xdp_engine` output (nftables 1.0.9) for a
+// complete setup holding two IPv4 entries and one IPv6 range.
+const char* kFullTable = R"({"nftables":[
+ {"metainfo":{"version":"1.0.9","release_name":"Old Doc Yak #3","json_schema_version":1}},
+ {"table":{"family":"inet","name":"xdp_engine","handle":1}},
+ {"set":{"family":"inet","name":"blocked_ips","table":"xdp_engine","type":"ipv4_addr","handle":1,
+   "flags":["interval"],"elem":[{"prefix":{"addr":"198.51.100.0","len":24}},"203.0.113.9"]}},
+ {"set":{"family":"inet","name":"blocked_ips6","table":"xdp_engine","type":"ipv6_addr","handle":2,
+   "flags":["interval"],"elem":[{"prefix":{"addr":"2001:db8:bad::","len":48}}]}},
+ {"chain":{"family":"inet","table":"xdp_engine","name":"input","handle":3,"type":"filter",
+   "hook":"input","prio":0,"policy":"accept"}},
+ {"rule":{"family":"inet","table":"xdp_engine","chain":"input","handle":4,"comment":"xdp-engine-bouncer-nft",
+   "expr":[{"match":{"op":"==","left":{"payload":{"protocol":"ip","field":"saddr"}},"right":"@blocked_ips"}},
+           {"drop":null}]}},
+ {"rule":{"family":"inet","table":"xdp_engine","chain":"input","handle":5,"comment":"xdp-engine-bouncer-nft-v6",
+   "expr":[{"match":{"op":"==","left":{"payload":{"protocol":"ip6","field":"saddr"}},"right":"@blocked_ips6"}},
+           {"drop":null}]}}]})";
+
+NftTableState parse(const std::string& json) {
+    NftTableState st;
+    EXPECT_TRUE(parse_table_state(json, "blocked_ips", "blocked_ips6", "input", st));
+    return st;
+}
+}  // namespace
+
+TEST(NftBouncerCoreTest, ReadsACompleteTable) {
+    auto st = parse(kFullTable);
+    EXPECT_TRUE(st.complete());
+    EXPECT_EQ(st.elements, (Set{"198.51.100.0/24", "203.0.113.9", "2001:db8:bad::/48"}));
 }
 
-TEST(NftBouncerCoreTest, EmptySetHasNoElemKeyAtAllAndParsesAsEmpty) {
-    // This is what nft actually prints for a set with zero elements - no
-    // "elem" key, not an empty array.
-    std::string json = R"({"nftables": [
-        {"set": {"family": "inet", "name": "blocked_ips", "table": "xdp_engine",
-                  "type": "ipv4_addr", "handle": 1}}
-    ]})";
-    Set out = {"1.2.3.4"}; // pre-seeded, must be cleared
-    ASSERT_TRUE(parse_set_elements(json, out));
-    EXPECT_TRUE(out.empty());
+TEST(NftBouncerCoreTest, MissingRuleMakesTheTableIncomplete) {
+    // Someone deleted our IPv6 rule (or flushed the chain): setup must run.
+    std::string json = kFullTable;
+    auto cut = json.find(R"(,
+ {"rule":{"family":"inet","table":"xdp_engine","chain":"input","handle":5)");
+    ASSERT_NE(cut, std::string::npos);
+    json = json.substr(0, cut) + "]}";
+    auto st = parse(json);
+    EXPECT_TRUE(st.rule4);
+    EXPECT_FALSE(st.rule6);
+    EXPECT_FALSE(st.complete());
 }
 
-TEST(NftBouncerCoreTest, ParsesObjectFormElementsWithExtraState) {
-    // The shape nft would use if an element carried a timeout/counter -
-    // bouncer-nft doesn't add elements this way itself, but should still
-    // read them correctly if something else populated the set.
-    std::string json = R"({"nftables": [
-        {"set": {"family": "inet", "name": "blocked_ips", "table": "xdp_engine",
-                  "type": "ipv4_addr", "handle": 1,
-                  "elem": [{"elem": {"val": "203.0.113.9", "timeout": 600}}]}}
-    ]})";
-    Set out;
-    ASSERT_TRUE(parse_set_elements(json, out));
-    EXPECT_EQ(out, (Set{"203.0.113.9"}));
-}
-
-TEST(NftBouncerCoreTest, MalformedJsonReturnsFalse) {
-    Set out;
-    EXPECT_FALSE(parse_set_elements("not json at all", out));
-}
-
-TEST(NftBouncerCoreTest, NftErrorOutputHasNoSetKeyAndReturnsFalse) {
-    // What `nft -j list set ...` prints when the table/set doesn't exist
-    // yet - valid JSON, but with no "set" object in it at all. Must be
-    // told apart from a genuinely empty set (see the comment on
-    // parse_set_elements in nft_bouncer_core.h for why that distinction
-    // matters to the caller).
-    std::string json = R"({"nftables": [{"metainfo": {"version": "1.0.9"}}]})";
-    Set out;
-    EXPECT_FALSE(parse_set_elements(json, out));
-}
-
-// --- chain_has_rule_comment -----------------------------------------------
-
-TEST(NftBouncerCoreTest, FindsExistingRuleByComment) {
-    std::string json = R"({"nftables": [
-        {"chain": {"family": "inet", "table": "xdp_engine", "name": "input", "handle": 2}},
-        {"rule": {"family": "inet", "table": "xdp_engine", "chain": "input", "handle": 3,
-                   "comment": "xdp-engine-bouncer-nft",
-                   "expr": [{"match": {}}, {"drop": null}]}}
-    ]})";
-    EXPECT_TRUE(chain_has_rule_comment(json, "xdp-engine-bouncer-nft"));
-}
-
-TEST(NftBouncerCoreTest, FreshChainWithNoRulesReturnsFalse) {
-    std::string json = R"({"nftables": [
-        {"chain": {"family": "inet", "table": "xdp_engine", "name": "input", "handle": 2}}
-    ]})";
-    EXPECT_FALSE(chain_has_rule_comment(json, "xdp-engine-bouncer-nft"));
-}
-
-TEST(NftBouncerCoreTest, DifferentCommentDoesNotMatch) {
-    std::string json = R"({"nftables": [
-        {"rule": {"family": "inet", "table": "xdp_engine", "chain": "input", "handle": 3,
-                   "comment": "some-other-rule"}}
-    ]})";
-    EXPECT_FALSE(chain_has_rule_comment(json, "xdp-engine-bouncer-nft"));
-}
-
-TEST(NftBouncerCoreTest, ParsesPrefixElementsOfAnIntervalSet) {
-    // `nft -j list set` on an interval set: a CIDR is a "prefix" object,
-    // a single address stays a string. IPv6 is printed compressed but is
-    // canonicalised anyway.
-    std::string json = R"({"nftables": [
-        {"set": {"family": "inet", "name": "blocked_ips6", "table": "xdp_engine",
-                  "type": "ipv6_addr", "flags": ["interval"], "handle": 2,
-                  "elem": [{"prefix": {"addr": "2001:db8:bad::", "len": 48}},
-                           "2001:DB8::7",
-                           {"elem": {"val": {"prefix": {"addr": "198.51.100.0", "len": 24}}, "counter": {}}},
-                           {"range": ["10.0.0.1", "10.0.0.9"]}]}}
-    ]})";
-    Set out;
-    ASSERT_TRUE(parse_set_elements(json, out));
-    EXPECT_EQ(out, (Set{"2001:db8:bad::/48", "2001:db8::7", "198.51.100.0/24"}));
-    EXPECT_TRUE(set_has_interval_flag(json));
+TEST(NftBouncerCoreTest, EmptySetsHaveNoElemKeyAndReadAsEmpty) {
+    auto st = parse(R"({"nftables":[
+        {"set":{"name":"blocked_ips","flags":["interval"]}},
+        {"set":{"name":"blocked_ips6","flags":["interval"]}}]})");
+    EXPECT_TRUE(st.set4 && st.set6 && st.interval4 && st.interval6);
+    EXPECT_TRUE(st.elements.empty());
+    EXPECT_FALSE(st.complete());  // no chain, no rules
 }
 
 TEST(NftBouncerCoreTest, SetFromAnOlderVersionHasNoIntervalFlag) {
-    std::string json = R"({"nftables": [
-        {"set": {"family": "inet", "name": "blocked_ips", "table": "xdp_engine",
-                  "type": "ipv4_addr", "handle": 1}}
-    ]})";
-    EXPECT_FALSE(set_has_interval_flag(json));
-    EXPECT_FALSE(set_has_interval_flag("garbage"));
+    auto st = parse(R"({"nftables":[{"set":{"name":"blocked_ips","type":"ipv4_addr","elem":["192.0.2.1"]}}]})");
+    EXPECT_TRUE(st.set4);
+    EXPECT_FALSE(st.interval4);
+    EXPECT_EQ(st.elements, (Set{"192.0.2.1"}));
+}
+
+TEST(NftBouncerCoreTest, ElementForms) {
+    // An element with extra state is wrapped in {"elem": {"val": ..}}; a
+    // non-prefix range can't come from this bouncer and is skipped.
+    auto st = parse(R"({"nftables":[{"set":{"name":"blocked_ips6","flags":"interval","elem":[
+        "2001:DB8::7",
+        {"elem":{"val":{"prefix":{"addr":"198.51.100.0","len":24}},"counter":{}}},
+        {"range":["10.0.0.1","10.0.0.9"]}]}}]})");
+    EXPECT_TRUE(st.interval6);
+    EXPECT_EQ(st.elements, (Set{"2001:db8::7", "198.51.100.0/24"}));
+}
+
+TEST(NftBouncerCoreTest, OtherSetsAndChainsAreIgnored) {
+    auto st = parse(R"({"nftables":[
+        {"set":{"name":"someone_elses","flags":["interval"],"elem":["192.0.2.9"]}},
+        {"rule":{"chain":"forward","comment":"xdp-engine-bouncer-nft"}}]})");
+    EXPECT_FALSE(st.set4 || st.rule4);
+    EXPECT_TRUE(st.elements.empty());
+}
+
+TEST(NftBouncerCoreTest, NotAListingReturnsFalse) {
+    // nft's error text when the table doesn't exist, and plain garbage:
+    // "unknown", never "confirmed empty".
+    NftTableState st;
+    EXPECT_FALSE(parse_table_state("Error: No such file or directory", "blocked_ips", "blocked_ips6", "input", st));
+    EXPECT_FALSE(parse_table_state(R"({"something":"else"})", "blocked_ips", "blocked_ips6", "input", st));
 }
 
 TEST(NftBouncerCoreTest, AddressesInsideABlockedRangeAreLeftOut) {

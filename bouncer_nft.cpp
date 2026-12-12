@@ -9,11 +9,14 @@
 // NIC or kernel required, just nf_tables + CAP_NET_ADMIN. See ADR-0004
 // for the full tradeoff and why both exist.
 //
-// The actual `nft` invocation (fork/exec via popen) lives here, since
+// The actual `nft` invocation (posix_spawn, no shell) lives here, since
 // that's the part that needs root and a real nftables-capable kernel.
 // Everything else - script text, JSON parsing, the add/remove diff - is
 // pure logic in nft_bouncer_core.h / bouncer_diff.h, unit-tested there.
+#include <fcntl.h>
 #include <net/if.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <array>
@@ -26,6 +29,7 @@
 #include <string>
 #include <thread>
 #include <unordered_set>
+#include <vector>
 
 #include <curl/curl.h>
 #include <nlohmann/json.hpp>
@@ -46,41 +50,96 @@ std::string getenv_or(const char* name, const std::string& fallback) {
 
 // --- nft subprocess helpers ----------------------------------------------
 
-// Runs `nft -f -`, writing `script` to its stdin. stdout/stderr are
-// inherited (so an nft error shows up directly on our own stderr, which
-// is what we want for a foreground process meant to be watched the way
-// bouncer-xdp is). Returns true iff nft exited 0.
-bool run_nft_script(const std::string& script) {
-    if (script.empty()) return true; // nothing to do, same as bouncer_diff.h's no-op diff
-    FILE* pipe = popen("nft -f -", "w");
-    if (!pipe) {
-        std::cerr << "[bouncer-nft] failed to spawn nft: " << std::strerror(errno) << "\n";
-        return false;
+// nft is run directly with posix_spawn - no shell, an absolute path found
+// once at startup - so nothing in PATH or in an argument can change what
+// runs. Its stderr is inherited, so nft's own error text shows up in our
+// log (the journal, under systemd).
+std::string g_nft_path;
+
+bool find_nft() {
+    for (const char* p : {"/usr/sbin/nft", "/sbin/nft", "/usr/bin/nft", "/bin/nft"}) {
+        if (access(p, X_OK) == 0) {
+            g_nft_path = p;
+            return true;
+        }
     }
-    std::fwrite(script.data(), 1, script.size(), pipe);
-    int status = pclose(pipe);
-    return status == 0;
+    return false;
 }
 
-// Runs `nft -j list set|chain ...` (built by the caller) and captures its
-// stdout. Returns false (leaving `out` untouched) if nft couldn't even be
-// spawned or exited non-zero - the caller decides what that means (see
-// each call site; a missing set/chain is a real possibility on a
-// completely fresh host and isn't necessarily an error worth logging
-// loudly).
-bool run_nft_capture(const std::string& cmd, std::string& out) {
-    FILE* pipe = popen(cmd.c_str(), "r");
-    if (!pipe) return false;
-    std::string result;
-    std::array<char, 4096> buf;
-    size_t n;
-    while ((n = std::fread(buf.data(), 1, buf.size(), pipe)) > 0) {
-        result.append(buf.data(), n);
+// Runs nft with `args`. If `input` is set it is written to nft's stdin;
+// if `output` is set nft's stdout is collected into it. `quiet` sends
+// nft's stderr to /dev/null (for probes whose failure is expected, such
+// as listing a table that doesn't exist yet). True iff nft exited 0.
+bool run_nft(const std::vector<std::string>& args, const std::string* input, std::string* output,
+             bool quiet = false) {
+    int in_pipe[2] = {-1, -1}, out_pipe[2] = {-1, -1};
+    if ((input && pipe2(in_pipe, O_CLOEXEC) != 0) || (output && pipe2(out_pipe, O_CLOEXEC) != 0)) {
+        std::cerr << "[bouncer-nft] pipe: " << std::strerror(errno) << "\n";
+        return false;
     }
-    int status = pclose(pipe);
-    if (status != 0) return false;
-    out = std::move(result);
-    return true;
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    if (input) posix_spawn_file_actions_adddup2(&fa, in_pipe[0], STDIN_FILENO);
+    else posix_spawn_file_actions_addopen(&fa, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+    if (output) posix_spawn_file_actions_adddup2(&fa, out_pipe[1], STDOUT_FILENO);
+    if (quiet) posix_spawn_file_actions_addopen(&fa, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+
+    std::vector<char*> argv;
+    argv.push_back(const_cast<char*>(g_nft_path.c_str()));
+    for (const auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
+    argv.push_back(nullptr);
+    char* const envp[] = {nullptr};
+    pid_t pid = 0;
+    int rc = posix_spawn(&pid, g_nft_path.c_str(), &fa, nullptr, argv.data(), envp);
+    posix_spawn_file_actions_destroy(&fa);
+    if (input) close(in_pipe[0]);
+    if (output) close(out_pipe[1]);
+    if (rc != 0) {
+        std::cerr << "[bouncer-nft] failed to run " << g_nft_path << ": " << std::strerror(rc) << "\n";
+        if (input) close(in_pipe[1]);
+        if (output) close(out_pipe[0]);
+        return false;
+    }
+    if (input) {
+        // SIGPIPE is ignored (see main), so an nft that exits early gives
+        // EPIPE here instead of killing the bouncer.
+        const char* p = input->data();
+        std::size_t left = input->size();
+        while (left > 0) {
+            ssize_t n = write(in_pipe[1], p, left);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            p += n;
+            left -= static_cast<std::size_t>(n);
+        }
+        close(in_pipe[1]);
+    }
+    if (output) {
+        std::string result;
+        std::array<char, 4096> buf;
+        ssize_t n;
+        while ((n = read(out_pipe[0], buf.data(), buf.size())) != 0) {
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            result.append(buf.data(), static_cast<std::size_t>(n));
+        }
+        close(out_pipe[0]);
+        *output = std::move(result);
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    }
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+// Runs `nft -f -` with `script` on stdin: one atomic transaction.
+bool run_nft_script(const std::string& script) {
+    if (script.empty()) return true; // nothing to do, same as bouncer_diff.h's no-op diff
+    return run_nft({"-f", "-"}, &script, nullptr);
 }
 
 // --- Local API client (self-contained copy - see ADR-0004 on why this
@@ -162,55 +221,49 @@ bool fetch_decisions(const std::string& lapi_url, const std::string& token,
 
 // --- setup / resume / cleanup --------------------------------------------
 
-// Idempotently ensures table/sets/chain/rules exist. Safe to call on every
-// startup, resume or fresh. Returns false on any nft failure.
+// Lists our table. False if nft fails (no table, nft missing, ...) or
+// prints something that isn't a listing.
+bool read_state(NftTableState& st, bool quiet = false) {
+    std::string json;
+    return run_nft({"-j", "list", "table", "inet", NFT_TABLE}, nullptr, &json, quiet) &&
+           parse_table_state(json, NFT_SET, NFT_SET6, NFT_CHAIN, st);
+}
+
+// Creates whatever of table/sets/chain/rules is missing. Safe to call any
+// time: on startup, and again whenever a poll finds the table gone or
+// incomplete. Returns false on any nft failure.
 bool setup(const std::string& iface) {
-    // An older bouncer-nft made blocked_ips without the interval flag,
-    // which ranges need, and nft can't change a set's flags in place.
-    // The table is ours alone: drop it and rebuild; the first poll puts
-    // every current decision back.
-    std::string old_set;
-    // stderr silenced: on a first start there's no table and nft says so.
-    if (run_nft_capture(std::string("nft -j list set inet ") + NFT_TABLE + " " + NFT_SET + " 2>/dev/null", old_set) &&
-        !set_has_interval_flag(old_set)) {
+    NftTableState st;
+    const bool existed = read_state(st, /*quiet=*/true);
+    // A set made by an older bouncer-nft lacks the interval flag ranges
+    // need, and nft can't change a set's flags in place. The table is
+    // ours alone: drop it and rebuild; the next poll puts every current
+    // decision back.
+    if (existed && ((st.set4 && !st.interval4) || (st.set6 && !st.interval6))) {
         std::cout << "[bouncer-nft] rebuilding table inet " << NFT_TABLE
                   << " (set made by an older version, no range support)\n";
         if (!run_nft_script(std::string("destroy table inet ") + NFT_TABLE + "\n")) {
             std::cerr << "[bouncer-nft] failed to remove the old table\n";
             return false;
         }
+        st = NftTableState{};
     }
     if (!run_nft_script(build_setup_script(NFT_TABLE, NFT_SET, NFT_SET6, NFT_CHAIN))) {
         std::cerr << "[bouncer-nft] failed to create table/set/chain\n";
         return false;
     }
-
-    std::string chain_json;
-    std::string list_chain_cmd =
-        std::string("nft -j list chain inet ") + NFT_TABLE + " " + NFT_CHAIN;
-    bool have_chain_listing = run_nft_capture(list_chain_cmd, chain_json);
-
-    if (have_chain_listing && chain_has_rule_comment(chain_json, NFT_RULE_COMMENT) &&
-        chain_has_rule_comment(chain_json, NFT_RULE_COMMENT6)) {
+    if (!read_state(st)) {
+        std::cerr << "[bouncer-nft] could not list table inet " << NFT_TABLE << " after creating it\n";
+        return false;
+    }
+    if (st.rule4 && st.rule6) {
         std::cout << "[bouncer-nft] enforcement rules already present (resuming)\n";
         return true;
     }
-
-    // Either this is a genuinely fresh chain (no rule yet - expected) or
-    // the listing failed for some other reason. Either way, `add rule`
-    // itself has no "already there" ambiguity to worry about here: if a
-    // rule with our comment truly exists, have_chain_listing would have
-    // found it above. If the listing failed outright, that's a real
-    // problem worth surfacing rather than silently skipping rule setup.
-    if (!have_chain_listing) {
-        std::cerr << "[bouncer-nft] could not list chain '" << NFT_CHAIN
-                  << "' to check for an existing rule - continuing to add one "
-                     "anyway, but a duplicate rule may result if one already exists\n";
-    }
-
-    struct Want { const char* family; const char* set; const char* comment; };
-    for (const Want& w : {Want{"ip", NFT_SET, NFT_RULE_COMMENT}, Want{"ip6", NFT_SET6, NFT_RULE_COMMENT6}}) {
-        if (have_chain_listing && chain_has_rule_comment(chain_json, w.comment)) continue;
+    struct Want { const char* family; const char* set; const char* comment; bool have; };
+    for (const Want& w : {Want{"ip", NFT_SET, NFT_RULE_COMMENT, st.rule4},
+                          Want{"ip6", NFT_SET6, NFT_RULE_COMMENT6, st.rule6}}) {
+        if (w.have) continue;
         if (!run_nft_script(build_rule_script(NFT_TABLE, w.family, w.set, NFT_CHAIN, iface, w.comment))) {
             std::cerr << "[bouncer-nft] failed to add the " << w.family << " enforcement rule\n";
             return false;
@@ -218,26 +271,6 @@ bool setup(const std::string& iface) {
     }
     std::cout << "[bouncer-nft] added enforcement rules"
               << (iface.empty() ? " (all interfaces)" : " (iface=" + iface + ")") << "\n";
-    return true;
-}
-
-// Reads the live kernel set contents. Unlike bouncer-xdp's
-// read_enforced_ips (which can never fail - it's a direct BPF map walk),
-// this goes through a subprocess and can fail for reasons unrelated to
-// "the set is empty" (nft not found, a transient lock, etc.) - callers
-// must not conflate a false return with an empty set. See the fatal exit
-// in main() for why resuming on a false return would silently reintroduce
-// the exact stale-block bug ADR-0002 already fixed once for bouncer-xdp.
-bool read_enforced_ips(std::unordered_set<std::string>& out) {
-    std::unordered_set<std::string> all;
-    for (const char* set : {NFT_SET, NFT_SET6}) {
-        std::string set_json;
-        std::unordered_set<std::string> part;
-        std::string cmd = std::string("nft -j list set inet ") + NFT_TABLE + " " + set;
-        if (!run_nft_capture(cmd, set_json) || !parse_set_elements(set_json, part)) return false;
-        all.insert(part.begin(), part.end());
-    }
-    out = std::move(all);
     return true;
 }
 
@@ -253,6 +286,14 @@ int run_cleanup() {
 } // namespace
 
 int main(int argc, char** argv) {
+    // A write to an nft that already exited must be an error we handle,
+    // not a signal that kills the bouncer. (libcurl wants this too.)
+    std::signal(SIGPIPE, SIG_IGN);
+    if (!find_nft()) {
+        std::cerr << "[bouncer-nft] nft not found in /usr/sbin, /sbin, /usr/bin or /bin - "
+                     "install nftables\n";
+        return 1;
+    }
     if (argc >= 2 && std::string(argv[1]) == "cleanup") {
         return run_cleanup();
     }
@@ -348,16 +389,18 @@ int main(int argc, char** argv) {
 
     if (!setup(iface)) return 1;
 
-    std::unordered_set<std::string> currently_enforced;
-    if (!read_enforced_ips(currently_enforced)) {
-        std::cerr << "[bouncer-nft] could not read current set contents after setup - "
+    // The kernel's sets, re-read on every poll, are the record of what's
+    // enforced. Starting from them also lets a restart release blocks a
+    // previous run left that Local API no longer lists.
+    NftTableState state;
+    if (!read_state(state) || !state.complete()) {
+        std::cerr << "[bouncer-nft] could not read table inet " << NFT_TABLE << " after setup - "
                      "refusing to start with an unknown baseline (a previous run's stale "
-                     "blocks could otherwise never be released). Is 'nft' installed and "
-                     "are we running as root?\n";
+                     "blocks could otherwise never be released)\n";
         return 1;
     }
-    if (!currently_enforced.empty()) {
-        std::cout << "[bouncer-nft] resuming with " << currently_enforced.size()
+    if (!state.elements.empty()) {
+        std::cout << "[bouncer-nft] resuming with " << state.elements.size()
                   << " address(es)/range(s) already enforced in the nftables sets\n";
     }
 
@@ -365,34 +408,34 @@ int main(int argc, char** argv) {
               << poll_interval_s << "s\n";
 
     while (g_running) {
-        std::unordered_set<std::string> desired;
-        if (fetch_decisions(lapi_url, lapi_token, tls, desired)) {
-            auto diff = diff_decisions(currently_enforced, drop_covered(desired));
-            std::string script = build_diff_script(NFT_TABLE, NFT_SET, NFT_SET6, diff);
-
-            if (run_nft_script(script)) {
-                for (const auto& ip : diff.to_remove) {
-                    std::cout << "[bouncer-nft] [RELEASE] unblocking " << ip << "\n";
-                    currently_enforced.erase(ip);
-                }
-                for (const auto& ip : diff.to_add) {
-                    std::cout << "[bouncer-nft] [ENFORCE] blocking " << ip << "\n";
-                    currently_enforced.insert(ip);
-                }
-            } else {
-                std::cerr << "[bouncer-nft] failed to apply diff (" << diff.to_add.size()
-                          << " add, " << diff.to_remove.size()
-                          << " remove) - leaving currently_enforced untouched, will retry "
-                             "with the same diff next poll\n";
-                // Deliberately do NOT update currently_enforced here: the
-                // whole script either lands or doesn't (nft transactions
-                // are all-or-nothing - see nft_bouncer_core.h), so our
-                // in-memory tracking staying stale is exactly correct,
-                // not a partial-apply risk.
+        // Someone else may have flushed nftables (`nft flush ruleset`, a
+        // firewall reload) or deleted our rules: put them back.
+        if (!read_state(state, /*quiet=*/true) || !state.complete()) {
+            std::cerr << "[bouncer-nft] table inet " << NFT_TABLE
+                      << " is missing or incomplete (flushed by something else?) - setting it up again\n";
+            if (!setup(iface) || !read_state(state)) {
+                std::cerr << "[bouncer-nft] setup failed, retrying next poll\n";
+                state = NftTableState{};
             }
         }
-        // On fetch failure: leave currently_enforced and the kernel set
-        // untouched (fail static, not fail open), same as bouncer-xdp.
+
+        std::unordered_set<std::string> desired;
+        if (state.complete() && fetch_decisions(lapi_url, lapi_token, tls, desired)) {
+            auto diff = diff_decisions(state.elements, drop_covered(desired));
+            std::string script = build_diff_script(NFT_TABLE, NFT_SET, NFT_SET6, diff);
+            if (run_nft_script(script)) {
+                for (const auto& ip : diff.to_remove) std::cout << "[bouncer-nft] [RELEASE] unblocking " << ip << "\n";
+                for (const auto& ip : diff.to_add) std::cout << "[bouncer-nft] [ENFORCE] blocking " << ip << "\n";
+            } else {
+                // nft transactions are all-or-nothing (see
+                // nft_bouncer_core.h): nothing changed, and the next poll
+                // re-reads the sets and tries again.
+                std::cerr << "[bouncer-nft] failed to apply diff (" << diff.to_add.size() << " add, "
+                          << diff.to_remove.size() << " remove), will retry next poll\n";
+            }
+        }
+        // On fetch failure: the sets stay as they are (fail static, not
+        // fail open), same as bouncer-xdp.
 
         for (int i = 0; i < poll_interval_s * 10 && g_running; ++i) {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
