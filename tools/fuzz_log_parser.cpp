@@ -50,9 +50,9 @@ extern "C" int LLVMFuzzerInitialize(int* /*argc*/, char*** /*argv*/) {
     // iteration is both the obvious performance win and the correct
     // modeling of how the real engine actually runs (every parser and the
     // classifier are constructed once at startup, not per log line).
-    g_ssh_parser = std::make_unique<LogParser>("parsers/s01-parse/ssh-auth.yaml");
-    g_http_parser = std::make_unique<LogParser>("parsers/s01-parse/nginx-access.yaml");
-    RuleEngine rules_for_classifier{"rules.yaml"};
+    g_ssh_parser = std::make_unique<LogParser>("config/parsers/s01-parse/ssh-auth.yaml");
+    g_http_parser = std::make_unique<LogParser>("config/parsers/s01-parse/nginx-access.yaml");
+    RuleEngine rules_for_classifier{"config/rules.yaml"};
     g_http_classifier = std::make_unique<HttpClassifier>(rules_for_classifier);
     return 0;
 }
@@ -69,11 +69,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     // across libFuzzer iterations would mean a crash could depend on
     // whatever earlier, unrelated inputs happened to run first.
     {
-        RuleEngine rule_engine{"rules.yaml"};
+        RuleEngine rule_engine{"config/rules.yaml"};
         replay_lines(one_line, *g_ssh_parser, nullptr, rule_engine);
     }
     {
-        RuleEngine rule_engine{"rules.yaml"};
+        RuleEngine rule_engine{"config/rules.yaml"};
         replay_lines(one_line, *g_http_parser, g_http_classifier.get(), rule_engine);
     }
     return 0;
