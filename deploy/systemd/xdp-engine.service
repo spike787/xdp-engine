@@ -1,0 +1,39 @@
+# The detection engine: reads logs and kernel events, runs the rules and
+# playbooks. Starts as root to open the bouncer's maps and create the
+# control socket, then switches to the xdp-engine user keeping only
+# CAP_DAC_READ_SEARCH (read root-only logs, change nothing).
+[Unit]
+Description=xdp-engine detection engine
+After=xdp-engine-bouncer.service xdp-engine-api.service
+Requires=xdp-engine-bouncer.service
+Wants=xdp-engine-api.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/xdp-engine/xdp-engine.env
+WorkingDirectory=/opt/xdp-engine
+ExecStart=/opt/xdp-engine/engine ${IFACE} --user xdp-engine --db /var/lib/xdp-engine/engine.db --state-dir /var/lib/xdp-engine/state $ENGINE_ARGS
+Restart=on-failure
+RestartSec=2
+
+# Setup runs as root in a folder owned by xdp-engine, so it needs
+# CAP_DAC_OVERRIDE/CAP_FOWNER/CAP_CHOWN; all but CAP_DAC_READ_SEARCH are
+# dropped when it switches user.
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_FOWNER CAP_BPF CAP_CHOWN CAP_SETUID CAP_SETGID CAP_SETPCAP
+ProtectSystem=strict
+# /run for the control socket, /tmp for "engine-cli export".
+ReadWritePaths=/var/lib/xdp-engine /run /tmp
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

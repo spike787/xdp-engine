@@ -39,6 +39,7 @@
 
 #include "bouncer_diff.h"
 #include "capdrop.h"
+#include "privdrop.h"
 #include "common.h"
 #include "addr_prefix.h"
 
@@ -210,6 +211,19 @@ bool already_attached() {
     return access(pin_path("link_xdp_firewall").c_str(), F_OK) == 0;
 }
 
+// The interface the pinned link is attached to, 0 if it no longer is
+// (interface gone), -1 if the link can't be read.
+long pinned_link_ifindex() {
+    int fd = bpf_obj_get(pin_path("link_xdp_firewall").c_str());
+    if (fd < 0) return -1;
+    struct bpf_link_info info{};
+    __u32 len = sizeof info;
+    long out = -1;
+    if (bpf_link_get_info_by_fd(fd, &info, &len) == 0 && info.type == BPF_LINK_TYPE_XDP) out = info.xdp.ifindex;
+    close(fd);
+    return out;
+}
+
 // Walks the kernel's blocked_ips trie and returns every entry in it
 // (canonical text -> its record). Needed on resume: some other (now-dead)
 // bouncer-xdp may have left entries that Local API no longer lists, and
@@ -287,7 +301,7 @@ int main(int argc, char** argv) {
         std::cerr << "Usage: sudo " << argv[0]
                   << " <iface> [--lapi-url URL] [--lapi-token TOKEN] [--poll-interval SEC]\n"
                      "       [--lapi-ca-cert FILE] [--lapi-client-cert FILE] "
-                     "[--lapi-client-key FILE] [--lapi-insecure-skip-verify]\n";
+                     "[--lapi-client-key FILE] [--lapi-insecure-skip-verify] [--user NAME]\n";
         std::cerr << "       sudo " << argv[0] << " cleanup <iface>\n";
         return 1;
     }
@@ -305,6 +319,7 @@ int main(int argc, char** argv) {
     std::string lapi_url = getenv_or("LOCAL_API_URL", "http://127.0.0.1:8088");
     std::string lapi_token = getenv_or("LOCAL_API_TOKEN", "");
     int poll_interval_s = 2;
+    std::string run_as;  // --user: switch to this user once attached
     LapiTlsConfig tls;
     tls.ca_cert = getenv_or("LAPI_CA_CERT", "");
     tls.client_cert = getenv_or("LAPI_CLIENT_CERT", "");
@@ -320,6 +335,20 @@ int main(int argc, char** argv) {
         else if (arg == "--lapi-client-cert" && i + 1 < argc) tls.client_cert = argv[++i];
         else if (arg == "--lapi-client-key" && i + 1 < argc) tls.client_key = argv[++i];
         else if (arg == "--lapi-insecure-skip-verify") tls.insecure_skip_verify = true;
+        else if (arg == "--user" && i + 1 < argc) run_as = argv[++i];
+        else {
+            std::cerr << "[bouncer-xdp] unknown option " << arg << " (run without arguments for usage)\n";
+            return 1;
+        }
+    }
+    std::optional<privdrop::Target> drop_target;
+    if (!run_as.empty()) {
+        std::string err;
+        drop_target = privdrop::lookup(run_as, err);
+        if (!drop_target) {
+            std::cerr << "[bouncer-xdp] --user: " << err << "\n";
+            return 1;
+        }
     }
 
     if (lapi_token.empty()) {
@@ -353,6 +382,23 @@ int main(int argc, char** argv) {
     struct bpf_object* obj = nullptr;
 
     if (already_attached()) {
+        // Pins are shared by every bouncer-xdp on this host (one pin
+        // folder). Taking over one attached elsewhere - say a demo run on
+        // lo - would leave this interface unprotected while saying
+        // otherwise.
+        const long pinned_if = pinned_link_ifindex();
+        if (pinned_if != static_cast<long>(ifindex)) {
+            char other[IF_NAMESIZE] = "?";
+            if (pinned_if > 0) if_indextoname(static_cast<unsigned>(pinned_if), other);
+            std::cerr << "[bouncer-xdp] " << XDP_ENGINE_PIN_DIR << " already holds an XDP attachment "
+                      << (pinned_if > 0 ? std::string("on ") + other
+                                        : std::string("whose interface is gone"))
+                      << ", not on " << iface << ".\n"
+                      << "[bouncer-xdp] Stop whatever started it (for example the demo: "
+                         "sudo ./testbench/run_demo.sh stop), then run: sudo " << argv[0]
+                      << " cleanup " << (pinned_if > 0 ? other : iface.c_str()) << "\n";
+            return 1;
+        }
         std::cout << "[bouncer-xdp] Found an existing pinned attachment under "
                   << XDP_ENGINE_PIN_DIR << " - resuming against it instead of re-attaching.\n";
         std::cout << "[bouncer-xdp] (run 'sudo " << argv[0] << " cleanup " << iface
@@ -426,8 +472,15 @@ int main(int argc, char** argv) {
     // which needs no capability either - so we drop everything now rather
     // than carrying full root privilege for a process that polls an HTTP
     // endpoint in a loop for the rest of its life.
-    capdrop::drop_bounding_except({});
-    capdrop::drop_all_capabilities("[bouncer-xdp]");
+    if (drop_target) {
+        if (auto e = privdrop::drop_to(*drop_target, {}, "[bouncer-xdp]"); !e.empty()) {
+            std::cerr << "[bouncer-xdp] could not switch to user " << run_as << ": " << e << "\n";
+            return 1;
+        }
+    } else {
+        capdrop::drop_bounding_except({});
+        capdrop::drop_all_capabilities("[bouncer-xdp]");
+    }
 
     std::cout << "[bouncer-xdp] polling " << lapi_url << "/decisions every "
               << poll_interval_s << "s\n";

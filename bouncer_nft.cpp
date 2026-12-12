@@ -32,6 +32,7 @@
 
 #include "bouncer_diff.h"
 #include "capdrop.h"
+#include "privdrop.h"
 #include "nft_bouncer_core.h"
 
 namespace {
@@ -169,7 +170,8 @@ bool setup(const std::string& iface) {
     // The table is ours alone: drop it and rebuild; the first poll puts
     // every current decision back.
     std::string old_set;
-    if (run_nft_capture(std::string("nft -j list set inet ") + NFT_TABLE + " " + NFT_SET, old_set) &&
+    // stderr silenced: on a first start there's no table and nft says so.
+    if (run_nft_capture(std::string("nft -j list set inet ") + NFT_TABLE + " " + NFT_SET + " 2>/dev/null", old_set) &&
         !set_has_interval_flag(old_set)) {
         std::cout << "[bouncer-nft] rebuilding table inet " << NFT_TABLE
                   << " (set made by an older version, no range support)\n";
@@ -259,6 +261,7 @@ int main(int argc, char** argv) {
     std::string lapi_token = getenv_or("LOCAL_API_TOKEN", "");
     int poll_interval_s = 2;
     std::string iface;
+    std::string run_as;  // --user: switch to this user, keeping CAP_NET_ADMIN
     LapiTlsConfig tls;
     tls.ca_cert = getenv_or("LAPI_CA_CERT", "");
     tls.client_cert = getenv_or("LAPI_CLIENT_CERT", "");
@@ -275,12 +278,13 @@ int main(int argc, char** argv) {
         else if (arg == "--lapi-client-cert" && i + 1 < argc) tls.client_cert = argv[++i];
         else if (arg == "--lapi-client-key" && i + 1 < argc) tls.client_key = argv[++i];
         else if (arg == "--lapi-insecure-skip-verify") tls.insecure_skip_verify = true;
+        else if (arg == "--user" && i + 1 < argc) run_as = argv[++i];
         else {
             std::cerr << "Usage: sudo " << argv[0]
                       << " [--iface IFACE] [--lapi-url URL] [--lapi-token TOKEN] "
                          "[--poll-interval SEC]\n"
                          "       [--lapi-ca-cert FILE] [--lapi-client-cert FILE] "
-                         "[--lapi-client-key FILE] [--lapi-insecure-skip-verify]\n";
+                         "[--lapi-client-key FILE] [--lapi-insecure-skip-verify] [--user NAME]\n";
             std::cerr << "       sudo " << argv[0] << " cleanup\n";
             return 1;
         }
@@ -315,8 +319,21 @@ int main(int argc, char** argv) {
     // dedicated non-root service user under systemd's AmbientCapabilities=
     // in the future) - see docs/adr/0006-capability-drop.md for the sandbox
     // verification of this exact ambient-capability + execve pattern.
-    capdrop::drop_bounding_except({CAP_NET_ADMIN});
-    capdrop::drop_capabilities_to({CAP_NET_ADMIN}, "[bouncer-nft]");
+    if (!run_as.empty()) {
+        std::string err;
+        auto t = privdrop::lookup(run_as, err);
+        if (!t) {
+            std::cerr << "[bouncer-nft] --user: " << err << "\n";
+            return 1;
+        }
+        if (auto e = privdrop::drop_to(*t, {CAP_NET_ADMIN}, "[bouncer-nft]"); !e.empty()) {
+            std::cerr << "[bouncer-nft] could not switch to user " << run_as << ": " << e << "\n";
+            return 1;
+        }
+    } else {
+        capdrop::drop_bounding_except({CAP_NET_ADMIN});
+        capdrop::drop_capabilities_to({CAP_NET_ADMIN}, "[bouncer-nft]");
+    }
     if (!capdrop::raise_ambient(CAP_NET_ADMIN)) {
         std::cerr << "[bouncer-nft] warning: could not raise CAP_NET_ADMIN into the ambient "
                      "set (" << std::strerror(errno) << ") - nft invocations below may fail "

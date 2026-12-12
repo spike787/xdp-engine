@@ -60,6 +60,7 @@
 #include "event_time.h"
 #include "text_util.h"
 #include "utils.h"
+#include "privdrop.h"
 
 using namespace std::chrono_literals;
 
@@ -153,6 +154,81 @@ void add_gateway_ips(std::vector<std::string>& allow) {
         inet_ntop(AF_INET6, &a, buf, sizeof buf);
         allow.emplace_back(buf);
     }
+}
+
+// The control socket engine-cli talks to. Root can always use it; so can
+// members of this group, when it exists (install.sh creates it and adds the
+// installing user), which is what lets engine-cli work without sudo.
+constexpr const char* kControlSocket = "/run/xdp_engine.sock";
+constexpr const char* kControlGroup = "xdp-engine";
+
+// Creates and binds the control socket. Done before the engine gives up
+// root, since /run is root's to write. Returns the listening fd (or -1),
+// and the group allowed in (or -1 for root only).
+int open_control_socket(gid_t& allowed_gid, std::string& note) {
+    allowed_gid = static_cast<gid_t>(-1);
+    unlink(kControlSocket);
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        note = std::string("socket: ") + std::strerror(errno);
+        return -1;
+    }
+    struct sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    strncpy(addr.sun_path, kControlSocket, sizeof(addr.sun_path) - 1);
+    // Owner-only from the start, so there's no moment with looser
+    // permissions before the chown/chmod below.
+    mode_t old_umask = umask(077);
+    int rc = bind(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr));
+    umask(old_umask);
+    if (rc != 0 || listen(fd, 5) != 0) {
+        note = std::string("bind ") + kControlSocket + ": " + std::strerror(errno);
+        close(fd);
+        return -1;
+    }
+    if (auto gid = privdrop::group_id(kControlGroup)) {
+        if (chown(kControlSocket, 0, *gid) == 0 && chmod(kControlSocket, 0660) == 0) {
+            allowed_gid = *gid;
+            note = std::string(kControlSocket) + " (root and group " + kControlGroup + ")";
+            return fd;
+        }
+    }
+    chmod(kControlSocket, 0600);
+    note = std::string(kControlSocket) + " (root only; create group " + kControlGroup +
+           " to use engine-cli without sudo)";
+    return fd;
+}
+
+// Defence in depth on top of the socket file's permissions: the peer must
+// be root, the engine's own user, or in the allowed group.
+bool control_peer_allowed(int client_fd, gid_t allowed_gid) {
+    struct ucred cred{};
+    socklen_t len = sizeof cred;
+    if (getsockopt(client_fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0) return false;
+    if (cred.uid == 0 || cred.uid == geteuid()) return true;
+    if (allowed_gid == static_cast<gid_t>(-1)) return false;
+    if (cred.gid == allowed_gid) return true;
+    gid_t groups[256];
+    socklen_t glen = sizeof groups;
+    if (getsockopt(client_fd, SOL_SOCKET, SO_PEERGROUPS, groups, &glen) != 0) return false;
+    for (socklen_t i = 0; i < glen / sizeof(gid_t); ++i) {
+        if (groups[i] == allowed_gid) return true;
+    }
+    return false;
+}
+
+// Can `t` create files in the directory holding `path`? SQLite needs that
+// for its -wal and -shm files, not just write access to the database.
+bool dir_writable_by(const std::string& path, const privdrop::Target& t) {
+    std::filesystem::path dir = std::filesystem::path(path).parent_path();
+    if (dir.empty()) dir = ".";
+    struct stat st{};
+    if (stat(dir.c_str(), &st) != 0) return false;
+    if (st.st_uid == t.uid) return st.st_mode & S_IWUSR;
+    bool in_group = st.st_gid == t.gid;
+    for (gid_t g : t.groups) in_group = in_group || g == st.st_gid;
+    if (in_group) return st.st_mode & S_IWGRP;
+    return st.st_mode & S_IWOTH;
 }
 
 bool check_process(const std::string& name) {
@@ -541,7 +617,7 @@ int main(int argc, char** argv) {
     std::cout << std::unitbuf;
 
     if (argc < 2) {
-        std::cerr << "Usage: sudo " << argv[0] << " <iface> [--enforce] [--allow IP|RANGE]... [--never-block IP|RANGE]... [--auth-log P|journald] [--access-log P] [--dns-log P] [--surge-min-syn N] [--surge-min-udp N] [--state-dir D] [--log-level L] [--log-format text|json]\n";
+        std::cerr << "Usage: sudo " << argv[0] << " <iface> [--enforce] [--allow IP|RANGE]... [--never-block IP|RANGE]... [--auth-log P|journald] [--access-log P] [--dns-log P] [--surge-min-syn N] [--surge-min-udp N] [--state-dir D] [--db FILE] [--user NAME] [--log-level L] [--log-format text|json]\n";
         std::cerr << "       sudo " << argv[0] << " cleanup <iface>\n";
         std::cerr << "       sudo " << argv[0] << " reset\n";
         std::cerr << "       sudo " << argv[0] << " report\n";
@@ -568,7 +644,7 @@ int main(int argc, char** argv) {
         // pinned maps/link under XDP_ENGINE_PIN_DIR belong to bouncer-xdp.
         std::cout << "Note: pinned maps/link are owned by bouncer-xdp now - use "
                      "'sudo ./bouncer-xdp cleanup <iface>' to remove those.\n";
-        unlink("/run/xdp_engine.sock");
+        unlink(kControlSocket);
         return 0;
     }
 
@@ -611,6 +687,8 @@ int main(int argc, char** argv) {
     std::string state_dir = "state";
     std::string access_log = "/var/log/nginx/access.log";
     std::string dns_log;  // optional: --dns-log
+    std::string db_path = "engine.db";
+    std::string run_as;   // --user: switch to this user once set up
     // Floor for a flood from many sources to count (packets/s, all sources).
     double surge_min_syn_pps = 300, surge_min_udp_pps = 250;
 
@@ -655,6 +733,10 @@ int main(int argc, char** argv) {
             access_log = argv[++i];
         } else if (arg == "--dns-log" && i + 1 < argc) {
             dns_log = argv[++i];
+        } else if (arg == "--db" && i + 1 < argc) {
+            db_path = argv[++i];
+        } else if (arg == "--user" && i + 1 < argc) {
+            run_as = argv[++i];
         } else if (arg == "--surge-min-syn" && i + 1 < argc) {
             surge_min_syn_pps = std::stod(argv[++i]);
         } else if (arg == "--surge-min-udp" && i + 1 < argc) {
@@ -690,8 +772,9 @@ int main(int argc, char** argv) {
     if (ifindex > 0) diag << "PASS: Interface " << iface << " exists\n";
     else check_fail("Interface " + iface + " not found");
 
+    // A web-only host is fine: SSH rules just see nothing.
     if (check_process("sshd")) diag << "PASS: sshd is running\n";
-    else check_fail("sshd not running. Fix: sudo systemctl start sshd");
+    else diag << "WARN: sshd not running (SSH rules will see nothing)\n";
 
     if (check_process("rsyslogd")) diag << "PASS: rsyslogd is running\n";
     else diag << "WARN: rsyslogd not running (journal-only setups do not populate /var/log by default)\n";
@@ -707,6 +790,18 @@ int main(int argc, char** argv) {
     if (!state_dir.empty()) {
         if (mkdir(state_dir.c_str(), 0700) != 0 && errno != EEXIST) {
             check_fail("cannot create state dir " + state_dir + " (log positions won't survive restarts)");
+        }
+    }
+    std::optional<privdrop::Target> drop_target;
+    if (!run_as.empty()) {
+        std::string err;
+        drop_target = privdrop::lookup(run_as, err);
+        if (!drop_target) check_fail("--user: " + err);
+        else if (!dir_writable_by(db_path, *drop_target)) {
+            check_fail("--user " + run_as + " cannot write the folder holding " + db_path +
+                       ". Fix: put --db in a folder that user owns (install.sh uses /var/lib/xdp-engine)");
+        } else {
+            diag << "PASS: will run as user " << run_as << " after setup\n";
         }
     }
 
@@ -806,6 +901,8 @@ int main(int argc, char** argv) {
     diag << "Mode:      " << mode_str << "\n";
     diag << "Rules:     rules.yaml (thresholds, windows and block lengths; see --check-config)\n";
     diag << "State dir: " << state_dir << "\n";
+    diag << "Database:  " << db_path << "\n";
+    diag << "Runs as:   " << (run_as.empty() ? "root, no capabilities (use --user to switch user)" : run_as) << "\n";
     diag << "Logging:   " << xlog::level_name(log_level) << ", " << (log_json ? "json" : "text") << "\n";
     diag << "Auth Log:  " << auth_log << "\n";
     diag << "Access Log:" << access_log << "\n";
@@ -824,7 +921,7 @@ int main(int argc, char** argv) {
     sigaction(SIGTERM, &sa, nullptr);
 
     try {
-        Storage storage{"engine.db"};
+        Storage storage{db_path};
         storage.insert_action({get_iso_time_str(), "", "mode_change", mode_str});
         struct timespec init_ts;
         clock_gettime(CLOCK_REALTIME, &init_ts);
@@ -857,8 +954,29 @@ int main(int argc, char** argv) {
         // fds are in hand, means a bug or compromise in the rest of engine's
         // long-running life (parsing logs, running rules, talking to
         // storage/playbooks) can't be leveraged into anything BPF/root can do.
-        capdrop::drop_bounding_except({});
-        capdrop::drop_all_capabilities("[engine]");
+        gid_t control_gid = static_cast<gid_t>(-1);
+        std::string control_note;
+        const int control_fd = open_control_socket(control_gid, control_note);
+        if (control_fd < 0) log_warn("control socket unavailable, engine-cli won't work: " + control_note);
+        else diag << "Control:   " << control_note << "\n";
+
+        if (drop_target) {
+            // Files a root run left behind (database, read positions) go
+            // to the service user, then switch. Only CAP_DAC_READ_SEARCH
+            // stays: auth and web logs are usually root-only, and it can
+            // read them without being able to change anything.
+            for (const std::string& p : {db_path, db_path + "-wal", db_path + "-shm", state_dir}) {
+                if (p.empty()) continue;
+                if (auto e = privdrop::chown_tree(p, *drop_target); !e.empty()) log_warn("chown " + e);
+            }
+            if (auto e = privdrop::drop_to(*drop_target, {CAP_DAC_READ_SEARCH}, "[engine]"); !e.empty()) {
+                std::cerr << "FAIL: could not switch to user " << run_as << ": " << e << "\n";
+                return 1;
+            }
+        } else {
+            capdrop::drop_bounding_except({});
+            capdrop::drop_all_capabilities("[engine]");
+        }
 
         const std::vector<std::string>& allow_entries = allow;
         BlockList blocklist{engine.allowed_fd(), engine.blocked_fd(), engine.stats_fd(), engine.proto_stats_fd(),
@@ -1281,51 +1399,34 @@ int main(int argc, char** argv) {
         };
 
         std::jthread socket_listener{[&](std::stop_token st) {
-            const char* sock_path = "/run/xdp_engine.sock";
-            unlink(sock_path);
-            int server_fd = socket(AF_UNIX, SOCK_STREAM, 0);
-            if (server_fd < 0) return;
-            
-            struct sockaddr_un addr{};
-            addr.sun_family = AF_UNIX;
-            strncpy(addr.sun_path, sock_path, sizeof(addr.sun_path) - 1);
-            
-            // Create the socket owner-only from the start (no window where it
-            // exists with looser permissions before the chmod below).
-            mode_t old_umask = umask(077);
-            int bind_rc = bind(server_fd, (struct sockaddr*)&addr, sizeof(addr));
-            umask(old_umask);
-            if (bind_rc == 0) {
-                chmod(sock_path, 0600);
-                listen(server_fd, 5);
-                
-                struct timeval tv{1, 0};
-                setsockopt(server_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-                
-                while (!st.stop_requested()) {
-                    int client_fd = accept(server_fd, nullptr, nullptr);
-                    if (client_fd >= 0) {
-                        struct ucred ucred{};
-                        socklen_t len = sizeof(struct ucred);
-                        if (getsockopt(client_fd, SOL_SOCKET, SO_PEERCRED, &ucred, &len) == 0 && ucred.uid == 0) {
-                            char buf[257];
-                            int n = read(client_fd, buf, 256);
-                            if (n > 0) {
-                                buf[n] = '\0';
-                                std::string req(buf);
-                                req.erase(req.find_last_not_of(" \t\r\n") + 1);
-                                process_command(req, [client_fd](const std::string& msg) {
-                                    std::string out = msg + "\n";
-                                    write(client_fd, out.c_str(), out.length());
-                                });
-                            }
-                        }
-                        close(client_fd);
+            if (control_fd < 0) return;
+            struct timeval tv{1, 0};
+            setsockopt(control_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            while (!st.stop_requested()) {
+                int client_fd = accept4(control_fd, nullptr, nullptr, SOCK_CLOEXEC);
+                if (client_fd < 0) continue;
+                if (control_peer_allowed(client_fd, control_gid)) {
+                    char buf[257];
+                    int n = read(client_fd, buf, 256);
+                    if (n > 0) {
+                        buf[n] = '\0';
+                        std::string req(buf);
+                        req.erase(req.find_last_not_of(" \t\r\n") + 1);
+                        process_command(req, [client_fd](const std::string& msg) {
+                            std::string out = msg + "\n";
+                            (void)!write(client_fd, out.c_str(), out.length());
+                        });
                     }
+                } else {
+                    const char* msg = "error: not allowed (needs root or group xdp-engine)\n";
+                    (void)!write(client_fd, msg, std::strlen(msg));
                 }
+                close(client_fd);
             }
-            close(server_fd);
-            unlink(sock_path);
+            close(control_fd);
+            // Fails harmlessly once running as the service user: /run is
+            // root's. The next start removes the stale file before binding.
+            unlink(kControlSocket);
         }};
 
         std::string line;

@@ -1,0 +1,39 @@
+# bouncer-xdp: loads the XDP program onto $IFACE, then switches to the
+# xdp-engine user and keeps the kernel block list in step with Local API.
+# Starts as root only for the load; it holds no capabilities afterwards.
+[Unit]
+Description=xdp-engine XDP bouncer
+After=network-online.target xdp-engine-api.service
+Wants=network-online.target xdp-engine-api.service
+Conflicts=xdp-engine-nft.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/xdp-engine/xdp-engine.env
+WorkingDirectory=/opt/xdp-engine
+ExecStart=/opt/xdp-engine/bouncer-xdp ${IFACE} --user xdp-engine
+# An explicit stop removes the XDP program; a crash restart re-attaches
+# and re-reads the block list within one poll.
+ExecStop=/opt/xdp-engine/bouncer-xdp cleanup ${IFACE}
+Restart=on-failure
+RestartSec=2
+
+# Only what loading and attaching XDP needs, plus switching user.
+CapabilityBoundingSet=CAP_BPF CAP_NET_ADMIN CAP_PERFMON CAP_SYS_ADMIN CAP_SYS_RESOURCE CAP_SETUID CAP_SETGID CAP_SETPCAP
+ProtectSystem=strict
+ReadWritePaths=/sys/fs/bpf
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

@@ -23,6 +23,7 @@ declarative YAML playbooks and surfaced on a live web dashboard.
 - [Requirements](#requirements)
 - [Building](#building)
 - [Running the stack](#running-the-stack)
+- [Installing as a service](#installing-as-a-service)
 - [Console commands](#console-commands)
 - [Configuration files](#configuration-files)
 - [Documentation](#documentation)
@@ -169,6 +170,30 @@ IPv6 address too (`bouncer-proxy` can enforce it; `bouncer-xdp`/
 [docs/adr/0013-ipv6-proxy-blocking.md](docs/adr/0013-ipv6-proxy-blocking.md)).
 `allow`/`unallow` stay IPv4-only — the kernel allowlist they manage is a
 32-bit-keyed BPF map (see [ADR-0008](docs/adr/0008-ipv6-header-parsing.md)).
+
+## Installing as a service
+
+```
+make
+sudo ./install.sh
+sudo nano /etc/xdp-engine/xdp-engine.env
+sudo systemctl enable --now xdp-engine-api xdp-engine-bouncer xdp-engine
+```
+
+`install.sh` builds as you (not as root), copies the programs to
+`/opt/xdp-engine`, keeps data in `/var/lib/xdp-engine` and settings in
+`/etc/xdp-engine/xdp-engine.env` (interface, engine options such as
+`--enforce`, a random Local API token). It creates an `xdp-engine` user and
+group and adds you to the group, so after logging out and back in
+`engine-cli` works without `sudo`.
+
+Nothing stays root. `local-api` runs as `xdp-engine` from the start.
+`bouncer-xdp` and `engine` start as root only to load the XDP program and
+open its maps, then switch to `xdp-engine` (`--user xdp-engine`) with no
+capabilities, except that `engine` keeps `CAP_DAC_READ_SEARCH` to read
+root-only logs. `xdp-engine-nft` is the nftables alternative to
+`xdp-engine-bouncer`; it keeps only `CAP_NET_ADMIN`. The unit files are in
+`deploy/systemd/`.
 
 ## Console commands
 
