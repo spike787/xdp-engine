@@ -101,17 +101,17 @@ Builds all three (needs clang's fuzzer+ASan+UBSan runtime)
 
 ```bash
 make fuzz
-./build/fuzz-url-decode      -max_total_time=60 fuzz/corpus/url_decode
-./build/fuzz-sanitize-utf8   -max_total_time=60 fuzz/corpus/sanitize_utf8
-./build/fuzz-log-parser      -max_total_time=120 -timeout=5 fuzz/corpus/log_parser
+./build/fuzz-url-decode      -max_total_time=60 -max_len=100000 fuzz/corpus/url_decode
+./build/fuzz-sanitize-utf8   -max_total_time=60 -max_len=100000 fuzz/corpus/sanitize_utf8
+./build/fuzz-log-parser      -max_total_time=60 -max_len=100000 -timeout=5 fuzz/corpus/log_parser
 ```
 
 `-timeout=5` on the last one matters specifically: a log line is matched
 against an operator-authored `std::regex`, which can hang (not crash) on a
 pathological pattern+input combination (ReDoS) — a plain crash-only
-fuzzing run wouldn't catch that class of bug. Not part of `all`/`test` —
-these run until you stop them, so they're a developer/CI-triggered thing,
-not a build step.
+fuzzing run wouldn't catch that class of bug. Not part of `all`/`test`:
+CI runs each for 60 seconds on every pull request. `-max_len=100000`
+lets inputs grow to 100 KB, the size of a long log line.
 
 `make fuzz` needs clang's `compiler-rt` runtime (where libFuzzer itself
 lives), which the base `clang`/`llvm` packages don't always pull in as a

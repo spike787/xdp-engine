@@ -37,7 +37,7 @@
 # own real spoofed loopback IP. Pick counts you can actually afford in
 # wall-clock time: each port-scan/icmp instance costs a few real
 # seconds, each flood instance costs ~1-2 real seconds
-# (BENCH_DURATION_S below) - a few hundred of each is a reasonable,
+# - a few hundred of each is a reasonable,
 # honest scale for one laptop in one sitting; it does not need to reach
 # 50k on its own, since the much cheaper SSH/HTTP/DNS categories (a few
 # thousand real sessions in minutes) carry most of that volume - see
@@ -52,7 +52,6 @@ UDP_FLOOD_N="${5:-200}"
 ICMP_N="${6:-200}"
 
 TARGET="127.0.0.1"
-BENCH_DURATION_S=2
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 LAB_DIR="$REPO_ROOT/testbench/lab_scenarios"
 BENCH="$REPO_ROOT/build/bench_flood"

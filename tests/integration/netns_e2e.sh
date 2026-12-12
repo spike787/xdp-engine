@@ -1,0 +1,207 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# End-to-end test of the whole stack on a virtual network.
+#
+# local-api, bouncer-xdp and the engine run on this host, with bouncer-xdp
+# attached to one end of a veth pair. The other end sits in its own network
+# namespace, where the test plays an attacker and an ordinary client.
+#
+# Checks:
+#   1. clients can connect once everything is running;
+#   2. an SSH brute force in the auth log gets the attacker blocked in the kernel;
+#   3. the block stays in force while the engine is stopped and after it restarts;
+#   4. packets with forged source addresses raise alerts but never create blocks.
+#
+# Run as root from the repository root after `make`:
+#   sudo tests/integration/netns_e2e.sh
+# It refuses to run while the installed services or the demo are using XDP.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+NS=xe-e2e
+HOST_IF=xe-host
+PEER_IF=xe-peer
+HOST_IP=10.200.0.1
+ATTACKER_IP=10.200.0.2
+CLIENT_IP=10.200.0.3
+FORGED_IP=10.200.0.77
+PORT=8099
+API_PORT=18088
+TOKEN=e2e-token
+PIN=/sys/fs/bpf/xdp_engine/link_xdp_firewall
+SOCK=/run/xdp_engine.sock
+PROBE=(python3 tests/integration/net_probe.py)
+
+WORK=""
+BG_PIDS=()
+ENGINE_PID=""
+ENGINE_RUNS=0
+failures=0
+
+pass() { echo "PASS: $*"; }
+fail() { echo "FAIL: $*"; failures=$((failures + 1)); }
+die() { echo "error: $*" >&2; exit 2; }
+
+wait_for() {
+    local tries=$(($1 * 4))
+    shift
+    for _ in $(seq "$tries"); do
+        if "$@"; then return 0; fi
+        sleep 0.25
+    done
+    return 1
+}
+
+can_connect() { ip netns exec "$NS" "${PROBE[@]}" connect "$1" "$HOST_IP" "$PORT"; }
+is_blocked() { ! can_connect "$1"; }
+
+decisions() {
+    curl -sf -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$API_PORT/decisions"
+}
+has_decision() { decisions | grep -q "\"ip\":\"$1\""; }
+
+alert_count() {
+    python3 - "$WORK/engine.db" "$1" "$2" <<'EOF'
+import sqlite3, sys
+db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+print(db.execute("SELECT COUNT(*) FROM alerts WHERE rule = ? AND src_ip = ?",
+                 (sys.argv[2], sys.argv[3])).fetchone()[0])
+EOF
+}
+has_alert() { [ "$(alert_count "$1" "$2")" -gt 0 ]; }
+
+start_engine() {
+    ENGINE_RUNS=$((ENGINE_RUNS + 1))
+    ./build/engine "$HOST_IF" --enforce --auth-log "$WORK/auth.log" \
+        --db "$WORK/engine.db" --state-dir "$WORK/state" \
+        >"$WORK/engine.$ENGINE_RUNS.log" 2>&1 &
+    ENGINE_PID=$!
+    for _ in $(seq 120); do
+        [ ! -S "$SOCK" ] || break
+        kill -0 "$ENGINE_PID" 2>/dev/null || die "engine exited during startup"
+        sleep 0.25
+    done
+    [ -S "$SOCK" ] || die "engine did not open $SOCK within 30 s"
+    sleep 1
+}
+
+stop_engine() {
+    kill "$ENGINE_PID"
+    wait "$ENGINE_PID" || true
+    ENGINE_PID=""
+}
+
+cleanup() {
+    local status=$?
+    if [ -n "$ENGINE_PID" ]; then kill "$ENGINE_PID" 2>/dev/null || true; fi
+    for p in "${BG_PIDS[@]}"; do kill "$p" 2>/dev/null || true; done
+    wait 2>/dev/null || true
+    ./build/bouncer-xdp cleanup "$HOST_IF" >/dev/null 2>&1 || true
+    ip link del "$HOST_IF" 2>/dev/null || true
+    ip netns del "$NS" 2>/dev/null || true
+    if [ -n "$WORK" ]; then
+        if [ "$status" -ne 0 ]; then
+            for f in "$WORK"/*.log; do
+                echo "----- $f (last 40 lines)"
+                tail -n 40 "$f"
+            done
+        fi
+        rm -rf "$WORK"
+    fi
+}
+
+[ "$(id -u)" -eq 0 ] || die "run as root: sudo $0"
+for f in engine local-api bouncer-xdp xdp_prog.bpf.o; do
+    [ -e "build/$f" ] || die "build/$f is missing: run make first"
+done
+mountpoint -q /sys/fs/bpf || mount -t bpf bpf /sys/fs/bpf
+[ ! -e "$PIN" ] || die "bouncer-xdp is already attached somewhere (stop the services or the demo first)"
+[ ! -S "$SOCK" ] || die "an engine is already running ($SOCK exists)"
+
+WORK=$(mktemp -d /tmp/xdp-e2e.XXXXXX)
+trap cleanup EXIT
+mkdir "$WORK/state"
+: >"$WORK/auth.log"
+
+echo "== setting up $HOST_IF ($HOST_IP) <-> $PEER_IF in namespace $NS"
+ip netns add "$NS"
+ip link add "$HOST_IF" type veth peer name "$PEER_IF"
+ip link set "$PEER_IF" netns "$NS"
+ip addr add "$HOST_IP/24" dev "$HOST_IF"
+ip link set "$HOST_IF" up
+ip netns exec "$NS" ip link set lo up
+ip netns exec "$NS" ip addr add "$ATTACKER_IP/24" dev "$PEER_IF"
+ip netns exec "$NS" ip addr add "$CLIENT_IP/24" dev "$PEER_IF"
+ip netns exec "$NS" ip link set "$PEER_IF" up
+
+"${PROBE[@]}" listen "$HOST_IP" "$PORT" >"$WORK/listener.log" 2>&1 &
+BG_PIDS+=($!)
+
+echo "== starting local-api, bouncer-xdp and the engine"
+LOCAL_API_TOKEN="$TOKEN" ./build/local-api "$WORK/engine.db" "$API_PORT" >"$WORK/local-api.log" 2>&1 &
+BG_PIDS+=($!)
+wait_for 10 curl -sf "http://127.0.0.1:$API_PORT/healthz" -o /dev/null || die "local-api did not start"
+
+LOCAL_API_TOKEN="$TOKEN" ./build/bouncer-xdp "$HOST_IF" --lapi-url "http://127.0.0.1:$API_PORT" \
+    --poll-interval 1 >"$WORK/bouncer-xdp.log" 2>&1 &
+BG_PIDS+=($!)
+wait_for 10 test -e "$PIN" || die "bouncer-xdp did not attach"
+
+start_engine
+
+echo "== 1. connections work after startup"
+if wait_for 5 can_connect "$ATTACKER_IP" && can_connect "$CLIENT_IP"; then
+    pass "both addresses can connect"
+else
+    fail "a client cannot connect with nothing blocked"
+fi
+
+echo "== 2. an SSH brute force gets blocked"
+for i in 1 2 3 4 5 6 7 8; do
+    echo "$(date '+%b %d %H:%M:%S') e2e sshd[4242]: Failed password for invalid user admin from $ATTACKER_IP port 5000$i ssh2" >>"$WORK/auth.log"
+done
+if wait_for 15 is_blocked "$ATTACKER_IP"; then
+    pass "$ATTACKER_IP is dropped by XDP"
+else
+    fail "$ATTACKER_IP can still connect"
+fi
+if has_decision "$ATTACKER_IP"; then pass "local-api lists the block"; else fail "local-api has no decision for $ATTACKER_IP"; fi
+if can_connect "$CLIENT_IP"; then pass "$CLIENT_IP is unaffected"; else fail "$CLIENT_IP was blocked too"; fi
+
+echo "== 3. the block survives an engine restart"
+stop_engine
+sleep 2
+if is_blocked "$ATTACKER_IP"; then pass "still blocked while the engine is stopped"; else fail "block lifted when the engine stopped"; fi
+start_engine
+sleep 2
+if is_blocked "$ATTACKER_IP"; then pass "still blocked after the engine restarted"; else fail "block lifted after the engine restarted"; fi
+if has_decision "$ATTACKER_IP"; then pass "decision still listed after restart"; else fail "decision gone after restart"; fi
+if can_connect "$CLIENT_IP"; then pass "$CLIENT_IP still connects"; else fail "$CLIENT_IP cannot connect after restart"; fi
+
+echo "== 4. forged-source packets raise alerts, never blocks"
+ip netns exec "$NS" "${PROBE[@]}" forged-syns "$FORGED_IP" "$HOST_IP" 30
+ip netns exec "$NS" "${PROBE[@]}" forged-syns "$CLIENT_IP" "$HOST_IP" 30
+if wait_for 10 has_alert PORT_SCAN "$FORGED_IP" && wait_for 5 has_alert PORT_SCAN "$CLIENT_IP"; then
+    pass "the port-scan detector saw both forged scans"
+else
+    fail "no PORT_SCAN alert for the forged scans (the check below proves nothing without it)"
+fi
+sleep 3
+if has_decision "$FORGED_IP" || has_decision "$CLIENT_IP"; then
+    fail "forged packets created a block: $(decisions)"
+else
+    pass "no block for $FORGED_IP or $CLIENT_IP"
+fi
+if can_connect "$CLIENT_IP"; then
+    pass "$CLIENT_IP, whose address was forged, still connects"
+else
+    fail "$CLIENT_IP was locked out by packets it never sent"
+fi
+
+echo
+if [ "$failures" -eq 0 ]; then
+    echo "all end-to-end checks passed"
+else
+    echo "$failures end-to-end check(s) failed"
+    exit 1
+fi

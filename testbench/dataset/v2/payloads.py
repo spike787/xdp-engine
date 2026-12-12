@@ -372,7 +372,7 @@ def sqli_payload(rng, variant):
         e = rng.choice([f"DROP{W()}TABLE{W()}{t}", f"INSERT{W()}INTO{W()}{t}{W()}VALUES('{rng.getrandbits(32):x}','{rng.getrandbits(32):x}')",
                         f"UPDATE{W()}{t}{W()}SET{W()}{rng.choice(COLUMNS_)}='{rng.getrandbits(24):x}'",
                         f"EXEC{W()}xp_cmdshell('{rng.choice(CMDS)}')", f"DELETE{W()}FROM{W()}{t}",
-                        f"SHUTDOWN"])
+                        "SHUTDOWN"])
         return f"{p};{W()}{e}{_cmt(rng)}"
     if variant == "comment_obfuscation":
         def split(kw):

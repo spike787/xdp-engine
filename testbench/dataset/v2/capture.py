@@ -14,7 +14,6 @@ attached to an AF_PACKET socket; timestamps are the kernel's
 tcpdump/Wireshark.
 """
 import ctypes
-import os
 import socket
 import struct
 import subprocess

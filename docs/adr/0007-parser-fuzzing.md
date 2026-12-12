@@ -156,3 +156,11 @@ introduces one.
   not just untested - but it remains true that raw packet bytes reaching
   that parser have never been fuzzed the way this ADR's three harnesses
   fuzz the userspace log-line parsers.
+
+## Later change
+
+CI now runs each fuzzer for 60 seconds on every pull request, with inputs
+up to 100 KB (`-max_len=100000`). `fuzz-log-parser` builds the rule engine
+once and clears its state before each input (`RuleEngine::reset_state()`),
+instead of reloading `rules.yaml` every time: about 100 times faster, with
+every input still starting from a freshly loaded engine.

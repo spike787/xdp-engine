@@ -23,7 +23,7 @@ import zlib
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
-from common import CsvSink, SESSION_FIELDS, WINDOW_FIELDS, special_char_count, SSH_SERVER
+from common import CsvSink, SESSION_FIELDS, WINDOW_FIELDS, special_char_count
 import payloads as P
 
 

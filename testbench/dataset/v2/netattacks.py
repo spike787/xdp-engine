@@ -18,7 +18,7 @@ import threading
 import time
 import zlib
 
-from common import SWEEP_HOSTS, SERVER_IPS, special_char_count
+from common import SWEEP_HOSTS, SERVER_IPS
 from clients import Scheduler, _bound_socket, _zipf_pick
 
 
