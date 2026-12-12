@@ -2,65 +2,81 @@
 
 xdp-engine splits detection from enforcement (see
 [ADR-0001](docs/adr/0001-architecture.md) and
-[ADR-0002](docs/adr/0002-bouncer-xdp-separation.md)): `engine` decides what
-to block and records that decision; `local-api` serves the current set of
-decisions over HTTP; one or more independent **bouncer** processes poll
-that feed and enforce it, each by its own mechanism. No component other
-than a bouncer ever writes an enforcement map or rule — `engine` itself
-only ever writes to `allowed_ips` (the safety-rail allowlist it checks
-before proposing a block), never to `blocked_ips`.
+[ADR-0002](docs/adr/0002-bouncer-xdp-separation.md)). `engine` decides what
+to block and records the decision; `local-api` serves the current
+decisions over HTTP; a **bouncer** polls them and enforces them. Only a
+bouncer writes the block list. The engine writes only the allowlist (a
+safety rail it checks before any block) and a few detection limits.
 
 ## Data flow
 
 ```mermaid
 flowchart TD
-    Attacker["External traffic"] --> NIC["Network interface"]
-    NIC --> XDP["Kernel XDP hook<br><code>xdp_prog.bpf.c</code>"]
-    XDP -->|drop or pass| Net["Linux network stack & services<br>(SSH, nginx)"]
-    XDP -.->|telemetry: stats, proto_stats| Engine
-    Net -->|auth & access logs| Engine["engine<br>LogParser → RuleEngine → PlaybookRunner"]
-    Engine -->|block/unblock decision| DB[("SQLite<br>engine.db")]
-    CLI["engine-cli"] <-->|UNIX socket<br><code>/run/xdp_engine.sock</code>, root-only| Engine
-    DB --> API["local-api<br>GET /decisions, /export, /metrics"]
+    Traffic["External traffic (IPv4 and IPv6)"] --> XDP["Kernel XDP hook<br><code>xdp_prog.bpf.c</code>"]
+    XDP -->|drop or pass| Net["Linux network stack & services<br>(SSH, nginx, DNS)"]
+    XDP -.->|ring buffer: scans, floods, sweeps<br>maps: counters| Engine
+    Net -->|auth, access & DNS logs| Engine["engine<br>parsers → rules → playbooks"]
+    Engine -->|block/unblock decisions| DB[("SQLite<br>/var/lib/xdp-engine/engine.db")]
+    CLI["engine-cli"] <-->|"/run/xdp_engine.sock<br>root + group xdp-engine"| Engine
+    DB --> API["local-api<br>/decisions, /export, /metrics"]
     DB --> Dash["Dashboard<br>dashboard/app.py (read-only)"]
-    API -->|polled| BX["bouncer-xdp<br>reconciles blocked_ips map"]
-    API -->|polled| BN["bouncer-nft<br>reconciles an nftables set"]
-    API -->|polled| BP["bouncer-proxy<br>HTTP reverse proxy, in-memory set"]
-    BX -->|BPF_MAP_UPDATE| XDP
-    BN -.->|enforces independently, packet layer| Net
-    BP -.->|enforces independently, app layer, in front of one backend| Net
+    API -->|polled| BX["bouncer-xdp<br>blocked_ips trie"]
+    API -->|polled| BN["bouncer-nft<br>nftables sets"]
+    BX -->|map updates| XDP
+    BN -.->|netfilter input hook| Net
 ```
 
-`engine` writes to the `allowed_ips` BPF map directly (it's a safety rail,
-not an enforcement decision) and reads `blocked_ips`/`stats`/`proto_stats`
-read-only, purely to report whether a bouncer has caught up to a decision
-yet (`[pending]` vs `[enforced]` in `list`/`stats`). It never writes
-`blocked_ips` itself.
+`engine` reads the bouncer's maps to report whether a decision has been
+applied yet (`[pending]` or `[enforced]` in `engine-cli list`).
 
 ## Components
 
-1. **Kernel space — `xdp_prog.bpf.c`.** Attached by `bouncer-xdp` (not by
-   `engine`), it classifies and optionally drops packets at the network
-   driver, before the kernel's normal networking stack sees them. State is
-   exchanged with user space entirely through pinned BPF maps under
-   `/sys/fs/bpf/xdp_engine/`.
-2. **`engine` (C++20).** Tails application logs, parses them via the
-   staged parser pipeline (`docs/detection.md`), evaluates `rules.yaml`
-   (sequence/threshold rules, multi-stage correlation), and on a match
-   runs the matching `playbooks.yaml` response — which records a
-   block/unblock decision in `engine.db` rather than touching any
-   enforcement map or rule directly. It also accepts commands (`block`,
-   `unblock`, `list`, `stats`, ...) from `engine-cli` over a root-only
-   UNIX socket (`/run/xdp_engine.sock`, `SO_PEERCRED`-checked).
-3. **`local-api`.** Reads `engine.db` and exposes it over HTTP:
-   `GET /decisions` for bouncers, `GET /export` for evidence/forensics,
-   `GET /metrics` in Prometheus format. See [docs/local-api.md](docs/local-api.md).
-4. **Bouncers.** Independent processes, each polling `/decisions` and
-   enforcing it by a different mechanism — `bouncer-xdp` (BPF map,
-   line-rate), `bouncer-nft` (nftables set, no XDP needed), `bouncer-proxy`
-   (HTTP reverse proxy, application layer, no kernel privilege needed).
-   See [docs/enforcement.md](docs/enforcement.md) for the full comparison
-   and the privilege model each one uses.
-5. **Dashboard (Python/Flask).** A read-only presentation layer: it polls
-   the same SQLite database `engine` writes to and renders system health,
-   live events, metrics, and active blocks. It cannot alter state.
+1. **Kernel: `xdp_prog.bpf.c`.** Loaded and attached by `bouncer-xdp`.
+   For each packet, IPv4 or IPv6, it checks the allowlist, then the block
+   list (both longest-prefix-match tries, so entries can be ranges), then
+   runs the kernel detectors: port scans (fast and slow, including
+   stealth flag combinations), ICMP/ICMPv6 sweeps, per-source SYN rate
+   limiting and UDP flood alerts, and whole-host SYN/UDP surge counters
+   for floods spread over many sources. IPv6 sources are tracked per
+   `/64`. Findings reach the engine through a ring buffer, with a
+   per-CPU, per-kind budget so a flood can't swamp it. See
+   [Detection internals](docs/detection.md).
+2. **`engine` (C++20).** Tails the SSH, web and DNS logs (files or the
+   journal), parses them through the staged parser pipeline, reads the
+   kernel's findings, runs `rules.yaml` (threshold, distinct-count,
+   sequence and score rules) and, on a match, the response in
+   `playbooks.yaml`: label, block, notify, record. A block is a decision
+   in the database, never a direct map write. BanGuard sits in front of
+   every automatic block: never-block list, score-only short blocks for
+   signals that can be forged, per-neighbourhood and global caps. The
+   engine also answers `engine-cli` over a UNIX socket.
+3. **`local-api`.** Reads the database and serves `GET /decisions` to
+   bouncers, `GET /export` for evidence and `GET /metrics` for Prometheus,
+   with a bearer token and optional TLS/mTLS. See
+   [Local API](docs/local-api.md).
+4. **Bouncers.** `bouncer-xdp` keeps the kernel block list in step with
+   `/decisions`, including each entry's expiry, so blocks lapse on time
+   even when Local API is down. `bouncer-nft` is the alternative for hosts
+   without XDP: two nftables sets with a drop rule each, rebuilt if
+   anything flushes them. Run one of them per host. See
+   [Enforcement](docs/enforcement.md).
+5. **Dashboard (Python/Flask).** Reads the same database and shows health,
+   live events, metrics and active blocks. It cannot change anything.
+
+## Addresses
+
+Everything handles IPv4 and IPv6, as single addresses or ranges
+([ADR-0014](docs/adr/0014-ipv6-and-ranges.md)). The kernel stores 16-byte
+addresses, with IPv4 as `::ffff:a.b.c.d`. User space uses one canonical
+text form (`addr_prefix.h`), so the same client logged two ways is one
+key.
+
+## Privileges
+
+Installed as services (`install.sh`, `deploy/systemd/`), every program
+runs as the `xdp-engine` user ([ADR-0015](docs/adr/0015-service-user.md)).
+`local-api` never runs as root. `bouncer-xdp` and `engine` start as root
+only for setup (load XDP; open the maps and create the socket), then
+switch user. Afterwards `bouncer-xdp` holds no capabilities, `bouncer-nft`
+only `CAP_NET_ADMIN`, and `engine` only `CAP_DAC_READ_SEARCH` to read
+root-only logs.

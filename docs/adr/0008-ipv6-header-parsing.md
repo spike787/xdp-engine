@@ -1,7 +1,7 @@
 # ADR 0008: IPv6 header parsing
 
 ## Status
-Accepted
+Accepted. The "known gap" below (no IPv6 enforcement, `__u32`-keyed maps) is closed by [ADR-0014](0014-ipv6-and-ranges.md): all maps now use 16-byte keys and both bouncers enforce IPv6.
 
 ## Context
 

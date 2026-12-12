@@ -124,8 +124,8 @@ worth a lightweight startup check in its own right, not fixed here.
 
 A second, unrelated setup mistake surfaced alongside it: the lab
 walkthrough originally pointed `local-api` at a different SQLite file than
-the one `engine` hardcodes (`Storage storage{"engine.db"}`, no CLI
-override) — two processes faithfully serving two different databases,
+the one `engine` used (at the time hardcoded as `engine.db`; it now
+takes `--db FILE`) — two processes faithfully serving two different databases,
 `bouncer-xdp` polling the one `engine` never wrote to. Not a code bug;
 fixed in the walkthrough by pointing `local-api` at the same `engine.db`
 file (already safe for concurrent multi-process access — `storage.cpp`
@@ -151,6 +151,12 @@ instances for the former is a heavier lab change than this PR's scope.
 The gap itself is still real and still documented in ROADMAP.md; this run
 just didn't happen to exercise it.
 
+Since then the kernel also counts SYN and UDP packets for the whole host,
+and a surge detector alerts (`TRAFFIC_SURGE`) when the total jumps well
+above its learned baseline, which covers a flood spread too thin for the
+per-source limit. It alerts without blocking, since a spread-out flood has
+no single source to block. See [Detection internals](detection.md).
+
 ## What this testbench deliberately does not do
 
 - **No new correlation engine for scenario 2 or a cross-source counter for
@@ -158,5 +164,7 @@ just didn't happen to exercise it.
   per-target-username correlation; a global or coarser-grained rate
   counter alongside the per-source one) — scoped out of this PR
   deliberately, not quietly skipped.
-- **No change to `bouncer-xdp`/`bouncer-nft`'s IPv4-only enforcement.**
-  Out of scope here the same way it was for ADR-0008 and ADR-0013.
+- **No IPv6 scenarios.** When this testbench was run, the bouncers
+  enforced IPv4 only. They now handle IPv6 and ranges
+  ([ADR-0014](adr/0014-ipv6-and-ranges.md)), but the 10 scenarios above
+  haven't been re-run over IPv6.

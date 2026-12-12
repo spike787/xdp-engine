@@ -95,5 +95,6 @@ Start:    sudo systemctl enable --now xdp-engine-api xdp-engine-bouncer xdp-engi
 Status:   systemctl status xdp-engine     Logs: journalctl -u xdp-engine -f
 EOF
 if systemctl is-active --quiet xdp-engine; then
-    echo "xdp-engine is already running the old version: sudo systemctl restart xdp-engine-api xdp-engine-bouncer xdp-engine"
+    echo "The services are running; restart them to use what was just installed:"
+    echo "          sudo systemctl restart xdp-engine-api xdp-engine-bouncer xdp-engine"
 fi

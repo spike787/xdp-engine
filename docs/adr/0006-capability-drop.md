@@ -1,7 +1,7 @@
 # ADR 0006: Capability drop instead of root
 
 ## Status
-Accepted
+Accepted. Completed by [ADR-0015](0015-service-user.md): after dropping capabilities each program now also switches to the `xdp-engine` user (`--user`), and the manual non-root recipe below is replaced by the systemd units and `install.sh`.
 
 ## Context
 

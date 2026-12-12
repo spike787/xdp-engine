@@ -33,12 +33,11 @@ Network traffic & logs
   store + export
         |
         v  (fan-out, same decision, different hosts)
-   -----------------------------
-   |            |              |
-[XDP        [nftables      [Proxy
- bouncer]    bouncer]       bouncer]
-   |            |              |
-   -----------------------------
+   ------------------------
+   |                      |
+[XDP bouncer]     [nftables bouncer]
+   |                      |
+   ------------------------
         |
         v
 Attacker traffic dropped network-wide
@@ -50,8 +49,30 @@ Attacker traffic dropped network-wide
 |---|---|---|
 | 1. Foundation | Now → mid-Dec | Local API (decisions/alerts/export), split XDP enforcement into its own bouncer binary that polls the API instead of deciding things in-process |
 | 2. Detection content as data | Mid-Dec → Jan | Staged parser pipeline (raw/parse/enrich) in YAML instead of hardcoded regex; second bouncer (nftables); replay/backtest CLI |
-| 3. Pluggable enforcement + hardening | Jan → Feb | Third bouncer (proxy/app-layer); Prometheus metrics; capability drop instead of root; parser fuzzing; IPv6 header parsing |
+| 3. Pluggable enforcement + hardening | Jan → Feb | Third bouncer (proxy/app-layer, later removed: see below); Prometheus metrics; capability drop instead of root; parser fuzzing; IPv6 header parsing |
 | 4. Proof at small scale | Feb → March | Multi-host lab (2-3 nodes sharing one Local API); 10-scenario attack testbench with measured results; packaging (Docker Compose, systemd) |
+
+## Status: detection and hardening work (done)
+
+After phases 1-4, a series of changes went deeper into correctness,
+detection coverage and hardening:
+
+- **A** (#31): kernel fixes, honest audit records, parser hardening.
+- **B** (#33): event time, bounded state, reliable log tailing, storage
+  retention, config checks, structured logging.
+- **C** (#34): decoded web requests, libinjection, behaviour rules, DNS
+  tunnelling.
+- **Kernel detection** (#35): stealth, UDP and slow port scans, ICMP
+  sweeps, SYN/UDP floods, whole-host surges.
+- **D1-D2** (#36, #37): IPv6 and address ranges everywhere, kernel-side
+  block expiry, a per-CPU event budget
+  ([ADR-0014](docs/adr/0014-ipv6-and-ranges.md)).
+- **D3** (#38): every program runs as the `xdp-engine` user; systemd
+  units and `install.sh`; `engine-cli` without `sudo`
+  ([ADR-0015](docs/adr/0015-service-user.md)).
+- **D4** (#39): `bouncer-proxy` removed (both packet-layer bouncers now
+  enforce IPv6); `bouncer-nft` rebuilds its table if anything flushes it.
+- **D5**: documentation brought up to date.
 
 ## Additions agreed in planning
 

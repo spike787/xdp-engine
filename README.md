@@ -8,10 +8,12 @@ host — in the kernel driver (XDP) or in netfilter (nftables).
 
 The core firewall path (`xdp_prog.bpf.c`) attaches at the network driver
 and can drop traffic at line rate, before it reaches the kernel's normal
-networking stack. Detection (SSH brute force, SQL injection, path
-traversal, port scans, correlated multi-stage attacks) runs in user space
-against log tails and kernel telemetry, with responses driven by
-declarative YAML playbooks and surfaced on a live web dashboard.
+networking stack. Detection runs in two places: in the kernel (port
+scans, ICMP sweeps, SYN and UDP floods) and in user space against SSH, web
+and DNS logs (brute force, SQL injection, XSS, path traversal, scanners,
+DNS tunnelling, multi-stage attacks). Responses are driven by declarative
+YAML rules and playbooks and shown on a live web dashboard. IPv4 and IPv6
+are handled throughout, and blocks can be single addresses or ranges.
 
 [![Build](https://github.com/spike787/xdp-engine/actions/workflows/build.yml/badge.svg)](https://github.com/spike787/xdp-engine/actions/workflows/build.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -57,13 +59,10 @@ and [`ROADMAP.md`](ROADMAP.md) for where this project is headed next
 ## Requirements
 
 - Linux kernel 5.8+, with BTF enabled at `/sys/kernel/btf/vmlinux`.
-- `sudo` is the simplest way to run `engine`, `bouncer-xdp`, and
-  `bouncer-nft` — attaching XDP, loading BPF programs, and editing
-  nftables all need elevated privilege from *somewhere*. Each of these
-  drops every capability it isn't using once past whatever privileged
-  step it needs, rather than keeping full root power for its entire life;
-  see [Enforcement & privileges](docs/enforcement.md) for a fully
-  non-root deployment.
+- Root for setup: loading XDP and editing nftables need it. Installed as
+  services, every program then switches to an unprivileged `xdp-engine`
+  user (see [Installing as a service](#installing-as-a-service)); run by
+  hand with `sudo`, each still drops the capabilities it doesn't need.
 
 ### Fedora / RHEL
 
@@ -112,7 +111,10 @@ shows **Loading Mode…** until the engine connects, then switches to
 **Detect** (blue) or **Enforce** (red) depending on how the engine was
 started. Below it: a live packet-drop counter and rate meter, currently
 blocked IPs with countdown timers, and a color-coded feed of detections
-and mitigation events as they happen.
+and mitigation events as they happen. It reads `ENGINE_DB` if set, else
+the installed services' database (`/var/lib/xdp-engine/engine.db`, for
+members of the `xdp-engine` group), else `engine.db` in the project
+folder, and prints which one it opened.
 
 **2. Enforcement** — pick an interface first:
 
@@ -127,7 +129,9 @@ This loads `xdp_prog.bpf.c`, attaches it, and pins its maps under
 clean it up, and the alternative bouncer (`bouncer-nft`) for hosts
 without XDP support.
 
-**3. Local API**, so the bouncer has decisions to poll:
+**3. Local API**, so the bouncer has decisions to poll. It reads the
+database the engine writes, `engine.db` in the folder you start the engine
+from:
 
 ```bash
 LOCAL_API_TOKEN=your-secret ./local-api engine.db 8088
@@ -141,12 +145,18 @@ It listens on `127.0.0.1:8088`. For bouncers on other hosts, add
 
 ```bash
 sudo ./engine wlp8s0
-# or, to start directly in active kernel-drop mode:
+```
+
+Or, to start directly in active kernel-drop mode:
+
+```bash
 sudo ./engine wlp8s0 --enforce
 ```
 
-If this fails with "could not open pinned maps", `bouncer-xdp` isn't
-running on that interface yet — go back to step 2.
+The engine waits up to 20 s for `bouncer-xdp`. If it then says
+"bouncer-xdp is not attached", start step 2 first; if it says the bouncer
+is attached to a different interface, the message tells you how to clear
+it.
 
 Useful options:
 
@@ -154,14 +164,19 @@ Useful options:
   parsers (no root needed) and prints each rule's block lengths.
 - `--auth-log PATH|journald`, `--access-log PATH` and `--dns-log PATH`
   (optional, dnsmasq query log) pick the logs to read;
-  `--state-dir DIR` (default `./state`) keeps read positions across restarts.
+  `--state-dir DIR` (default `./state`) keeps read positions across
+  restarts; `--db FILE` (default `engine.db`) is the database.
+- `--allow ADDR|RANGE` adds to the kernel allowlist and `--never-block
+  ADDR|RANGE` to the list automatic blocks never touch (both repeatable).
+- `--user NAME` switches to that user after setup (the services use
+  `xdp-engine`).
 - `--surge-min-syn N` / `--surge-min-udp N`: the lowest total rate (per
   second, all sources) that can count as a flood from many addresses.
 - `--log-level debug|info|warn|error` and `--log-format text|json`. Every
   line is flushed as it's written; with `json`, stdout is one JSON object
   per line and the startup checks go to stderr.
 
-A block decided by the rule engine, or typed via `block <IP>`, takes
+A block decided by the rule engine, or typed via `block <ADDR>`, takes
 effect once the bouncer applies it on its next poll (default every 2s),
 not instantly — `list` shows `[pending]` vs `[enforced]` so you can see
 exactly where a given IP is in that pipeline. `block`/`unblock` and
@@ -192,26 +207,36 @@ root-only logs. `xdp-engine-nft` is the nftables alternative to
 `xdp-engine-bouncer`; it keeps only `CAP_NET_ADMIN`. The unit files are in
 `deploy/systemd/`.
 
+The engine starts in alert-only mode. To block, add `--enforce` to
+`ENGINE_ARGS` in the settings file and run `sudo systemctl restart
+xdp-engine`. Logs: `journalctl -u xdp-engine -f`. To stop and disable
+everything: `sudo systemctl disable --now xdp-engine xdp-engine-bouncer
+xdp-engine-api`. Running `install.sh` again upgrades and keeps settings and
+data. See [Enforcement](docs/enforcement.md#services) for the details.
+
 ## Console commands
 
-While `./engine` is running, type commands directly into its terminal —
-or, from any other terminal, run the identical command as `./engine-cli
-<command>` (e.g. `./engine-cli export`), which sends it over the same
-UNIX socket (`/run/xdp_engine.sock`) and prints the reply:
+Run `engine-cli <command>` from any terminal (installed as
+`/usr/local/bin/engine-cli`, or `./engine-cli` in the source folder). It
+talks to the engine over `/run/xdp_engine.sock`, which root and members of
+the `xdp-engine` group can use; anyone else needs `sudo`. When the engine
+runs in a terminal (not as a service), you can also type the commands
+there.
 
 | Command | Action |
 |---|---|
 | `mode enforce` | Switch to active kernel blocking (dashboard turns red) |
 | `mode detect` | Switch to passive detection only (dashboard turns blue) |
 | `mode` | Print the current operating mode |
-| `block <IP> [TTL]` | Record a block decision, default TTL 600s |
-| `unblock <IP>` | Record an unblock decision |
-| `allow <IP>` / `unallow <IP>` | Add/remove an IP from the whitelist |
-| `list` | Show every active decision and its enforcement status |
+| `block <ADDR> [TTL]` | Record a block decision (address or range, IPv4 or IPv6), default TTL 600 s; refused if it overlaps the allowlist |
+| `unblock <ADDR>` | Record an unblock decision |
+| `allow <ADDR>` / `unallow <ADDR>` | Add/remove an address or range on the kernel allowlist |
+| `list` | Show every active decision, `[pending]` or `[enforced]` |
 | `stats` | Packet counters: dropped, passed, TCP/UDP/ICMP |
-| `alerts` | The 10 most recent security alerts |
-| `export [events\|alerts\|all] [prefix]` | Write a CSV straight to disk — `events` (every parsed event, default), `alerts` (rule matches with MITRE IDs), or `all` (both); `engine` wipes its own database on every startup, so this is always just this run's history, never older runs' |
-| `quit` | Exit the console — enforcement is unaffected, the bouncer keeps running independently |
+| `alerts` | The 10 most recent alerts |
+| `approve <id>` / `deny <id>` | Answer a block waiting for approval (rules with `approval: true`; cancelled after 2 minutes) |
+| `export [events\|alerts\|all] [prefix]` | Write CSV files: `events` (default), `alerts` (with MITRE IDs) or both. A relative prefix goes under `/tmp` (default `/tmp/export_<time>`). The database keeps events for 24 hours and alerts, actions and old decisions for 7 days |
+| `quit` | Leave the engine's own console (only when running in a terminal) |
 
 ## Configuration files
 
@@ -219,9 +244,10 @@ UNIX socket (`/run/xdp_engine.sock`) and prints the reply:
 |---|---|
 | `rules.yaml` | Detection rules, regex signatures, sliding-window thresholds, severities |
 | `playbooks.yaml` | Response actions per rule (block duration, webhook notifications, escalation) |
-| `known_ips.txt` | Permanent administrative IP whitelist |
-| `blocklist.txt` | Static permanent IP blocklist loaded on boot |
-| `parsers/s01-parse/*.yaml` | Per-log-source envelope parsers — see [Detection internals](docs/detection.md) |
+| `known_ips.txt` | Optional. `ADDR_OR_RANGE label` per line: the label is attached to alerts from those sources (enrich step). It doesn't allow or block anything |
+| `blocklist.txt` | Optional. One address or range per line (from a threat feed, say): alerts from them are labelled `in_public_blocklist`. It doesn't block by itself |
+| `parsers/s01-parse/*.yaml` | Per-log-source parsers — see [Detection internals](docs/detection.md) |
+| `/etc/xdp-engine/xdp-engine.env` | Service settings: interface, Local API token, engine options (`install.sh` writes it) |
 
 ## Documentation
 
@@ -229,8 +255,8 @@ The sections above cover getting the stack running. Everything else lives
 under [`docs/`](docs/):
 
 - [Local API](docs/local-api.md) — decisions, evidence export, Prometheus metrics
-- [Enforcement (bouncers)](docs/enforcement.md) — bouncer-xdp, bouncer-nft, and the privilege/capability model
-- [Detection internals](docs/detection.md) — the staged parser pipeline, replay-cli, parser fuzzing, IPv6 header parsing
+- [Enforcement (bouncers)](docs/enforcement.md) — bouncer-xdp, bouncer-nft, privileges and the services
+- [Detection internals](docs/detection.md) — the kernel detectors, the parser pipeline, rules, replay-cli, parser fuzzing
 - [Testing & attack simulation lab](docs/testing.md) — commands to exercise every detection path, plus the 1-2M drops/sec benchmark
 - [Attack testbench](docs/testbench.md) — ROADMAP.md Phase 4's 10 scripted scenarios with measured, honestly-reported results (`testbench/`)
 - [Multi-host lab](docs/multihost-lab.md) — proving one shared Local API driving several independently-enforcing bouncers across real namespace/network boundaries

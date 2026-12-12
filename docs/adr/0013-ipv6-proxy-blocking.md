@@ -1,7 +1,7 @@
 # ADR 0013: IPv6 blocking in bouncer-proxy
 
 ## Status
-Accepted
+Superseded by [ADR-0014](0014-ipv6-and-ranges.md), which brought IPv6 enforcement to `bouncer-xdp` and `bouncer-nft`; `bouncer-proxy` was removed. Kept for history.
 
 ## Context
 

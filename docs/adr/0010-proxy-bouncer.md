@@ -1,7 +1,7 @@
 # ADR 0010: bouncer-proxy, the third Remediation Component
 
 ## Status
-Accepted
+Superseded by [ADR-0014](0014-ipv6-and-ranges.md). `bouncer-proxy` was removed once both packet-layer bouncers could enforce IPv6; this record is kept for history.
 
 ## Context
 

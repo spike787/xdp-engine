@@ -175,7 +175,7 @@ start() {
     ./bouncer-xdp cleanup "$IFACE" >/dev/null 2>&1 || true
 
     echo "[demo] starting dashboard (http://127.0.0.1:5000/?showcase=1)..."
-    (cd dashboard && python3 app.py) >"$RUN_DIR/dashboard.log" 2>&1 &
+    (cd dashboard && ENGINE_DB="$(pwd)/../engine.db" python3 app.py) >"$RUN_DIR/dashboard.log" 2>&1 &
     echo $! > "$RUN_DIR/dashboard.pid"
 
     echo "[demo] starting local-api..."

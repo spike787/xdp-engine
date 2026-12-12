@@ -1,34 +1,66 @@
 # Troubleshooting & FAQ
 
-**The dashboard top-right badge stays on "Loading Mode..."**
-- Ensure the engine is running (`sudo ./engine <INTERFACE>`). When the
-  engine starts, it updates the status in `engine.db` within 1 second.
-- Ensure both the engine and dashboard are run from the project root
-  (`~/xdp-engine`).
+**`engine-cli`: "the engine isn't running"**
+- No control socket yet. Right after a start the engine is still doing its
+  checks (and may be waiting up to 20 s for `bouncer-xdp`); try again a
+  few seconds later. As a service: `systemctl status xdp-engine` and
+  `journalctl -u xdp-engine -n 40 --no-pager`.
 
-**"open failed: Permission denied"**
-- eBPF operations require root privileges. Run `./bouncer-xdp` and
-  `./engine` with `sudo`, or see
-  [Privileges & capability drop](enforcement.md#privileges--capability-drop)
-  for a non-root setup.
+**`engine-cli`: "permission denied"**
+- The socket is open to root and the `xdp-engine` group. `install.sh`
+  adds you to the group, but that only takes effect in a new login: log
+  out and back in, or for one command `sg xdp-engine -c "engine-cli
+  stats"`. Otherwise use `sudo`.
 
-**`engine` won't start — "could not open pinned maps under
-/sys/fs/bpf/xdp_engine"**
-- `bouncer-xdp` isn't running on that interface yet — `engine` no longer
-  attaches XDP itself since [ADR-0002](adr/0002-bouncer-xdp-separation.md),
-  it just opens the maps `bouncer-xdp` pinned. Start
-  `sudo ./bouncer-xdp <INTERFACE>` first.
+**The engine says "bouncer-xdp is not attached"**
+- The engine runs on top of `bouncer-xdp`'s pinned maps and waits up to
+  20 s for them. Start the bouncer first (`sudo systemctl start
+  xdp-engine-bouncer`, or `sudo ./bouncer-xdp <iface>`).
 
-**How do I cleanly detach XDP if `bouncer-xdp` crashed?**
-- A crash alone doesn't detach anything — that's the point of pinning
-  (enforcement survives it). Run `sudo ./bouncer-xdp cleanup <INTERFACE>`
-  to actually detach and remove the pins. If that binary is unavailable
-  for some reason, the raw escape hatch is
-  `sudo ip link set dev <INTERFACE> xdp off` plus
+**"bouncer-xdp is attached to lo, not wlp8s0" (or similar)**
+- Something else, usually the demo (`testbench/run_demo.sh`), left the
+  XDP program on another interface; all runs share one pin folder.
+  Stop it (`sudo ./testbench/run_demo.sh stop`), then
+  `sudo ./bouncer-xdp cleanup lo`, then start the bouncer again.
+
+**`local-api`: "cannot listen on 127.0.0.1:8088"**
+- Another program, often an older `local-api`, holds the port. Find it
+  with `sudo ss -ltnp 'sport = :8088'` and stop it. A second `local-api`
+  also explains a bouncer logging `Local API returned HTTP 401`: it is
+  asking the old one, which has a different token.
+
+**A block stays `[pending]`**
+- The bouncer applies decisions on its next poll (every 2 s). If it never
+  becomes `[enforced]`, check that `local-api` reads the same database the
+  engine writes (as services: `/var/lib/xdp-engine/engine.db`; by hand:
+  `engine.db` in the folder the engine was started from, or its `--db`),
+  and that the bouncer has the same `LOCAL_API_TOKEN`.
+
+**`block` replies "refused"**
+- The address or range overlaps the allowlist (the host's own addresses,
+  gateways, `--allow`, `allow`). The engine log says which entry.
+
+**The dashboard badge stays on "Loading Mode..."**
+- The dashboard prints the database it opened at start. It uses
+  `ENGINE_DB` if set, else `/var/lib/xdp-engine/engine.db` (services),
+  else `engine.db` next to the source checkout. Point it at the one the
+  engine writes, and make sure the engine is running. To read the
+  services' database you must be in the `xdp-engine` group.
+
+**How do I detach XDP completely?**
+- As a service: `sudo systemctl stop xdp-engine xdp-engine-bouncer`
+  (stopping the bouncer detaches it). By hand:
+  `sudo ./bouncer-xdp cleanup <iface>`. A crash on its own detaches
+  nothing; that's the point of pinning. If the binary is unavailable:
+  `sudo ip link set dev <iface> xdp off` and
   `sudo rm -rf /sys/fs/bpf/xdp_engine`.
+
+**`bouncer-nft` keeps saying the table is "missing or incomplete"**
+- Something keeps flushing nftables (a firewall service reloading, a
+  script running `nft flush ruleset`). The bouncer rebuilds the table
+  every time, but blocks are missing until it does; find what is flushing.
 
 ---
 
-See also: [Enforcement (bouncers)](enforcement.md) and the
-[main README](../README.md#running-the-stack) for the full startup
-sequence.
+See also: [Enforcement](enforcement.md), and the
+[README](../README.md#running-the-stack) for the startup order.

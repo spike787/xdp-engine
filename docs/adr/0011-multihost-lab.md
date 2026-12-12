@@ -1,7 +1,7 @@
 # ADR 0011: Network-namespace multi-host lab
 
 ## Status
-Accepted
+Accepted. Since [ADR-0014](0014-ipv6-and-ranges.md) the lab has no `host-proxy` node; `host-xdp` and `host-nft` have IPv6 addresses instead. The runs below are recorded as they happened.
 
 ## Context
 
