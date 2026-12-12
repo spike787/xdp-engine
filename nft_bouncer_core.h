@@ -62,67 +62,6 @@ inline std::string nft_elem_to_text(const nlohmann::json& e) {
     return "";
 }
 
-// Parses the JSON printed by `nft -j list set inet <table> <set>` into
-// the canonical texts it currently holds.
-//
-// Returns false (leaving `out` untouched) if the JSON doesn't look like
-// a set listing at all - e.g. `nft` printing an error because the table/
-// set doesn't exist yet. The caller should treat that as "unknown kernel
-// state", not as "the set is confirmed empty"; see bouncer_nft.cpp's
-// resume logic for why that distinction matters.
-inline bool parse_set_elements(const std::string& nft_json, std::unordered_set<std::string>& out) {
-    nlohmann::json root;
-    try {
-        root = nlohmann::json::parse(nft_json);
-    } catch (const std::exception&) {
-        return false;
-    }
-    if (!root.is_object() || !root.contains("nftables") || !root["nftables"].is_array()) return false;
-
-    for (const auto& item : root["nftables"]) {
-        if (!item.is_object() || !item.contains("set")) continue;
-        const auto& set_obj = item["set"];
-
-        std::unordered_set<std::string> result;
-        // A set with zero elements has no "elem" key at all in nft's
-        // JSON output - that's a valid empty result, not a parse failure.
-        if (set_obj.contains("elem") && set_obj["elem"].is_array()) {
-            for (const auto& e : set_obj["elem"]) {
-                std::string t = nft_elem_to_text(e);
-                if (!t.empty()) result.insert(std::move(t));
-            }
-        }
-        out = std::move(result);
-        return true;
-    }
-    return false; // no "set" object anywhere in the listing
-}
-
-// True when the listing shows the set exists with the "interval" flag,
-// which ranges need. A set created by an older bouncer-nft has no flags.
-inline bool set_has_interval_flag(const std::string& nft_json) {
-    nlohmann::json root;
-    try {
-        root = nlohmann::json::parse(nft_json);
-    } catch (const std::exception&) {
-        return false;
-    }
-    if (!root.is_object() || !root.contains("nftables") || !root["nftables"].is_array()) return false;
-    for (const auto& item : root["nftables"]) {
-        if (!item.is_object() || !item.contains("set")) continue;
-        const auto& f = item["set"].value("flags", nlohmann::json::array());
-        if (f.is_array()) {
-            for (const auto& x : f) {
-                if (x.is_string() && x.get<std::string>() == "interval") return true;
-            }
-        } else if (f.is_string() && f.get<std::string>() == "interval") {
-            return true;
-        }
-        return false;
-    }
-    return false;
-}
-
 // An interval set refuses overlapping elements, and one refused element
 // aborts the whole transaction. So when the decisions hold both a range
 // and an address (or narrower range) inside it, only the widest one is
@@ -150,10 +89,34 @@ inline std::unordered_set<std::string> drop_covered(const std::unordered_set<std
     return out;
 }
 
-// Parses the JSON printed by `nft -j list chain inet <table> <chain>`
-// and reports whether any rule in it already carries `comment`. See
-// NFT_RULE_COMMENT's doc comment for why this check exists at all.
-inline bool chain_has_rule_comment(const std::string& nft_json, const std::string& comment) {
+// What `nft -j list table inet <table>` shows of the pieces this bouncer
+// owns. Read on every poll: the kernel, not memory, is the record of what
+// is enforced, so a table flushed by someone else (`nft flush ruleset`, a
+// firewall reload) is noticed and rebuilt instead of failing forever.
+struct NftTableState {
+    bool set4 = false, set6 = false;            // sets exist
+    bool interval4 = false, interval6 = false;  // ...with range support
+    bool chain = false;
+    bool rule4 = false, rule6 = false;          // our drop rules, by comment
+    std::unordered_set<std::string> elements;   // both sets, canonical text
+    bool complete() const { return set4 && set6 && interval4 && interval6 && chain && rule4 && rule6; }
+};
+
+inline bool nft_set_flag(const nlohmann::json& set_obj, const char* flag) {
+    const auto f = set_obj.value("flags", nlohmann::json::array());
+    if (f.is_string()) return f.get<std::string>() == flag;
+    if (!f.is_array()) return false;
+    for (const auto& x : f) {
+        if (x.is_string() && x.get<std::string>() == flag) return true;
+    }
+    return false;
+}
+
+// False if the JSON isn't a listing at all (for instance nft's error when
+// the table doesn't exist); `out` is then left empty.
+inline bool parse_table_state(const std::string& nft_json, const std::string& set4, const std::string& set6,
+                              const std::string& chain, NftTableState& out) {
+    out = NftTableState{};
     nlohmann::json root;
     try {
         root = nlohmann::json::parse(nft_json);
@@ -161,16 +124,31 @@ inline bool chain_has_rule_comment(const std::string& nft_json, const std::strin
         return false;
     }
     if (!root.is_object() || !root.contains("nftables") || !root["nftables"].is_array()) return false;
-
     for (const auto& item : root["nftables"]) {
-        if (!item.is_object() || !item.contains("rule")) continue;
-        const auto& rule_obj = item["rule"];
-        if (rule_obj.contains("comment") && rule_obj["comment"].is_string() &&
-            rule_obj["comment"].get<std::string>() == comment) {
-            return true;
+        if (!item.is_object()) continue;
+        if (item.contains("set") && item["set"].is_object()) {
+            const auto& so = item["set"];
+            const std::string name = so.value("name", "");
+            if (name != set4 && name != set6) continue;
+            (name == set4 ? out.set4 : out.set6) = true;
+            (name == set4 ? out.interval4 : out.interval6) = nft_set_flag(so, "interval");
+            if (so.contains("elem") && so["elem"].is_array()) {
+                for (const auto& e : so["elem"]) {
+                    std::string t = nft_elem_to_text(e);
+                    if (!t.empty()) out.elements.insert(std::move(t));
+                }
+            }
+        } else if (item.contains("chain") && item["chain"].is_object()) {
+            if (item["chain"].value("name", "") == chain) out.chain = true;
+        } else if (item.contains("rule") && item["rule"].is_object()) {
+            const auto& r = item["rule"];
+            if (r.value("chain", "") != chain || !r.contains("comment") || !r["comment"].is_string()) continue;
+            const std::string c = r["comment"].get<std::string>();
+            if (c == NFT_RULE_COMMENT) out.rule4 = true;
+            if (c == NFT_RULE_COMMENT6) out.rule6 = true;
         }
     }
-    return false;
+    return true;
 }
 
 // Builds a single nft(8) script (fed to `nft -f -`) that applies `diff`
@@ -203,10 +181,9 @@ inline std::string build_diff_script(const std::string& table, const std::string
 
 // Builds the one-time (but safe-to-repeat) nft(8) script that creates
 // the table, both sets and the chain, all via the idempotent `add` verb.
-// Does NOT add the enforcement rules - that needs the has-existing-rule
-// check first (chain_has_rule_comment), which needs a live
-// `nft -j list chain` call bouncer_nft.cpp makes between running this
-// and build_rule_script().
+// Does NOT add the enforcement rules: `add rule` isn't idempotent, so
+// bouncer_nft.cpp first lists the table (parse_table_state) and adds only
+// the rules that are missing, with build_rule_script().
 inline std::string build_setup_script(const std::string& table, const std::string& set4,
                                        const std::string& set6, const std::string& chain) {
     std::ostringstream script;

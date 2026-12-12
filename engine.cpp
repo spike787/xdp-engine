@@ -845,13 +845,42 @@ int main(int argc, char** argv) {
         // and throw if they're missing - so check for that instead, which
         // gives a much more actionable failure than "XDP already attached"
         // ever did.
+        //
+        // Under systemd both start together and the bouncer needs a moment
+        // to load and pin, so wait for it rather than failing and being
+        // restarted. It pins the link last, after every map, so the link
+        // pin means "ready".
         std::string link_pin = std::string(XDP_ENGINE_PIN_DIR) + "/link_xdp_firewall";
-        if (access(link_pin.c_str(), F_OK) == 0) {
-            diag << "PASS: bouncer-xdp is attached to " << iface
-                      << " (pinned maps found under " << XDP_ENGINE_PIN_DIR << ")\n";
+        constexpr int kBouncerWaitSeconds = 20;
+        int waited_ms = 0;
+        while (access(link_pin.c_str(), F_OK) != 0 && waited_ms < kBouncerWaitSeconds * 1000) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            waited_ms += 250;
+        }
+        long pinned_if = -1;
+        if (int fd = bpf_obj_get(link_pin.c_str()); fd >= 0) {
+            struct bpf_link_info info{};
+            __u32 len = sizeof info;
+            if (bpf_link_get_info_by_fd(fd, &info, &len) == 0 && info.type == BPF_LINK_TYPE_XDP) {
+                pinned_if = info.xdp.ifindex;
+            }
+            close(fd);
+        }
+        const long want_if = static_cast<long>(if_nametoindex(iface.c_str()));
+        if (access(link_pin.c_str(), F_OK) != 0) {
+            check_fail("bouncer-xdp is not attached to " + iface + " (waited " +
+                       std::to_string(kBouncerWaitSeconds) + " s for " + link_pin +
+                       "). Fix: start it first: sudo ./bouncer-xdp " + iface);
+        } else if (pinned_if != want_if) {
+            char other[IF_NAMESIZE] = "?";
+            if (pinned_if > 0) if_indextoname(static_cast<unsigned>(pinned_if), other);
+            check_fail("bouncer-xdp is attached to " + std::string(pinned_if > 0 ? other : "an interface that no longer exists") +
+                       ", not " + iface + ". Fix: sudo ./bouncer-xdp cleanup " + (pinned_if > 0 ? other : iface) +
+                       ", then start it on " + iface);
         } else {
-            check_fail("bouncer-xdp is not attached to " + iface + " yet - no pinned link found under " +
-                       std::string(XDP_ENGINE_PIN_DIR) + ". Fix: start it first: sudo ./bouncer-xdp " + iface);
+            diag << "PASS: bouncer-xdp is attached to " << iface;
+            if (waited_ms > 0) diag << " (waited " << waited_ms / 1000.0 << " s for it)";
+            diag << "\n";
         }
     }
 

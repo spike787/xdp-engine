@@ -1,78 +1,33 @@
 // SPDX-License-Identifier: MIT
 #include <gtest/gtest.h>
 #include <fstream>
-#include "../utils.h"
+#include "../addr_prefix.h"
 #include "../rule_engine.h"
 #include "../http_detector.h"
 
-// 1. parse_ipv4 tests
-TEST(ParseIpv4Test, ValidIps) {
-    auto ip = parse_ipv4("10.10.0.1");
-    ASSERT_TRUE(ip.has_value());
+// 1. Address parsing (addr_prefix.h): what every block, allow and event
+// source goes through.
+TEST(CanonicalAddrTest, Ipv4RoundTrips) {
+    EXPECT_EQ(addrpfx::canonical_addr("10.10.0.1").value_or(""), "10.10.0.1");
 }
 
-TEST(ParseIpv4Test, InvalidIps) {
-    EXPECT_FALSE(parse_ipv4("999.1.1.1").has_value());
-    EXPECT_FALSE(parse_ipv4("").has_value());
-    EXPECT_FALSE(parse_ipv4("10.0.0.1; rm -rf /").has_value()); // shell characters
-    
-    // leading zeros are generally invalid in strict IPv4 or treated as octal
-    // inet_pton might reject them. Let's see what it does:
-    EXPECT_FALSE(parse_ipv4("10.010.0.1").has_value()); // inet_pton rejects leading zeros in IPv4 strings natively
+TEST(CanonicalAddrTest, InvalidInputsRejected) {
+    for (const char* bad : {"", "not-an-address", "999.1.1.1", "10.0.0.1; rm -rf /", "10.010.0.1",
+                            "2001:db8::1; rm -rf /", "2001:zzzz::1", "10.0.0.0/8"}) {
+        EXPECT_FALSE(addrpfx::canonical_addr(bad).has_value()) << bad;
+    }
 }
 
-// 1b. canonicalize_ip tests (docs/adr/0013-ipv6-proxy-blocking.md) - the
-// dual-stack parser bouncer-proxy and engine's manual block/unblock use
-// instead of parse_ipv4 above, which stays IPv4-only on purpose for the
-// kernel-map-keyed bouncers (ADR-0008's Known gap).
-TEST(CanonicalizeIpTest, Ipv4RoundTrips) {
-    auto ip = canonicalize_ip("10.10.0.1");
-    ASSERT_TRUE(ip.has_value());
-    EXPECT_EQ(*ip, "10.10.0.1");
-    EXPECT_FALSE(is_canonical_ipv6(*ip));
+TEST(CanonicalAddrTest, Ipv6SpellingsOfOneAddressAgree) {
+    // Expanded, compressed and upper-case forms must give one set key.
+    EXPECT_EQ(addrpfx::canonical_addr("2001:0db8:0000:0000:0000:0000:0000:0001").value_or("a"), "2001:db8::1");
+    EXPECT_EQ(addrpfx::canonical_addr("2001:DB8::1").value_or("b"), "2001:db8::1");
 }
 
-TEST(CanonicalizeIpTest, Ipv6RoundTrips) {
-    auto ip = canonicalize_ip("2001:db8::1");
-    ASSERT_TRUE(ip.has_value());
-    EXPECT_TRUE(is_canonical_ipv6(*ip));
-}
-
-TEST(CanonicalizeIpTest, Ipv6ExpandedAndCompressedFormsCanonicalizeTheSame) {
-    // Same address, two different textual spellings - the whole point of
-    // canonicalizing before using the result as a set key.
-    auto expanded = canonicalize_ip("2001:0db8:0000:0000:0000:0000:0000:0001");
-    auto compressed = canonicalize_ip("2001:db8::1");
-    ASSERT_TRUE(expanded.has_value());
-    ASSERT_TRUE(compressed.has_value());
-    EXPECT_EQ(*expanded, *compressed);
-}
-
-TEST(CanonicalizeIpTest, Ipv6CaseInsensitiveHexCanonicalizesTheSame) {
-    auto upper = canonicalize_ip("2001:DB8::1");
-    auto lower = canonicalize_ip("2001:db8::1");
-    ASSERT_TRUE(upper.has_value());
-    ASSERT_TRUE(lower.has_value());
-    EXPECT_EQ(*upper, *lower);
-}
-
-TEST(CanonicalizeIpTest, Ipv4MappedIpv6CollapsesToPlainIpv4) {
-    // A dual-stack listening socket accepting a real IPv4 connection can
-    // report the peer this way (RFC 4291 S2.5.5.2) - without collapsing
-    // it, a decision recorded as plain "192.0.2.1" would never match that
-    // peer's address as bouncer-proxy sees it.
-    auto mapped = canonicalize_ip("::ffff:192.0.2.1");
-    ASSERT_TRUE(mapped.has_value());
-    EXPECT_EQ(*mapped, "192.0.2.1");
-    EXPECT_FALSE(is_canonical_ipv6(*mapped));
-}
-
-TEST(CanonicalizeIpTest, InvalidInputsRejected) {
-    EXPECT_FALSE(canonicalize_ip("").has_value());
-    EXPECT_FALSE(canonicalize_ip("not-an-address").has_value());
-    EXPECT_FALSE(canonicalize_ip("999.1.1.1").has_value());
-    EXPECT_FALSE(canonicalize_ip("2001:db8::1; rm -rf /").has_value());
-    EXPECT_FALSE(canonicalize_ip("2001:zzzz::1").has_value());
+TEST(CanonicalAddrTest, Ipv4MappedIpv6CollapsesToPlainIpv4) {
+    // A dual-stack socket reports an IPv4 peer this way (RFC 4291
+    // S2.5.5.2); it must match a decision recorded as plain IPv4.
+    EXPECT_EQ(addrpfx::canonical_addr("::ffff:192.0.2.1").value_or(""), "192.0.2.1");
 }
 
 // 2. Rule loading tests

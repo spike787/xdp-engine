@@ -4,7 +4,7 @@ An eBPF/XDP-based intrusion mitigation engine for Linux, built around a
 CrowdSec-style split between detection and enforcement: a rule engine
 correlates log and traffic signals into decisions, and independent
 "bouncer" processes enforce those decisions at whichever layer suits the
-host — kernel driver, netfilter, or an HTTP reverse proxy.
+host — in the kernel driver (XDP) or in netfilter (nftables).
 
 The core firewall path (`xdp_prog.bpf.c`) attaches at the network driver
 and can drop traffic at line rate, before it reaches the kernel's normal
@@ -40,7 +40,7 @@ flowchart TD
     D --> E{"Rule engine<br><code>rules.yaml</code>"}
     E -->|match| F["Playbook runner<br><code>playbooks.yaml</code>"]
     F -->|decision| G["Local API<br><code>local-api</code>"]
-    G -->|polled| H["Bouncers<br>xdp / nftables / proxy"]
+    G -->|polled| H["Bouncers<br>xdp / nftables"]
     H -->|enforce| B
     F -->|audit log| I[("SQLite<br><code>engine.db</code>")]
     I --> J["Web dashboard<br><code>dashboard/app.py</code>"]
@@ -89,8 +89,8 @@ make
 ```
 
 This builds the eBPF object (`xdp_prog.bpf.o`) and every C++20 binary:
-`engine`, `engine-cli`, `local-api`, and the three bouncers
-(`bouncer-xdp`, `bouncer-nft`, `bouncer-proxy`). Run `make test` to build
+`engine`, `engine-cli`, `local-api`, and the two bouncers
+(`bouncer-xdp`, `bouncer-nft`). Run `make test` to build
 and run the unit test suite (no root or kernel features required).
 
 ## Running the stack
@@ -124,8 +124,8 @@ sudo ./bouncer-xdp wlp8s0
 This loads `xdp_prog.bpf.c`, attaches it, and pins its maps under
 `/sys/fs/bpf/xdp_engine/`. Leave it running — see
 [Enforcement (bouncers)](docs/enforcement.md) for what it's doing, how to
-clean it up, and the two alternative bouncers (`bouncer-nft`,
-`bouncer-proxy`) for hosts without XDP support.
+clean it up, and the alternative bouncer (`bouncer-nft`) for hosts
+without XDP support.
 
 **3. Local API**, so the bouncer has decisions to poll:
 
@@ -164,12 +164,9 @@ Useful options:
 A block decided by the rule engine, or typed via `block <IP>`, takes
 effect once the bouncer applies it on its next poll (default every 2s),
 not instantly — `list` shows `[pending]` vs `[enforced]` so you can see
-exactly where a given IP is in that pipeline. `block`/`unblock` accept an
-IPv6 address too (`bouncer-proxy` can enforce it; `bouncer-xdp`/
-`bouncer-nft` can't — `list` labels those entries accordingly; see
-[docs/adr/0013-ipv6-proxy-blocking.md](docs/adr/0013-ipv6-proxy-blocking.md)).
-`allow`/`unallow` stay IPv4-only — the kernel allowlist they manage is a
-32-bit-keyed BPF map (see [ADR-0008](docs/adr/0008-ipv6-header-parsing.md)).
+exactly where a given IP is in that pipeline. `block`/`unblock` and
+`allow`/`unallow` take IPv4 or IPv6 addresses and ranges
+(`198.51.100.0/24`, `2001:db8::/48`); both bouncers enforce all of them.
 
 ## Installing as a service
 
@@ -232,7 +229,7 @@ The sections above cover getting the stack running. Everything else lives
 under [`docs/`](docs/):
 
 - [Local API](docs/local-api.md) — decisions, evidence export, Prometheus metrics
-- [Enforcement (bouncers)](docs/enforcement.md) — bouncer-xdp, bouncer-nft, bouncer-proxy, and the privilege/capability model
+- [Enforcement (bouncers)](docs/enforcement.md) — bouncer-xdp, bouncer-nft, and the privilege/capability model
 - [Detection internals](docs/detection.md) — the staged parser pipeline, replay-cli, parser fuzzing, IPv6 header parsing
 - [Testing & attack simulation lab](docs/testing.md) — commands to exercise every detection path, plus the 1-2M drops/sec benchmark
 - [Attack testbench](docs/testbench.md) — ROADMAP.md Phase 4's 10 scripted scenarios with measured, honestly-reported results (`testbench/`)

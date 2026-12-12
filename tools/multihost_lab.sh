@@ -12,15 +12,12 @@
 #
 # Topology:
 #   br-lab (10.99.0.1/24, fd99::1/64) - the "LAN", lives in the default netns
-#     |-- client     (10.99.0.2/24, fd99::2/64)  - generates traffic, like an external host
-#     |-- host-xdp   (10.99.0.11/24)             - runs bouncer-xdp against its own veth
-#     |-- host-nft   (10.99.0.12/24)              - runs bouncer-nft against its own netns
-#     |-- host-proxy (10.99.0.13/24, fd99::13/64) - runs bouncer-proxy + a tiny backend
+#     |-- client     (10.99.0.2/24, fd99::2/64)   - generates traffic, like an external host
+#     |-- host-xdp   (10.99.0.11/24, fd99::11/64) - runs bouncer-xdp against its own veth
+#     |-- host-nft   (10.99.0.12/24, fd99::12/64) - runs bouncer-nft against its own netns
 #
-# The fd99::/64 subnet is IPv6-only and only on 'client'/'host-proxy' - it
-# exists to verify bouncer-proxy's dual-stack listen (ADR-0013); bouncer-xdp
-# and bouncer-nft stay IPv4-only (ADR-0008), so host-xdp/host-nft don't need
-# an address there.
+# Every node has an address in both families, so IPv4 and IPv6 blocks can
+# be checked on both bouncers.
 #
 # local-api itself runs in the default namespace, bound to the bridge's own
 # address (10.99.0.1:8088), so it is reachable from every namespace exactly
@@ -30,10 +27,9 @@
 # docs/multihost-lab.md), the same division of responsibility
 # setup_veth_lab.sh uses for the single-host benchmark lab.
 #
-# bouncer-nft and bouncer-proxy run cleanly against this topology: give
-# each its own namespace (host-nft, host-proxy) and it enforces
-# independently via real, namespace-scoped kernel state (an nftables
-# table, or nothing at all). bouncer-xdp needs one extra step: `ip netns
+# bouncer-nft runs cleanly against this topology: in its own namespace
+# (host-nft) it enforces independently via real, namespace-scoped kernel
+# state (an nftables table). bouncer-xdp needs one extra step: `ip netns
 # exec` gives every invocation a brand-new mount namespace (that's how it
 # scopes /sys/class/net to just that namespace's interfaces), and bpffs
 # mounted at /sys/fs/bpf in the root mount namespace does NOT carry over
@@ -56,30 +52,26 @@ declare -A NODES=(
     [client]="10.99.0.2"
     [host-xdp]="10.99.0.11"
     [host-nft]="10.99.0.12"
-    [host-proxy]="10.99.0.13"
 )
 
-# A second, IPv6-only subnet on just 'client' and 'host-proxy', used to
-# verify bouncer-proxy's dual-stack listen (ADR-0013) - bouncer-nft and
-# bouncer-xdp stay IPv4-only per ADR-0008, so host-xdp/host-nft have no
-# need for an address here. A plain ULA prefix (RFC 4193), not globally
-# routable, same as the IPv4 subnet above.
+# The same nodes on an IPv6 subnet: a plain ULA prefix (RFC 4193), not
+# globally routable, same as the IPv4 subnet above.
 BRIDGE_IP6="fd99::1"
 PREFIX6="64"
 declare -A NODES6=(
     [client]="fd99::2"
-    [host-proxy]="fd99::13"
+    [host-xdp]="fd99::11"
+    [host-nft]="fd99::12"
 )
 
 # Linux interface names are capped at 15 characters (IFNAMSIZ), so the
 # veth pairs use a short abbreviation of the namespace name rather than
-# the namespace name itself (e.g. "veth-prx-br" for "host-proxy") - the
+# the namespace name itself (e.g. "veth-nft-br" for "host-nft") - the
 # namespace name shown to the user is unaffected by this limit.
 declare -A ABBR=(
     [client]="cli"
     [host-xdp]="xdp"
     [host-nft]="nft"
-    [host-proxy]="prx"
 )
 
 veth_host() { echo "veth-${ABBR[$1]}-br"; }   # bridge-side end, stays in default netns
@@ -93,6 +85,9 @@ cleanup() {
         sudo ip link del "$(veth_host "$name")" 2>/dev/null || true
         sudo ip netns del "$name" 2>/dev/null || true
     done
+    # Left by older versions of this lab, which had a fourth node.
+    sudo ip link del veth-prx-br 2>/dev/null || true
+    sudo ip netns del host-proxy 2>/dev/null || true
     sudo ip link del "$BRIDGE" 2>/dev/null || true
 }
 
@@ -155,10 +150,8 @@ case "$1" in
         echo "    needs to pin its maps (ADR-0002) and 'ip netns exec' alone doesn't"
         echo "    carry over from the default namespace. See docs/multihost-lab.md."
         echo ""
-        echo "    'client' and 'host-proxy' also have an IPv6 address"
-        echo "    (${NODES6[client]}, ${NODES6[host-proxy]}) for testing bouncer-proxy's"
-        echo "    dual-stack listen: run it with --listen-addr :: and see"
-        echo "    docs/adr/0013-ipv6-proxy-blocking.md."
+        echo "    Every node also has an IPv6 address (client ${NODES6[client]},"
+        echo "    host-xdp ${NODES6[host-xdp]}, host-nft ${NODES6[host-nft]})."
         echo ""
         echo "See docs/multihost-lab.md for the full walkthrough."
         ;;

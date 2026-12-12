@@ -43,12 +43,9 @@ TEST(BouncerDiffTest, MixedAddAndRemove) {
     EXPECT_EQ(removed, to_set({2}));
 }
 
-// bouncer-proxy instantiates diff_decisions<std::string> instead of
-// <std::uint32_t> (docs/adr/0013-ipv6-proxy-blocking.md) - confirming the
-// template actually works at a different key type, not just that it still
-// compiles for uint32_t, same spirit as every other "don't just assert,
-// verify" test in this project.
-TEST(BouncerDiffTest, WorksOverStringKeysForBouncerProxy) {
+// The bouncers key decisions by canonical address text (either family,
+// or a range).
+TEST(BouncerDiffTest, WorksOverCanonicalTextKeys) {
     std::unordered_set<std::string> enforced{"203.0.113.9", "2001:db8::1"};
     std::unordered_set<std::string> desired{"2001:db8::1", "2001:db8::2"};
     auto diff = diff_decisions(enforced, desired);
