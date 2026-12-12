@@ -13,10 +13,10 @@
 <body>
     <header class="top">
         <div class="status">
-            <p class="status-line" id="status-line">Connecting to local-api…</p>
-            <p class="status-sub" id="status-sub"></p>
+            <p class="status-line" id="status-line">Connecting…</p>
         </div>
         <nav class="top-links">
+            <span class="updated" id="status-sub"></span>
             <a id="view-switch" href="?view=wall">Big screen</a>
             <button type="button" id="sign-out" hidden>Sign out</button>
         </nav>
@@ -26,7 +26,7 @@
 
     <section class="strip-block" aria-labelledby="strip-title">
         <div class="strip-head">
-            <h2 id="strip-title">Alerts, last 60 minutes</h2>
+            <h2 id="strip-title">Last hour</h2>
             <ul class="legend" aria-label="Severity colours">
                 <li><span class="swatch sev-critical"></span>Critical</li>
                 <li><span class="swatch sev-high"></span>High</li>
@@ -36,7 +36,7 @@
         </div>
         <svg id="strip" class="strip" role="img" aria-label="Alerts per minute over the last hour"
              viewBox="0 0 600 64" preserveAspectRatio="none"></svg>
-        <div class="strip-axis"><span>60 min ago</span><span>30 min</span><span>now</span></div>
+        <div class="strip-axis"><span>−60 min</span><span>−30</span><span>now</span></div>
     </section>
 
     <main class="grid">
@@ -44,42 +44,44 @@
             <div class="feed-head">
                 <h2 id="feed-title">Activity</h2>
                 <div class="filters" role="group" aria-label="Show">
-                    <button type="button" data-filter="all" aria-pressed="true">All</button>
-                    <button type="button" data-filter="alert" aria-pressed="false">Alerts</button>
+                    <button type="button" data-filter="alert" aria-pressed="true">Alerts</button>
                     <button type="button" data-filter="event" aria-pressed="false">Events</button>
                     <button type="button" data-filter="system" aria-pressed="false">Engine</button>
+                    <button type="button" data-filter="all" aria-pressed="false">All</button>
                 </div>
-                <input type="search" id="search" placeholder="Filter by address or type" aria-label="Filter by address or type">
+                <input type="search" id="search" placeholder="Filter" aria-label="Filter by address or type">
                 <button type="button" id="pause" aria-pressed="false">Pause</button>
             </div>
             <ol class="feed-list" id="feed"></ol>
-            <p class="empty" id="feed-empty" hidden>Nothing yet. Failed logins, web attacks and scans appear here as the engine sees them.</p>
+            <p class="empty" id="feed-empty" hidden>Nothing yet.</p>
         </section>
 
         <aside class="side">
             <section aria-labelledby="blocks-title">
-                <h2 id="blocks-title">Blocked now</h2>
+                <h2 id="blocks-title">Blocked</h2>
                 <ul class="blocks" id="blocks"></ul>
-                <p class="empty" id="blocks-empty" hidden>No addresses are blocked.</p>
+                <p class="empty" id="blocks-empty" hidden>None.</p>
             </section>
 
-            <section aria-labelledby="sources-title">
-                <h2 id="sources-title">Most alerts, last 24 hours</h2>
-                <ol class="ranks" id="sources"></ol>
-                <ol class="ranks" id="rules"></ol>
-                <p class="empty" id="ranks-empty" hidden>No alerts in the last 24 hours.</p>
+            <section aria-labelledby="sources-title" class="tops">
+                <div>
+                    <h2 id="sources-title">Top sources <span class="hint">24h</span></h2>
+                    <ol class="ranks" id="sources"></ol>
+                </div>
+                <div>
+                    <h2>Top rules <span class="hint">24h</span></h2>
+                    <ol class="ranks" id="rules"></ol>
+                </div>
+                <p class="empty" id="ranks-empty" hidden>None.</p>
             </section>
 
             <section aria-labelledby="engine-title" class="engine">
                 <h2 id="engine-title">Engine</h2>
-                <div class="traffic">
-                    <svg id="spark" class="spark" role="img" aria-label="Packets dropped per second, last 10 minutes"
-                         viewBox="0 0 300 48" preserveAspectRatio="none"></svg>
-                    <p class="traffic-label" id="traffic-label"></p>
-                </div>
-                <div class="protocols" id="protocols" role="img" aria-label="Packets by protocol"></div>
-                <p class="traffic-label" id="proto-label"></p>
+                <svg id="spark" class="spark" role="img" aria-label="Packets dropped per second, last 10 minutes"
+                     viewBox="0 0 300 48" preserveAspectRatio="none"></svg>
                 <dl class="facts" id="facts"></dl>
+                <div class="protocols" id="protocols" role="img" aria-label="Packets by protocol"></div>
+                <p class="hint" id="proto-label"></p>
             </section>
         </aside>
     </main>
@@ -92,12 +94,11 @@
     <dialog id="signin" aria-labelledby="signin-title">
         <form id="signin-form">
             <h2 id="signin-title">Sign in</h2>
-            <p>Enter the Local API token. On an installed system it is <code>LOCAL_API_TOKEN</code> in
-                <code>/etc/xdp-engine/xdp-engine.env</code>.</p>
+            <p class="hint"><code>LOCAL_API_TOKEN</code> in <code>/etc/xdp-engine/xdp-engine.env</code></p>
             <label for="token">Token</label>
             <input type="password" id="token" autocomplete="current-password" required>
-            <label class="check"><input type="checkbox" id="remember"> Keep me signed in on this browser</label>
-            <p class="error" id="signin-error" hidden>That token was refused.</p>
+            <label class="check"><input type="checkbox" id="remember"> Remember on this browser</label>
+            <p class="error" id="signin-error" hidden>Wrong token.</p>
             <button type="submit">Sign in</button>
         </form>
     </dialog>

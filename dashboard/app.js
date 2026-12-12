@@ -89,8 +89,8 @@ function timeText(ms) {
     const today = new Date();
     const sameDay = d.toDateString() === today.toDateString();
     return sameDay
-        ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
-        : d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+        ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" })
+        : d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 }
 function timeTitle(ms) {
     const d = new Date(ms);
@@ -105,10 +105,10 @@ function timeNode(ms) {
     return t;
 }
 function durationText(s) {
-    if (s < 90) return s + " s";
-    if (s < 5400) return Math.round(s / 60) + " min";
-    if (s < 172800) return Math.round(s / 3600) + " h";
-    return Math.round(s / 86400) + " days";
+    if (s < 90) return s + "s";
+    if (s < 5400) return Math.round(s / 60) + "m";
+    if (s < 172800) return Math.round(s / 3600) + "h";
+    return Math.round(s / 86400) + "d";
 }
 function bytesText(n) {
     if (n < 1024 * 1024) return Math.max(1, Math.round(n / 1024)) + " KB";
@@ -185,43 +185,25 @@ function renderStatus(o) {
     const t = o.totals;
     const line = $("status-line");
     line.replaceChildren();
-    const add = (text, cls) => line.appendChild(cls ? el("span", cls, text) : document.createTextNode(text));
-    const plural = (n, one, many) => fmt.format(n) + " " + (n === 1 ? one : many);
-
-    if (!h.running) {
-        add("The engine isn't running.", "state-down");
-        if (t.active_blocks > 0) {
-            add(" ");
-            add(plural(t.active_blocks, "address stays", "addresses stay"), "n");
-            add(" blocked by bouncer-xdp.");
-        }
-    } else if (h.engine_mode === "ENFORCE") {
-        add("Enforcing on this host.", "state-enforce");
-        add(" ");
-        add(plural(t.active_blocks, "address", "addresses"), "n");
-        add(" blocked, ");
-        add(plural(t.alerts_24h, "alert", "alerts"), "n");
-        add(" in the last 24 hours.");
-    } else {
-        add("Watching only (detect mode).", "state-detect");
-        add(" ");
-        add(plural(t.alerts_24h, "alert", "alerts"), "n");
-        add(" in the last 24 hours");
-        if (t.active_blocks > 0) {
-            add(", ");
-            add(plural(t.active_blocks, "address", "addresses"), "n");
-            add(" blocked by hand.");
-        } else {
-            add("; nothing is blocked automatically.");
-        }
-    }
-
-    const sub = h.running
-        ? "Updated " + timeText(o.now_ms) + "."
-        : h.last_metrics_ts
-          ? "Last heard from it at " + timeText(h.last_metrics_ts * 1000) + ". Start it with: sudo systemctl start xdp-engine"
-          : "It hasn't written anything to this database yet.";
-    $("status-sub").textContent = sub;
+    const [word, cls, tip] = !h.running
+        ? ["Stopped", "state-down", h.last_metrics_ts ? "Last seen " + timeTitle(h.last_metrics_ts * 1000) + ". sudo systemctl start xdp-engine" : "No data from the engine yet"]
+        : h.engine_mode === "ENFORCE"
+          ? ["Enforcing", "state-enforce", "Alerts that call for a block are blocked"]
+          : ["Detect only", "state-detect", "Alerts only; nothing is blocked automatically"];
+    const state = el("span", "state " + cls, word);
+    state.title = tip;
+    line.appendChild(state);
+    const stat = (n, label, title) => {
+        const s = el("span", "stat");
+        s.appendChild(el("b", null, fmt.format(n)));
+        s.appendChild(document.createTextNode(" " + label));
+        s.title = title;
+        line.appendChild(s);
+    };
+    stat(t.alerts_24h, t.alerts_24h === 1 ? "alert" : "alerts", "Alerts in the last 24 hours");
+    stat(t.active_blocks, "blocked", "Addresses blocked now");
+    $("status-sub").textContent = h.running ? timeText(o.now_ms) : "";
+    $("status-sub").title = "Last update";
 }
 
 // ---- The 60-minute strip ----------------------------------------------------------
@@ -277,46 +259,33 @@ function renderBlocks(o) {
     for (const b of o.blocks) {
         const li = el("li");
         li.appendChild(el("span", "ip", b.ip));
-        const left = b.expires_at_unix === 0 ? "permanent" : durationText(Math.max(0, Math.round(b.expires_at_unix - now))) + " left";
-        li.appendChild(el("span", "left", left));
-        let why = b.rule === "manual" || b.reason === "manual" ? "Blocked by hand" : ruleName(b.rule || b.reason);
-        if (b.offenses > 1) why += ", offence " + b.offenses;
-        li.appendChild(el("span", "why", why));
+        const manual = b.rule === "manual" || b.reason === "manual";
+        li.appendChild(el("span", "why", manual ? "manual" : ruleName(b.rule || b.reason)));
+        li.appendChild(el("span", "left", b.expires_at_unix === 0 ? "∞" : durationText(Math.max(0, Math.round(b.expires_at_unix - now)))));
+        li.title = (manual ? "Blocked by hand" : ruleName(b.rule || b.reason)) +
+            (b.offenses > 1 ? ", offence " + b.offenses : "") +
+            (b.expires_at_unix ? ", until " + timeTitle(b.expires_at_unix * 1000) : ", permanent");
         list.appendChild(li);
     }
     $("blocks-empty").hidden = o.blocks.length > 0;
 }
 
 function renderRanks(o) {
-    const sources = $("sources");
-    const rules = $("rules");
-    sources.replaceChildren();
-    rules.replaceChildren();
-    const maxS = Math.max(1, ...o.top_sources.map((s) => s.n));
-    for (const s of o.top_sources) {
-        const li = el("li");
-        li.appendChild(el("span", "ip", s.src_ip));
-        li.appendChild(el("span", "n", fmt.format(s.n)));
-        const bar = el("span", "bar");
-        const fill = el("span", "proto-other");
-        fill.style.width = (100 * s.n) / maxS + "%";
-        bar.appendChild(fill);
-        li.appendChild(bar);
-        sources.appendChild(li);
-    }
-    const maxR = Math.max(1, ...o.top_rules.map((r) => r.n));
-    for (const r of o.top_rules) {
-        const li = el("li");
-        li.appendChild(el("span", null, ruleName(r.rule)));
-        li.appendChild(el("span", "n", fmt.format(r.n)));
-        const bar = el("span", "bar");
-        const fill = el("span", severityClass(r.severity));
-        fill.style.width = (100 * r.n) / maxR + "%";
-        bar.appendChild(fill);
-        li.appendChild(bar);
-        rules.appendChild(li);
-    }
-    $("ranks-empty").hidden = o.top_sources.length + o.top_rules.length > 0;
+    const fill = (list, rows, label, cls) => {
+        list.replaceChildren();
+        for (const r of rows) {
+            const li = el("li");
+            const name = el("span", cls(r), label(r));
+            li.appendChild(name);
+            li.appendChild(el("span", "n", fmt.format(r.n)));
+            list.appendChild(li);
+        }
+    };
+    fill($("sources"), o.top_sources, (r) => r.src_ip, () => "ip");
+    fill($("rules"), o.top_rules, (r) => ruleName(r.rule), (r) => "dot dot-" + (["critical", "high", "medium", "low"].includes(r.severity) ? r.severity : "low"));
+    const none = o.top_sources.length + o.top_rules.length === 0;
+    $("ranks-empty").hidden = !none;
+    for (const d of document.querySelectorAll(".tops > div")) d.hidden = none;
 }
 
 function renderEngine(o) {
@@ -334,16 +303,13 @@ function renderEngine(o) {
     const maxV = Math.max(1, ...rates.map((r) => r.v));
     svg.appendChild(svgEl("line", { x1: 0, y1: 47, x2: 300, y2: 47, class: "base" }));
     const peak = rates.reduce((m, r) => Math.max(m, r.v), 0);
-    if (rates.length > 1 && peak > 0) {
+    const showSpark = rates.length > 1 && peak > 0;
+    svg.toggleAttribute("hidden", !showSpark);  // an SVG element has no .hidden property
+    if (showSpark) {
         const pts = rates.map((r) => ((r.ts - t0) / 600) * 300 + "," + (46 - (r.v / maxV) * 42)).join(" ");
         svg.appendChild(svgEl("polyline", { points: pts }));
     }
     const nowRate = rates.length ? rates[rates.length - 1].v : 0;
-    const since = fmt.format(o.totals.packets_dropped) + " dropped since bouncer-xdp started.";
-    $("traffic-label").textContent = peak > 0
-        ? "Dropping " + fmt.format(Math.round(nowRate)) + " packets/s now, peak " + fmt.format(Math.round(peak)) +
-          " in the last 10 minutes. " + since
-        : "No packets dropped in the last 10 minutes. " + since;
 
     const p = o.protocols;
     const total = p.tcp + p.udp + p.icmp + p.other;
@@ -357,35 +323,39 @@ function renderEngine(o) {
         bar.appendChild(s);
     }
     const mix = total
-        ? ["tcp", "udp", "icmp", "other"].filter((k) => p[k]).map((k) => k.toUpperCase() + " " + Math.max(1, Math.round((100 * p[k]) / total)) + "%").join(", ")
+        ? ["tcp", "udp", "icmp", "other"].filter((k) => p[k]).map((k) => k.toUpperCase() + " " + Math.max(1, Math.round((100 * p[k]) / total)) + "%").join("  ")
         : "";
     bar.hidden = !total;
     bar.setAttribute("aria-label", "Packets by protocol: " + mix);
-    $("proto-label").textContent = total ? "Packets seen: " + mix + "." : "No packets counted yet.";
+    $("proto-label").textContent = mix;
 
     const facts = $("facts");
     facts.replaceChildren();
     const c = o.health.counters || {};
-    const fact = (k, v, warn) => {
-        facts.appendChild(el("dt", null, k));
-        facts.appendChild(el("dd", warn ? "warn" : null, v));
+    const fact = (k, v, title, warn) => {
+        const dt = el("dt", null, k);
+        const dd = el("dd", warn ? "warn" : null, v);
+        if (title) dt.title = dd.title = title;
+        facts.appendChild(dt);
+        facts.appendChild(dd);
     };
-    fact("Mode", o.health.engine_mode === "ENFORCE" ? "Enforce (blocks)" : o.health.engine_mode === "DETECT" ? "Detect (alerts only)" : plain(o.health.engine_mode));
-    if (o.health.syn_limit) fact("SYN limit", fmt.format(o.health.syn_limit) + " per second per address");
-    if (c.events_processed !== undefined) fact("Events handled", fmt.format(c.events_processed) + " since it started");
+    fact("Drops", fmt.format(Math.round(nowRate)) + "/s", "Packets dropped per second now; peak " + fmt.format(Math.round(peak)) + "/s in the last 10 minutes");
+    fact("Dropped", fmt.format(o.totals.packets_dropped), "Since bouncer-xdp started");
+    if (o.health.syn_limit) fact("SYN limit", fmt.format(o.health.syn_limit) + "/s", "Per address; more SYNs per second are dropped");
+    if (c.events_processed !== undefined) fact("Events", fmt.format(c.events_processed), "Handled since the engine started");
     const lost = (c.kernel_events_lost || 0) + (c.kernel_events_suppressed || 0);
-    if (lost) fact("Kernel events missed", fmt.format(lost), true);
-    if (c.storage_rows_dropped) fact("Rows not saved", fmt.format(c.storage_rows_dropped), true);
-    if (c.http_lines_unparsed) fact("Unreadable web log lines", fmt.format(c.http_lines_unparsed), true);
+    if (lost) fact("Missed", fmt.format(lost), "Kernel events lost or held back", true);
+    if (c.storage_rows_dropped) fact("Not saved", fmt.format(c.storage_rows_dropped), "Database rows dropped: write queue full", true);
+    if (c.http_lines_unparsed) fact("Bad log lines", fmt.format(c.http_lines_unparsed), "Web log lines in no known format", true);
     if (c.webhooks_sent || c.webhooks_failed || c.webhooks_dropped) {
-        fact("Webhooks", fmt.format(c.webhooks_sent || 0) + " sent" + (c.webhooks_failed ? ", " + fmt.format(c.webhooks_failed) + " failed" : ""), !!c.webhooks_failed);
+        fact("Webhooks", fmt.format(c.webhooks_sent || 0) + (c.webhooks_failed ? " / " + fmt.format(c.webhooks_failed) + " failed" : ""), "Sent / failed", !!c.webhooks_failed);
     }
     fact("Database", bytesText(o.health.db_size_bytes));
 }
 
 // ---- Activity feed -------------------------------------------------------------------------
 
-let feedFilter = "all";
+let feedFilter = "alert";
 let paused = false;
 let lastFeed = [];
 const seen = new Set();
@@ -396,25 +366,26 @@ let firstFeed = true;
 function outcomeOf(alert, actions) {
     const mine = actions.filter((a) => a.src_ip === alert.src_ip && a.detail === alert.type && Math.abs(a.ts_ms - alert.ts_ms) <= 5000);
     const has = (fn) => mine.find((a) => fn(a.type));
+    const out = (cls, text, tip) => ({ cls, text, tip, used: mine });
     let a;
-    if ((a = has((t) => t === "block"))) return { cls: "blocked", text: "Blocked", used: mine };
-    if ((a = has((t) => t === "detected"))) return { cls: "would", text: "Would block (detect mode)", used: mine };
-    if ((a = has((t) => t === "pending" || t.startsWith("pending")))) return { cls: "would", text: "Waiting for approval", used: mine };
-    if ((a = has((t) => t === "failed"))) return { cls: "not", text: "Block failed", used: mine };
-    if ((a = has((t) => t === "deny" || t === "auto-deny"))) return { cls: "not", text: "Block denied", used: mine };
+    if ((a = has((t) => t === "block"))) return out("blocked", "Blocked", "Blocked in the kernel");
+    if ((a = has((t) => t === "detected"))) return out("would", "Would block", "Detect mode: not blocked");
+    if ((a = has((t) => t.startsWith("pending")))) return out("would", "Pending", "Waiting for approval (engine-cli approve)");
+    if ((a = has((t) => t === "failed"))) return out("not", "Failed", "The block could not be recorded");
+    if ((a = has((t) => t === "deny" || t === "auto-deny"))) return out("not", "Denied", "Block denied");
     if ((a = has((t) => t.startsWith("skipped: ")))) {
         const why = a.type.slice(9);
         const scored = /^scored \((\d+)\/(\d+)\)$/.exec(why);
-        return { cls: "not", text: scored ? "Watching (" + scored[1] + " of " + scored[2] + ")" : "Not blocked: " + (SKIP_REASONS[why] || why), used: mine };
+        if (scored) return out("not", scored[1] + "/" + scored[2], "Forgeable signal: blocks after " + scored[2] + " in a row");
+        return out("not", "Skipped", "Not blocked: " + (SKIP_REASONS[why] || why));
     }
-    if (alert.action !== "block") return { cls: "not", text: "Alert only", used: mine };
-    return { cls: "not", text: "", used: mine };
+    return out("not", alert.action === "block" ? "" : "Alert", alert.action === "block" ? "" : "This rule only alerts");
 }
 
 function systemText(a) {
-    if (a.type === "mode_change") return a.detail === "ENFORCE" ? "Switched to enforce mode" : "Switched to detect mode";
+    if (a.type === "mode_change") return a.detail === "ENFORCE" ? "Mode: enforce" : "Mode: detect";
     if (a.type === "engine_stop") return "Engine stopped";
-    if (a.type === "block") return "Blocked " + (a.detail === "manual" ? "by hand" : "(" + ruleName(a.detail) + ")");
+    if (a.type === "block") return a.detail === "manual" ? "Blocked by hand" : "Blocked: " + ruleName(a.detail);
     return plain(a.type) + (a.detail ? " (" + a.detail + ")" : "");
 }
 
@@ -473,20 +444,16 @@ function renderFeed(rows) {
         const li = el("li", "row kind-" + it.kind + (it.kind === "alert" ? " " + severityClass(it.sev) : ""));
         if (!firstFeed && it.keys.some((k) => !seen.has(k))) li.classList.add("fresh");
         li.appendChild(timeNode(it.ts));
-        const what = el("div", "what");
-        const title = el("span", "title", it.title);
-        what.appendChild(title);
+        const what = el("span", "what");
+        what.appendChild(el("span", "title", it.title));
         if (it.count > 1) what.appendChild(el("span", "count", "×" + it.count));
-        if (it.ip) {
-            what.appendChild(document.createTextNode(" from "));
-            what.appendChild(el("span", "ip", it.ip));
-        }
-        if (it.detail) {
-            const detail = it.kind === "alert" ? (it.detail.startsWith("T") ? "MITRE " + it.detail : it.detail) : it.detail;
-            what.appendChild(el("div", "detail", detail));
-        }
+        if (it.kind === "event" && it.detail) what.appendChild(el("span", "detail", it.detail));
+        if (it.detail) what.title = it.kind === "alert" && it.detail.startsWith("T") ? "MITRE " + it.detail : it.detail;
         li.appendChild(what);
-        li.appendChild(it.kind === "alert" && it.outcome.text ? el("span", "outcome " + it.outcome.cls, it.outcome.text) : el("span"));
+        li.appendChild(el("span", "ip", it.ip || ""));
+        const oc = it.kind === "alert" ? el("span", "outcome " + it.outcome.cls, it.outcome.text) : el("span", "outcome");
+        if (it.kind === "alert" && it.outcome.tip) oc.title = it.outcome.tip;
+        li.appendChild(oc);
         if (it.kind === "alert") {
             li.tabIndex = 0;
             li.setAttribute("role", "button");
@@ -505,9 +472,7 @@ function renderFeed(rows) {
     firstFeed = false;
     const empty = $("feed-empty");
     empty.hidden = items.length > 0;
-    empty.textContent = rows.length && (q || feedFilter !== "all")
-        ? "Nothing matches this filter."
-        : "Nothing yet. Failed logins, web attacks and scans appear here as the engine sees them.";
+    empty.textContent = q ? "No match." : feedFilter === "alert" ? "No alerts." : "Nothing yet.";
 }
 
 for (const b of document.querySelectorAll(".filters button")) {
@@ -545,7 +510,7 @@ async function openAlert(id) {
     body.appendChild(h);
     const sub = el("p", "empty");
     sub.appendChild(el("span", "ip", a.src_ip));
-    sub.appendChild(document.createTextNode(", " + timeTitle(a.ts_ms)));
+    sub.appendChild(document.createTextNode("  " + timeTitle(a.ts_ms)));
     body.appendChild(sub);
 
     const table = el("table");
@@ -566,15 +531,15 @@ async function openAlert(id) {
         link.target = "_blank";
         row("MITRE ATT&CK", link);
     }
-    row("The rule", a.action === "block" ? "Blocks, for " + durationText(a.block_seconds) + " at first" : "Alerts only");
-    row("Offences from this address", fmt.format(a.offenses));
+    row("Rule action", a.action === "block" ? "Block, " + durationText(a.block_seconds) + " first time" : "Alert only");
+    row("Offences", fmt.format(a.offenses));
     if (a.label && a.label !== "unknown") row("Known as", a.label);
-    if (a.host) row("Seen on host", a.host);
+    if (a.host) row("Host", a.host);
     body.appendChild(table);
 
-    body.appendChild(el("h3", null, "What led to it (5 minutes before)"));
+    body.appendChild(el("h3", null, "Evidence (5 min before)"));
     if (!d.events.length) {
-        body.appendChild(el("p", "empty", "No stored events from this address. Kernel-side alerts and per-request web rules don't keep one."));
+        body.appendChild(el("p", "empty", "None stored."));
     } else {
         const ev = el("table");
         for (const e of d.events) {
@@ -589,9 +554,9 @@ async function openAlert(id) {
         body.appendChild(ev);
     }
 
-    body.appendChild(el("h3", null, "What the engine did"));
+    body.appendChild(el("h3", null, "Actions"));
     if (!d.actions.length) {
-        body.appendChild(el("p", "empty", "Nothing recorded."));
+        body.appendChild(el("p", "empty", "None."));
     } else {
         const ul = el("ul");
         for (const x of d.actions) ul.appendChild(el("li", null, timeText(x.ts_ms) + ": " + plain(x.action)));
@@ -620,7 +585,7 @@ async function refresh() {
         $("sign-out").hidden = !token();
     } catch (e) {
         if (e instanceof Unauthorized) {
-            $("status-line").textContent = "Sign in to see the dashboard.";
+            $("status-line").textContent = "Signed out";
             askForToken(signInTried || !!token());
         } else {
             showNotice(e.message);
