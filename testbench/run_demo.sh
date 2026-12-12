@@ -12,7 +12,7 @@
 # (loopback), and every scenario targets 127.0.0.1. This is still REAL
 # enforcement, not a simulation - loopback is a real net_device with a
 # real ingress path, and traffic to 127.0.0.1 genuinely traverses it, the
-# same way `./engine lo` has already been used elsewhere in this project.
+# same way `./build/engine lo` has already been used elsewhere in this project.
 #
 # Every scenario below reuses the actual existing testbench scripts/fixture
 # generator (testbench/lab_scenarios/*.sh, testbench/generate_logs.sh) -
@@ -120,6 +120,17 @@ start() {
         echo "error: run 'start' with sudo - bouncer-xdp and engine both need it." >&2
         exit 1
     fi
+    # The demo and the installed services share bouncer-xdp's pin folder
+    # and port 8088, so they can't run at the same time.
+    if systemctl is-active --quiet xdp-engine-bouncer 2>/dev/null || systemctl is-active --quiet xdp-engine-api 2>/dev/null; then
+        echo "error: the xdp-engine services are running. Stop them first:" >&2
+        echo "  sudo systemctl stop xdp-engine xdp-engine-bouncer xdp-engine-api" >&2
+        exit 1
+    fi
+    if [ ! -x build/engine ] || [ ! -x build/bouncer-xdp ] || [ ! -x build/local-api ]; then
+        echo "error: build first: make" >&2
+        exit 1
+    fi
     mkdir -p "$RUN_DIR"
     # rm + recreate, not truncate-in-place: these files are never deleted
     # between runs (only $RUN_DIR is, in stop()), so a leftover file from
@@ -168,23 +179,23 @@ start() {
     # 'bouncer-xdp cleanup' both then fail with "Can't replace active BPF
     # XDP link" (hit this for real testing this script - killing the
     # actual process is what releases it, not the cleanup call itself).
-    pkill -9 -f './bouncer-xdp' 2>/dev/null || true
-    pkill -9 -f './local-api' 2>/dev/null || true
+    pkill -9 -f 'build/bouncer-xdp' 2>/dev/null || true
+    pkill -9 -f 'build/local-api' 2>/dev/null || true
     pkill -f 'dashboard/app.py' 2>/dev/null || true
     sleep 1
-    ./bouncer-xdp cleanup "$IFACE" >/dev/null 2>&1 || true
+    ./build/bouncer-xdp cleanup "$IFACE" >/dev/null 2>&1 || true
 
     echo "[demo] starting dashboard (http://127.0.0.1:5000/?showcase=1)..."
     (cd dashboard && ENGINE_DB="$(pwd)/../engine.db" python3 app.py) >"$RUN_DIR/dashboard.log" 2>&1 &
     echo $! > "$RUN_DIR/dashboard.pid"
 
     echo "[demo] starting local-api..."
-    LOCAL_API_TOKEN="$TOKEN" ./local-api "$(pwd)/engine.db" 8088 >"$RUN_DIR/local-api.log" 2>&1 &
+    LOCAL_API_TOKEN="$TOKEN" ./build/local-api "$(pwd)/engine.db" 8088 >"$RUN_DIR/local-api.log" 2>&1 &
     echo $! > "$RUN_DIR/local-api.pid"
     sleep 1
 
     echo "[demo] starting bouncer-xdp on $IFACE..."
-    LOCAL_API_TOKEN="$TOKEN" stdbuf -oL -eL ./bouncer-xdp "$IFACE" --lapi-url "$LAPI_URL" --poll-interval 1 \
+    LOCAL_API_TOKEN="$TOKEN" stdbuf -oL -eL ./build/bouncer-xdp "$IFACE" --lapi-url "$LAPI_URL" --poll-interval 1 \
         >"$RUN_DIR/bouncer-xdp.log" 2>&1 &
     echo $! > "$RUN_DIR/bouncer-xdp.pid"
 
@@ -210,7 +221,7 @@ start() {
     echo "[demo] starting engine in ${MODE_FLAG:+ENFORCE}${MODE_FLAG:-DETECT} mode - THIS terminal now shows its live output."
     echo "[demo] open a second terminal and run: ./testbench/run_demo.sh scenario <1-10>"
     echo
-    exec ./engine "$IFACE" --auth-log "$AUTH_LOG" --access-log "$ACCESS_LOG" $MODE_FLAG
+    exec ./build/engine "$IFACE" --auth-log "$AUTH_LOG" --access-log "$ACCESS_LOG" $MODE_FLAG
 }
 
 run_scenario() {
@@ -253,17 +264,17 @@ run_scenario() {
             ;;
         7)
             echo "[demo] Scenario 7: volumetric SYN flood (in-kernel rate limiter, ~5s)"
-            if [ -x tools/bench_flood ]; then
-                sudo tools/bench_flood "$TARGET" "$SPOOF_IP_7" 2 "$IFACE" 80 &
+            if [ -x build/bench_flood ]; then
+                sudo build/bench_flood "$TARGET" "$SPOOF_IP_7" 2 "$IFACE" 80 &
                 flood_pid=$!
                 sleep 5
                 kill "$flood_pid" 2>/dev/null || true
                 wait 2>/dev/null || true
             elif command -v hping3 >/dev/null; then
-                echo "    tools/bench_flood not built (run 'make bench') - falling back to hping3"
+                echo "    build/bench_flood not built (run 'make bench') - falling back to hping3"
                 timeout 5 sudo hping3 -S -p 80 --flood -a "$SPOOF_IP_7" "$TARGET" || true
             else
-                echo "error: need either 'make bench' (tools/bench_flood) or hping3 installed" >&2
+                echo "error: need either 'make bench' (build/bench_flood) or hping3 installed" >&2
                 exit 1
             fi
             echo "[demo] check 'engine-cli stats' - dropped should be climbing."
@@ -280,15 +291,15 @@ run_scenario() {
             ;;
         10)
             echo "[demo] Scenario 10: spoofed distributed flood (expected to partially evade - report honestly)"
-            if [ -x tools/bench_flood ]; then
+            if [ -x build/bench_flood ]; then
                 sudo ./testbench/lab_scenarios/spoofed_flood.sh "$TARGET" "$IFACE" 8 80
             elif command -v hping3 >/dev/null; then
-                echo "    tools/bench_flood not built (run 'make bench') - falling back to hping3's"
+                echo "    build/bench_flood not built (run 'make bench') - falling back to hping3's"
                 echo "    own --rand-source, which spreads over far more than 8 sources and is"
                 echo "    actually a cleaner demonstration of the per-source-IP evasion gap:"
                 timeout 5 sudo hping3 -S -p 80 --flood --rand-source "$TARGET" || true
             else
-                echo "error: need either 'make bench' (tools/bench_flood) or hping3 installed" >&2
+                echo "error: need either 'make bench' (build/bench_flood) or hping3 installed" >&2
                 exit 1
             fi
             ;;
@@ -299,8 +310,8 @@ run_scenario() {
 }
 
 check() {
-    sudo ./engine-cli list
-    sudo ./engine-cli alerts
+    sudo ./build/engine-cli list
+    sudo ./build/engine-cli alerts
 }
 
 stop() {
@@ -309,12 +320,12 @@ stop() {
     # independent of its bpffs pin (same reasoning as start()'s cleanup) -
     # a plain SIGTERM it might not act on fast enough still leaves the
     # link attached when 'cleanup' runs right after.
-    pkill -9 -f './engine ' 2>/dev/null || true
-    pkill -9 -f './bouncer-xdp' 2>/dev/null || true
-    pkill -9 -f './local-api' 2>/dev/null || true
+    pkill -9 -f 'build/engine ' 2>/dev/null || true
+    pkill -9 -f 'build/bouncer-xdp' 2>/dev/null || true
+    pkill -9 -f 'build/local-api' 2>/dev/null || true
     pkill -f 'dashboard/app.py' 2>/dev/null || true
     sleep 1
-    ./bouncer-xdp cleanup "$IFACE" >/dev/null 2>&1 || true
+    ./build/bouncer-xdp cleanup "$IFACE" >/dev/null 2>&1 || true
     for ip in "$SPOOF_IP_5" "$SPOOF_IP_6" "$SPOOF_IP_7" "$SPOOF_IP_9"; do
         ip addr del "$ip/8" dev lo >/dev/null 2>&1 || true
     done

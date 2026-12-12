@@ -43,6 +43,7 @@
 
 #include "common.h" // block_record, drop_event, REASON_*
 #include "addr_prefix.h"
+#include "paths.h"
 
 namespace {
 
@@ -304,12 +305,6 @@ addr16 a16(const char* text) {
 }
 bool same(const addr16& a, const addr16& b) { return std::memcmp(&a, &b, sizeof a) == 0; }
 
-std::uint32_t ip_key(const char* dotted) {
-    std::uint32_t k = 0;
-    inet_pton(AF_INET, dotted, &k);
-    return k;
-}
-
 struct EventSink {
     int count_icmp = 0, count_ratelimit = 0, count_other = 0;
     int by_reason[8] = {};
@@ -358,7 +353,9 @@ std::uint64_t sum_percpu(int map_fd, std::uint32_t key, int ncpus) {
 } // namespace
 
 int main() {
-    struct bpf_object* obj = bpf_object__open_file("xdp_prog.bpf.o", nullptr);
+    // build/xdp_prog.bpf.o sits next to this program (build/xdp-prog-test).
+    const std::string obj_path = paths::program_dir() + "/xdp_prog.bpf.o";
+    struct bpf_object* obj = bpf_object__open_file(obj_path.c_str(), nullptr);
     if (!obj) {
         std::fprintf(stderr, "bpf_object__open_file failed - run this from the repo root, "
                               "after 'make xdp_prog.bpf.o'\n");

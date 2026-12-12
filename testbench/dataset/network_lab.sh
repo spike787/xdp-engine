@@ -6,7 +6,7 @@
 # other testbench/ scenario so far.
 #
 # It reuses the EXISTING, already-proven-real scenario tools
-# (port_scan.sh, icmp_sweep.sh, tools/bench_flood) - no new attack code -
+# (port_scan.sh, icmp_sweep.sh, build/bench_flood) - no new attack code -
 # just loops them, each iteration against a DISTINCT spoofed source IP
 # (same alias-per-attacker technique run_demo.sh already uses), so every
 # iteration's detection outcome can be attributed to it individually
@@ -55,7 +55,7 @@ TARGET="127.0.0.1"
 BENCH_DURATION_S=2
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 LAB_DIR="$REPO_ROOT/testbench/lab_scenarios"
-BENCH="$REPO_ROOT/tools/bench_flood"
+BENCH="$REPO_ROOT/build/bench_flood"
 
 mkdir -p "$OUT_DIR"
 EVENTS_CSV="$OUT_DIR/network_events.csv"
@@ -170,7 +170,7 @@ PREFIX="$OUT_DIR/network_run"
 found="$(ls -t /tmp/"$(basename "$PREFIX")"*alerts.csv 2>/dev/null | head -1)"
 if [ -z "$found" ]; then
     echo "[network_lab] WARNING: could not find exported alerts CSV - check /tmp/network_lab_export.log"
-    echo "[network_lab] you can re-run: sudo ./engine-cli export alerts network_run"
+    echo "[network_lab] you can re-run: sudo ./build/engine-cli export alerts network_run"
     exit 1
 fi
 cp "$found" "$OUT_DIR/network_alerts.csv"

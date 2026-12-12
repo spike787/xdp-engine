@@ -69,7 +69,7 @@ When it finishes, stop the engine with Ctrl+C in terminal 1 and run
 `sudo ./testbench/run_demo.sh stop`.
 
 Then score it by incident (live engine alerts, plus a replay of the
-run's own logs through `tools/replay-cli`):
+run's own logs through `build/replay-cli`):
 
 ```bash
 python3 testbench/dataset/v2/score.py --out ~/xdp_dataset

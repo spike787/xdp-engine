@@ -8,7 +8,7 @@
 
 #include <sstream>
 
-#include "../prometheus_metrics.h"
+#include "prometheus_metrics.h"
 
 namespace {
 // Finds the value on the actual metric data line (never a "# HELP"/

@@ -55,7 +55,7 @@ def die(msg):
 
 
 def find_engine():
-    out = sh(["pgrep", "-af", r"\./engine "]).stdout.strip().splitlines()
+    out = sh(["pgrep", "-af", r"(\./)?build/engine "]).stdout.strip().splitlines()
     for line in out:
         pid = line.split()[0]
         try:
@@ -161,7 +161,7 @@ def tool_versions():
         pass
     g = sh(["git", "-C", REPO, "rev-parse", "HEAD"])
     v["repo_commit"] = g.stdout.strip() or "?"
-    d = sh(["git", "-C", REPO, "status", "--porcelain", "--", "testbench/dataset/v2", "rules.yaml", "parsers"])
+    d = sh(["git", "-C", REPO, "status", "--porcelain", "--", "testbench/dataset/v2", "config"])
     v["repo_dirty"] = bool(d.stdout.strip())
     return v
 

@@ -31,9 +31,9 @@ and keeps the kernel's `blocked_ips` trie in step, writing each entry's
 expiry with it.
 
 ```bash
-sudo ./bouncer-xdp wlp8s0
-sudo ./bouncer-xdp wlp8s0 --lapi-url http://127.0.0.1:8088 --lapi-token your-secret --poll-interval 2
-sudo ./bouncer-xdp wlp8s0 --user xdp-engine
+sudo ./build/bouncer-xdp wlp8s0
+sudo ./build/bouncer-xdp wlp8s0 --lapi-url http://127.0.0.1:8088 --lapi-token your-secret --poll-interval 2
+sudo ./build/bouncer-xdp wlp8s0 --user xdp-engine
 ```
 
 It pins every map and the XDP link under `/sys/fs/bpf/xdp_engine/`, so
@@ -50,7 +50,7 @@ lets an expired entry's traffic through.
 To detach and remove the pins:
 
 ```bash
-sudo ./bouncer-xdp cleanup wlp8s0
+sudo ./build/bouncer-xdp cleanup wlp8s0
 ```
 
 ## bouncer-nft
@@ -59,9 +59,9 @@ sudo ./bouncer-xdp cleanup wlp8s0
 ([ADR-0004](adr/0004-nftables-bouncer.md)).
 
 ```bash
-sudo ./bouncer-nft
-sudo ./bouncer-nft --iface wlp8s0
-sudo ./bouncer-nft --user xdp-engine
+sudo ./build/bouncer-nft
+sudo ./build/bouncer-nft --iface wlp8s0
+sudo ./build/bouncer-nft --user xdp-engine
 ```
 
 It owns `table inet xdp_engine`: two range-capable sets, `blocked_ips`
@@ -80,7 +80,7 @@ It runs `nft` directly from a fixed path (`/usr/sbin/nft`, `/sbin/nft`,
 environment. To remove the table:
 
 ```bash
-sudo ./bouncer-nft cleanup
+sudo ./build/bouncer-nft cleanup
 ```
 
 ## Shared options
@@ -131,7 +131,7 @@ sudo systemctl enable --now xdp-engine-api xdp-engine-bouncer xdp-engine
 
 | Path | Contents | Owner |
 |---|---|---|
-| `/opt/xdp-engine/` | programs, `rules.yaml`, `playbooks.yaml`, parsers | root, read-only to others |
+| `/opt/xdp-engine/` | programs, and `config/` (rules, playbooks, parsers) copied from the source folder | root, read-only to others |
 | `/var/lib/xdp-engine/` | `engine.db`, read positions (`state/`) | `xdp-engine`, group-readable |
 | `/etc/xdp-engine/xdp-engine.env` | `IFACE`, `LOCAL_API_TOKEN`, `LOCAL_API_URL`, `LOCAL_API_PORT`, `ENGINE_ARGS` | root, readable by group `xdp-engine` |
 | `/etc/systemd/system/xdp-engine*.service` | the units, from `deploy/systemd/` | root |
@@ -140,7 +140,8 @@ sudo systemctl enable --now xdp-engine-api xdp-engine-bouncer xdp-engine
 the settings file only once, with a random token, and adds you to the
 `xdp-engine` group: after logging out and back in, `engine-cli` works
 without `sudo`. Running it again upgrades programs and units and keeps
-settings and data.
+settings and data. It installs `config/` from the source folder each
+time, so make detection changes there and re-run it.
 
 By default the engine only alerts. To block, add `--enforce` to
 `ENGINE_ARGS` and restart. To use nftables instead of XDP, enable

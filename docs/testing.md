@@ -92,9 +92,9 @@ lab instead:
    interface** (three terminals, in this order — see the main README's
    [startup sequence](../README.md#running-the-stack)):
    ```bash
-   sudo ./bouncer-xdp veth-bench
-   LOCAL_API_TOKEN=your-secret ./local-api engine.db 8088
-   sudo ./engine veth-bench --enforce
+   sudo ./build/bouncer-xdp veth-bench
+   LOCAL_API_TOKEN=your-secret ./build/local-api engine.db 8088
+   sudo ./build/engine veth-bench --enforce
    ```
    Type `block 198.51.100.2` in the engine console, then `list` — wait for
    it to show `[enforced]` (bouncer-xdp's next poll, ≤2s) before starting
@@ -102,18 +102,18 @@ lab instead:
    through before enforcement catches up.
 3. **Launch the multi-thread batch generator (another terminal):**
    ```bash
-   sudo ./tools/bench_flood 198.51.100.1 198.51.100.2 4 veth-gen 80
+   sudo ./build/bench_flood 198.51.100.1 198.51.100.2 4 veth-gen 80
    ```
    Watch the live showcase dashboard at `http://127.0.0.1:5000/?showcase=1`
    display 1.5M–2.0M+ drops/sec.
 4. **Clean up when finished:**
    ```bash
-   sudo ./bouncer-xdp cleanup veth-bench
+   sudo ./build/bouncer-xdp cleanup veth-bench
    ./tools/setup_veth_lab.sh stop
    ```
 
 ---
 
 See also: [Detection internals](detection.md) for what each test is
-exercising under the hood, and [`THREAT_MODEL.md`](../THREAT_MODEL.md) for
+exercising under the hood, and [`THREAT_MODEL.md`](THREAT_MODEL.md) for
 the attacker-capability assumptions these tests are built against.

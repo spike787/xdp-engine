@@ -32,10 +32,10 @@
 #include <string>
 #include <vector>
 
-#include "../http_classifier.h"
-#include "../log_parser.h"
-#include "../replay_core.h"
-#include "../rule_engine.h"
+#include "http_classifier.h"
+#include "log_parser.h"
+#include "replay_core.h"
+#include "rule_engine.h"
 
 namespace {
 std::unique_ptr<LogParser> g_ssh_parser;

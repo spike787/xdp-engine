@@ -4,14 +4,14 @@
 replay_and_score.py - the piece that actually produces "proof": takes the
 ground-truth CSVs ssh_lab.py/http_lab.py/dns_lab.py wrote (and, if
 present, a network-layer ground-truth CSV generated on real hardware -
-see network_lab.sh), replays the real logs through tools/replay-cli
+see network_lab.sh), replays the real logs through build/replay-cli
 (i.e. the engine's REAL rule_engine.cpp + rules.yaml - no new detection
 code, per the chosen evaluation approach), fills in each row's
 firewall_action with what the real engine actually did, and reports
 real precision/recall/F1/accuracy overall and per attack category.
 
 How detection is joined back to ground truth:
-  - SSH/HTTP: tools/replay-cli returns real alerts, each with the real
+  - SSH/HTTP: build/replay-cli returns real alerts, each with the real
     src_ip that tripped a rule. Every ground-truth row from a src_ip
     that appears in the alert list is marked BLOCKED - once a rule
     fires for an IP, playbook_runner.cpp blocks that IP outright, so
@@ -45,8 +45,8 @@ from flowschema import COLUMNS, CATEGORY_OF
 
 
 def run_replay(repo_root, parser_rel, log_path):
-    replay_cli = os.path.join(repo_root, "tools", "replay-cli")
-    rules = os.path.join(repo_root, "rules.yaml")
+    replay_cli = os.path.join(repo_root, "build", "replay-cli")
+    rules = os.path.join(repo_root, "config", "rules.yaml")
     parser = os.path.join(repo_root, parser_rel)
     if not os.path.exists(log_path):
         return []
@@ -123,7 +123,7 @@ def fmt(x):
 def write_report(per_label, overall, out_path):
     lines = ["# xdp-engine real-traffic detection evaluation", "",
               "Generated from real traffic (real SSH/HTTP/DNS sessions, replayed through",
-              "the engine's own real rule_engine.cpp + rules.yaml via tools/replay-cli; "
+              "the engine's own real rule_engine.cpp + rules.yaml via build/replay-cli; "
               "network-layer categories, if included, were measured on real hardware "
               "against the live XDP hook). No synthetic/AI-generated rows.", "",
               "| label | attack_category | support | precision | recall | f1 |",
@@ -184,8 +184,8 @@ def main():
     dns_rows = load_rows(os.path.join(d, "dns_ground_truth.csv"))
     net_rows = load_rows(args.network_csv) if args.network_csv else []
 
-    ssh_alerts = run_replay(args.repo_root, "parsers/s01-parse/ssh-auth.yaml", ssh_log)
-    http_alerts = run_replay(args.repo_root, "parsers/s01-parse/nginx-access.yaml", http_log)
+    ssh_alerts = run_replay(args.repo_root, "config/parsers/s01-parse/ssh-auth.yaml", ssh_log)
+    http_alerts = run_replay(args.repo_root, "config/parsers/s01-parse/nginx-access.yaml", http_log)
 
     ssh_blocked_ips = {a["src_ip"] for a in ssh_alerts}
     http_blocked_ips = {a["src_ip"] for a in http_alerts}

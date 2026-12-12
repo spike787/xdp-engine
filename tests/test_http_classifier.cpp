@@ -4,8 +4,8 @@
 #include <filesystem>
 #include <fstream>
 #include <unistd.h>
-#include "../http_classifier.h"
-#include "../rule_engine.h"
+#include "http_classifier.h"
+#include "rule_engine.h"
 
 namespace {
 

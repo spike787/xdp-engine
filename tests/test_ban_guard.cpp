@@ -7,11 +7,11 @@
 #include <unordered_map>
 #include <vector>
 
-#include "../ban_guard.h"
-#include "../log_parser.h"
-#include "../playbook_runner.h"
-#include "../rule_engine.h"
-#include "../utils.h"
+#include "ban_guard.h"
+#include "log_parser.h"
+#include "playbook_runner.h"
+#include "rule_engine.h"
+#include "utils.h"
 
 using namespace std::chrono_literals;
 
@@ -181,7 +181,7 @@ TEST(NeverBlockDiscoveryTest, ParsesClientFromSshConnectionEnv) {
 // ---- Rule spoofability ----
 
 TEST(RuleSpoofabilityTest, ShippedRulesMarkOnlyPacketOnlySignalsSpoofable) {
-    RuleEngine engine("rules.yaml");
+    RuleEngine engine("config/rules.yaml");
     std::unordered_map<std::string, bool> spoofable;
     for (const auto& r : engine.get_rules()) spoofable[r.name] = r.spoofable;
     EXPECT_TRUE(spoofable.at("PORT_SCAN"));
@@ -193,7 +193,7 @@ TEST(RuleSpoofabilityTest, ShippedRulesMarkOnlyPacketOnlySignalsSpoofable) {
 }
 
 TEST(RuleSpoofabilityTest, AlertCarriesTheRuleFlag) {
-    RuleEngine engine("rules.yaml");
+    RuleEngine engine("config/rules.yaml");
     Event e{"2026-12-02T00:00:00Z", "xdp", "port_scan", "203.0.113.70", "", 4};
     auto alerts = engine.process(e);
     ASSERT_FALSE(alerts.empty());
@@ -276,7 +276,7 @@ TEST(PlaybookBanGuardTest, NeverBlockAddressIsNotBlocked) {
 // ---- SSH log injection ----
 
 TEST(SshParserInjectionTest, InjectedFromClauseInUsernameDoesNotRedirectBan) {
-    LogParser parser("parsers/s01-parse/ssh-auth.yaml");
+    LogParser parser("config/parsers/s01-parse/ssh-auth.yaml");
     std::unordered_map<std::string, std::string> f;
     const std::string line =
         "Dec  2 05:00:00 host sshd[4242]: Failed password for invalid user "
@@ -289,14 +289,14 @@ TEST(SshParserInjectionTest, InjectedFromClauseInUsernameDoesNotRedirectBan) {
 TEST(SshParserInjectionTest, TrailingTextAfterInjectedClauseDoesNotMatch) {
     // A line that only ends in junk after "ssh2" isn't a genuine sshd
     // "Failed password" line, so it must not produce an event at all.
-    LogParser parser("parsers/s01-parse/ssh-auth.yaml");
+    LogParser parser("config/parsers/s01-parse/ssh-auth.yaml");
     std::unordered_map<std::string, std::string> f;
     EXPECT_FALSE(parser.parse(
         "app[1]: note: Failed password for root from 192.0.2.53 port 22 ssh2 (quoted by user)", f));
 }
 
 TEST(SshParserInjectionTest, OrdinaryLinesStillParse) {
-    LogParser parser("parsers/s01-parse/ssh-auth.yaml");
+    LogParser parser("config/parsers/s01-parse/ssh-auth.yaml");
     std::unordered_map<std::string, std::string> f;
     ASSERT_TRUE(parser.parse(
         "Nov 28 05:24:49 host sshd[1234]: Failed password for invalid user admin from 203.0.113.9 port 51234 ssh2",
@@ -312,7 +312,7 @@ TEST(SshParserInjectionTest, OrdinaryLinesStillParse) {
 }
 
 TEST(SshParserInjectionTest, LongUsernameDoesNotCrashTheParser) {
-    LogParser parser("parsers/s01-parse/ssh-auth.yaml");
+    LogParser parser("config/parsers/s01-parse/ssh-auth.yaml");
     std::unordered_map<std::string, std::string> f;
     std::string user(2000, 'a');
     ASSERT_TRUE(parser.parse("Nov 28 05:24:49 host sshd[1]: Failed password for invalid user " + user +
@@ -323,7 +323,7 @@ TEST(SshParserInjectionTest, LongUsernameDoesNotCrashTheParser) {
 
 TEST(SshParserInjectionTest, OversizedLineIsSkippedInsteadOfCrashing) {
     // Without the length guard std::regex overflows the stack on this.
-    LogParser parser("parsers/s01-parse/ssh-auth.yaml");
+    LogParser parser("config/parsers/s01-parse/ssh-auth.yaml");
     std::unordered_map<std::string, std::string> f;
     std::string user(200000, 'a');
     EXPECT_FALSE(parser.parse("sshd[1]: Failed password for invalid user " + user +

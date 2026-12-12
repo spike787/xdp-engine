@@ -6,7 +6,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
-#include "../logger.h"
+#include "logger.h"
 
 namespace {
 std::vector<std::string> capture(bool json, xlog::Level min, void (*fn)()) {

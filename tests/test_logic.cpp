@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include <gtest/gtest.h>
 #include <fstream>
-#include "../addr_prefix.h"
-#include "../rule_engine.h"
-#include "../http_detector.h"
+#include "addr_prefix.h"
+#include "rule_engine.h"
+#include "http_detector.h"
 
 // 1. Address parsing (addr_prefix.h): what every block, allow and event
 // source goes through.
@@ -157,7 +157,7 @@ int main(int argc, char **argv) {
     return RUN_ALL_TESTS();
 }
 
-#include "../text_util.h"
+#include "text_util.h"
 
 TEST(TextUtilTest, ValidAscii) {
     EXPECT_EQ(sanitize_utf8("hello"), "hello");
@@ -202,7 +202,7 @@ TEST(TextUtilTest, EmptyString) {
     EXPECT_EQ(sanitize_utf8(""), "");
 }
 
-#include "../log_tailer.h"
+#include "log_tailer.h"
 #include <fstream>
 #include <filesystem>
 #include <mutex>

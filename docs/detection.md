@@ -7,18 +7,18 @@ used to test and harden that path.
 
 The regex that recognizes a raw log line and extracts named fields from it
 (an IP, a username, a request path, a user-agent) lives in versioned YAML
-under `parsers/s01-parse/`, not hardcoded in C++ — see
+under `config/parsers/s01-parse/`, not hardcoded in C++ — see
 [ADR-0003](adr/0003-staged-parser-pipeline.md). `SshDetector` and
 `HttpDetector` each load one of these at startup via the `LogParser` class
 (`log_parser.h`):
 
-- **`parsers/s01-parse/ssh-auth.yaml`** — matches `Failed password for ...`
+- **`config/parsers/s01-parse/ssh-auth.yaml`** — matches `Failed password for ...`
   lines from `/var/log/secure`/`/var/log/auth.log`, extracting `user` and
   `ip`. The pattern is anchored to the end of the line, because sshd logs
   an invalid username verbatim: an unanchored pattern let a username like
   `x from 192.0.2.53 port 1 ssh2` make the engine blame an address the
   attacker chose. sshd always writes the real client address last.
-- **`parsers/s01-parse/nginx-access.yaml`** — matches nginx's combined log
+- **`config/parsers/s01-parse/nginx-access.yaml`** — matches nginx's combined log
   format, extracting `ip`, `path` (URL-decoded), and `user_agent`.
 
 A parser file looks like this:
@@ -47,20 +47,20 @@ also duplicated into parser YAML.
 
 ## replay-cli — log replay / backtesting
 
-`tools/replay-cli` is a standalone CLI (ROADMAP.md Phase 2) that answers
+`build/replay-cli` is a standalone CLI (ROADMAP.md Phase 2) that answers
 "would this rule have fired against this log?" without touching a kernel,
 root, or the live engine at all. It feeds a captured log file through the
 same `LogParser` + `HttpClassifier` + `RuleEngine` code paths the live
 `engine` process uses, and prints what would have alerted:
 
 ```bash
-./tools/replay-cli --rules rules.yaml \
-    --parser parsers/s01-parse/ssh-auth.yaml \
+./build/replay-cli --rules config/rules.yaml \
+    --parser config/parsers/s01-parse/ssh-auth.yaml \
     --log /var/log/auth.log
 ```
 
 ```
-Replayed 1 file(s) through 'parsers/s01-parse/ssh-auth.yaml' + 'rules.yaml'
+Replayed 1 file(s) through 'config/parsers/s01-parse/ssh-auth.yaml' + 'config/rules.yaml'
   lines read:       5
   lines matched:    5
   alerts fired:     1
@@ -71,7 +71,7 @@ Replayed 1 file(s) through 'parsers/s01-parse/ssh-auth.yaml' + 'rules.yaml'
   one combined run.
 - `--format json` prints a machine-readable summary instead (counts plus
   one object per fired alert) for piping into other tooling.
-- Pass an HTTP-style parser (`parsers/s01-parse/nginx-access.yaml`) to
+- Pass an HTTP-style parser (`config/parsers/s01-parse/nginx-access.yaml`) to
   replay web-attack logs instead — the tool classifies traversal/SQLi/
   scanner the same way `HttpDetector` does, against the same `rules.yaml`
   pattern lists.
@@ -101,9 +101,9 @@ Builds all three (needs clang's fuzzer+ASan+UBSan runtime)
 
 ```bash
 make fuzz
-./tools/fuzz-url-decode      -max_total_time=60 fuzz/corpus/url_decode
-./tools/fuzz-sanitize-utf8   -max_total_time=60 fuzz/corpus/sanitize_utf8
-./tools/fuzz-log-parser      -max_total_time=120 -timeout=5 fuzz/corpus/log_parser
+./build/fuzz-url-decode      -max_total_time=60 fuzz/corpus/url_decode
+./build/fuzz-sanitize-utf8   -max_total_time=60 fuzz/corpus/sanitize_utf8
+./build/fuzz-log-parser      -max_total_time=120 -timeout=5 fuzz/corpus/log_parser
 ```
 
 `-timeout=5` on the last one matters specifically: a log line is matched
@@ -159,7 +159,7 @@ Needs CAP_BPF to load an XDP-type program - run as root:
 
 ```bash
 make xdp-prog-test
-sudo ./tools/xdp-prog-test
+sudo ./build/xdp-prog-test
 ```
 
 It loads the real, compiled `xdp_prog.bpf.o` and runs synthetic IPv4 and
@@ -294,7 +294,7 @@ alert rate, fast and slow scan ports); 0 keeps the default.
 
 After upgrading, reload the XDP program. As services:
 `sudo systemctl restart xdp-engine-bouncer xdp-engine` (stopping the
-bouncer detaches it). By hand: `sudo ./bouncer-xdp cleanup <iface>`, then
+bouncer detaches it). By hand: `sudo ./build/bouncer-xdp cleanup <iface>`, then
 start it again. The engine warns if the loaded program is older than
 itself.
 
@@ -309,7 +309,7 @@ itself.
   different names with a 20+ character label from one source per minute
   (alert only).
 
-`./engine --check-config` loads `rules.yaml`, `playbooks.yaml` and the
+`./build/engine --check-config` loads `rules.yaml`, `playbooks.yaml` and the
 parsers without root, lists every problem (unknown type or `match_type`,
 typos in keys, zero thresholds, duplicate names, bad regexes, a `block`
 rule with no playbook block step, a playbook for a rule that doesn't

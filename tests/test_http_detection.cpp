@@ -7,11 +7,11 @@
 #include <memory>
 #include <set>
 #include <string>
-#include "../http_classifier.h"
-#include "../http_events.h"
-#include "../http_request.h"
-#include "../log_parser.h"
-#include "../rule_engine.h"
+#include "http_classifier.h"
+#include "http_events.h"
+#include "http_request.h"
+#include "log_parser.h"
+#include "rule_engine.h"
 
 namespace {
 std::string rules_path() {
@@ -149,7 +149,7 @@ TEST(HttpDetect, BenignLookalikesAreNotFlagged) {
 
 // ---------------- whole line, as live and replay see it ----------------
 TEST(HttpEvents, NginxLineToEventsWithDetail) {
-    LogParser p("parsers/s01-parse/nginx-access.yaml");
+    LogParser p("config/parsers/s01-parse/nginx-access.yaml");
     ParsedLine pl;
     ASSERT_TRUE(p.parse_line("198.51.100.7 - - [10/Dec/2026:17:09:34 +0000] \"GET /item?id=1%20UNION%20SELECT%201,2-- "
                              "HTTP/1.1\" 200 512 \"-\" \"curl/8.0\"",
@@ -165,7 +165,7 @@ TEST(HttpEvents, NginxLineToEventsWithDetail) {
 }
 
 TEST(HttpEvents, CommonLogFormatAndOddRequestLines) {
-    LogParser p("parsers/s01-parse/nginx-access.yaml");
+    LogParser p("config/parsers/s01-parse/nginx-access.yaml");
     ParsedLine pl;
     ASSERT_TRUE(p.parse_line("198.51.100.8 - - [10/Dec/2026:17:09:34 +0000] \"GET /x HTTP/1.0\" 404 0", pl));
     EXPECT_EQ(pl.fields["status"], "404");
@@ -178,7 +178,7 @@ TEST(HttpEvents, CommonLogFormatAndOddRequestLines) {
 }
 
 TEST(HttpEvents, HugeHostileLineDoesNotCrash) {
-    LogParser p("parsers/s01-parse/nginx-access.yaml");
+    LogParser p("config/parsers/s01-parse/nginx-access.yaml");
     std::string line = "198.51.100.9 - - [10/Dec/2026:17:09:34 +0000] \"GET /?" + std::string(16000, '(') +
                        " HTTP/1.1\" 200 1 \"-\" \"x\"";
     ParsedLine pl;
@@ -270,7 +270,7 @@ TEST(RuleOptions, BadOptionsAreRejected) {
 }
 
 TEST(SshParserDetail, InvalidUserFailureCarriesDetail) {
-    LogParser p("parsers/s01-parse/ssh-auth.yaml");
+    LogParser p("config/parsers/s01-parse/ssh-auth.yaml");
     ParsedLine pl;
     ASSERT_TRUE(p.parse_line("Dec 10 17:00:01 host sshd[9]: Failed password for invalid user oracle from 198.51.100.3 port 4 ssh2", pl));
     Event e = event_from_typed_line(pl, "ssh_log", 0);
@@ -323,10 +323,10 @@ TEST(HttpAnomaly, ScoresOddRequestsNotNormalOnes) {
 }
 
 // ---------------- Phase C6: DNS ----------------
-#include "../dns_events.h"
+#include "dns_events.h"
 
 TEST(DnsEvents, DnsmasqAndIsoLinesParse) {
-    LogParser p("parsers/s01-parse/dns-query.yaml");
+    LogParser p("config/parsers/s01-parse/dns-query.yaml");
     ParsedLine pl;
     ASSERT_TRUE(p.parse_line("Dec 10 17:00:00 host dnsmasq[812]: query[TXT] AbC.Example.COM. from 192.0.2.10", pl));
     Event e = dns_event_from_line(pl, "dns_log", 0);
@@ -345,8 +345,8 @@ TEST(DnsEvents, DnsmasqAndIsoLinesParse) {
 }
 
 TEST(DnsEvents, TunnelRuleCountsDistinctLongNamesPerSource) {
-    RuleEngine rules("rules.yaml");
-    LogParser p("parsers/s01-parse/dns-query.yaml");
+    RuleEngine rules("config/rules.yaml");
+    LogParser p("config/parsers/s01-parse/dns-query.yaml");
     auto feed = [&](const std::string& ip, const std::string& name, int sec) {
         ParsedLine pl;
         std::string line = "2026-12-10T23:14:" + std::string(sec < 10 ? "0" : "") + std::to_string(sec) +
@@ -364,7 +364,7 @@ TEST(DnsEvents, TunnelRuleCountsDistinctLongNamesPerSource) {
 }
 
 // ---------------- kernel-side: flood surge detector ----------------
-#include "../surge_detector.h"
+#include "surge_detector.h"
 
 TEST(SurgeDetector, LearnsTheUsualRateAndFlagsJumps) {
     SurgeDetector d({250, 4.0, 0.2, 30});
@@ -392,7 +392,7 @@ TEST(SurgeDetector, NothingDuringWarmup) {
 }
 
 TEST(KernelRules, KernelSignalsAlertOnlyAndAreSpoofable) {
-    RuleEngine rules("rules.yaml");
+    RuleEngine rules("config/rules.yaml");
     for (const char* name : {"PORT_SCAN", "ICMP_SWEEP", "SYN_FLOOD", "UDP_FLOOD", "TRAFFIC_SURGE"}) {
         bool found = false;
         for (const auto& r : rules.get_rules()) {
@@ -406,7 +406,7 @@ TEST(KernelRules, KernelSignalsAlertOnlyAndAreSpoofable) {
 }
 
 TEST(RuleOptions, DistributedFloodCountsPerPathAcrossSources) {
-    RuleEngine rules("rules.yaml");
+    RuleEngine rules("config/rules.yaml");
     std::size_t alerts = 0;
     // 60 sources, 6 requests each to the same page within 10 s: each source
     // is far under HTTP_FLOOD, the page is not
@@ -416,7 +416,7 @@ TEST(RuleOptions, DistributedFloodCountsPerPathAcrossSources) {
     }
     EXPECT_EQ(alerts, 1u);
     // a busy page at 40 requests per 10 s from many users never gets there
-    RuleEngine quiet("rules.yaml");
+    RuleEngine quiet("config/rules.yaml");
     std::size_t q = 0;
     for (int i = 0; i < 2000; i++) {
         Event e = ev("http_request", "192.0.2." + std::to_string(i % 200), T + i * 250, "", "", "/search", 200);
@@ -426,7 +426,7 @@ TEST(RuleOptions, DistributedFloodCountsPerPathAcrossSources) {
 }
 
 // ---------------- Phase D: addresses and ranges for the kernel maps ----------------
-#include "../addr_prefix.h"
+#include "addr_prefix.h"
 
 TEST(AddrPrefix, ParsesAndPrintsBothFamiliesAndRanges) {
     EXPECT_EQ(addrpfx::canonical("203.0.113.9"), "203.0.113.9");
@@ -455,7 +455,7 @@ TEST(AddrPrefix, KernelKeyLayout) {
 }
 
 TEST(KernelRules, SynAndUdpSurgesHaveSeparateCooldowns) {
-    RuleEngine rules("rules.yaml");
+    RuleEngine rules("config/rules.yaml");
     auto surge = [](const char* kind, int64_t t) {
         Event e;
         e.type = "traffic_surge"; e.src_ip = "198.19.209.7"; e.target = kind; e.event_time_ms = t; e.severity = 4;
@@ -468,7 +468,7 @@ TEST(KernelRules, SynAndUdpSurgesHaveSeparateCooldowns) {
 
 // ---------------- IPv6 through the user-space pipeline ----------------
 TEST(Ipv6Pipeline, SshNginxAndDnsLinesGiveCanonicalSources) {
-    LogParser ssh("parsers/s01-parse/ssh-auth.yaml");
+    LogParser ssh("config/parsers/s01-parse/ssh-auth.yaml");
     ParsedLine pl;
     ASSERT_TRUE(ssh.parse_line("2026-12-10T17:00:00+0000 host sshd[42]: Failed password for root from "
                                "2001:DB8:0:0::7 port 50122 ssh2",
@@ -481,7 +481,7 @@ TEST(Ipv6Pipeline, SshNginxAndDnsLinesGiveCanonicalSources) {
                                pl));
     EXPECT_EQ(event_from_typed_line(pl, "ssh_log", 0).src_ip, "198.51.100.4");
 
-    LogParser web("parsers/s01-parse/nginx-access.yaml");
+    LogParser web("config/parsers/s01-parse/nginx-access.yaml");
     ASSERT_TRUE(web.parse_line("2001:db8:0:1::20 - - [10/Dec/2026:17:09:34 +0000] \"GET /../../etc/passwd HTTP/1.1\" "
                                "404 0 \"-\" \"curl/8.0\"",
                                pl));
@@ -489,7 +489,7 @@ TEST(Ipv6Pipeline, SshNginxAndDnsLinesGiveCanonicalSources) {
     ASSERT_FALSE(events.empty());
     for (const auto& e : events) EXPECT_EQ(e.src_ip, "2001:db8:0:1::20");
 
-    LogParser dns("parsers/s01-parse/dns-query.yaml");
+    LogParser dns("config/parsers/s01-parse/dns-query.yaml");
     ASSERT_TRUE(dns.parse_line("2026-12-10T23:14:58+0530 query[16] a.example.net from 2001:db8::53#51347", pl));
     EXPECT_EQ(dns_event_from_line(pl, "dns_log", 0).src_ip, "2001:db8::53");
 }

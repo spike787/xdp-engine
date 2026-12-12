@@ -66,10 +66,10 @@ detection coverage and hardening:
   sweeps, SYN/UDP floods, whole-host surges.
 - **D1-D2** (#36, #37): IPv6 and address ranges everywhere, kernel-side
   block expiry, a per-CPU event budget
-  ([ADR-0014](docs/adr/0014-ipv6-and-ranges.md)).
+  ([ADR-0014](adr/0014-ipv6-and-ranges.md)).
 - **D3** (#38): every program runs as the `xdp-engine` user; systemd
   units and `install.sh`; `engine-cli` without `sudo`
-  ([ADR-0015](docs/adr/0015-service-user.md)).
+  ([ADR-0015](adr/0015-service-user.md)).
 - **D4** (#39): `bouncer-proxy` removed (both packet-layer bouncers now
   enforce IPv6); `bouncer-nft` rebuilds its table if anything flushes it.
 - **D5**: documentation brought up to date.
@@ -89,7 +89,7 @@ detection coverage and hardening:
   should be reported honestly, not hidden). Scenarios 7/9/10 (floods,
   spoofing) run only inside an isolated lab network, never against a
   real public IP. **Built and confirmed on real hardware** — see
-  [docs/testbench.md](docs/testbench.md). All 10 scenarios have measured
+  [docs/testbench.md](testbench.md). All 10 scenarios have measured
   results: 1/2/3/4/8 via log replay, 5/6/7/9/10 against a real interface
   in the isolated multi-host lab. Building this surfaced and closed two
   real detection gaps that predate it (`http_scanner` was a valid
@@ -118,7 +118,7 @@ everything except the actual kernel attach/enforcement path — that must be
 verified on a real box (VM or VPS) before being called done.
 
 This is a sharper trap than it sounds: see
-[docs/adr/0011-multihost-lab.md](docs/adr/0011-multihost-lab.md) for a
+[docs/adr/0011-multihost-lab.md](adr/0011-multihost-lab.md) for a
 concrete case where `bouncer-xdp` attached to a software veth interface
 with no reported error, pinned its maps correctly, and still never
 actually processed a single packet in one such sandbox - a clean attach
@@ -134,4 +134,4 @@ network namespace (e.g. via `ip netns exec`), mount bpffs fresh inside
 that same invocation first - `ip netns exec` gives every invocation its
 own mount namespace, and bpffs mounted in the default one doesn't carry
 over. `tools/multihost_lab.sh exec <namespace> <cmd>` does this; see
-[docs/multihost-lab.md](docs/multihost-lab.md).
+[docs/multihost-lab.md](multihost-lab.md).

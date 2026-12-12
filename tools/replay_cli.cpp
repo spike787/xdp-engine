@@ -16,10 +16,10 @@
 
 #include <nlohmann/json.hpp>
 
-#include "../http_classifier.h"
-#include "../log_parser.h"
-#include "../replay_core.h"
-#include "../rule_engine.h"
+#include "http_classifier.h"
+#include "log_parser.h"
+#include "replay_core.h"
+#include "rule_engine.h"
 
 namespace {
 

@@ -1,8 +1,8 @@
 # Architecture
 
 xdp-engine splits detection from enforcement (see
-[ADR-0001](docs/adr/0001-architecture.md) and
-[ADR-0002](docs/adr/0002-bouncer-xdp-separation.md)). `engine` decides what
+[ADR-0001](adr/0001-architecture.md) and
+[ADR-0002](adr/0002-bouncer-xdp-separation.md)). `engine` decides what
 to block and records the decision; `local-api` serves the current
 decisions over HTTP; a **bouncer** polls them and enforces them. Only a
 bouncer writes the block list. The engine writes only the allowlist (a
@@ -40,7 +40,7 @@ applied yet (`[pending]` or `[enforced]` in `engine-cli list`).
    for floods spread over many sources. IPv6 sources are tracked per
    `/64`. Findings reach the engine through a ring buffer, with a
    per-CPU, per-kind budget so a flood can't swamp it. See
-   [Detection internals](docs/detection.md).
+   [Detection internals](detection.md).
 2. **`engine` (C++20).** Tails the SSH, web and DNS logs (files or the
    journal), parses them through the staged parser pipeline, reads the
    kernel's findings, runs `rules.yaml` (threshold, distinct-count,
@@ -53,20 +53,20 @@ applied yet (`[pending]` or `[enforced]` in `engine-cli list`).
 3. **`local-api`.** Reads the database and serves `GET /decisions` to
    bouncers, `GET /export` for evidence and `GET /metrics` for Prometheus,
    with a bearer token and optional TLS/mTLS. See
-   [Local API](docs/local-api.md).
+   [Local API](local-api.md).
 4. **Bouncers.** `bouncer-xdp` keeps the kernel block list in step with
    `/decisions`, including each entry's expiry, so blocks lapse on time
    even when Local API is down. `bouncer-nft` is the alternative for hosts
    without XDP: two nftables sets with a drop rule each, rebuilt if
    anything flushes them. Run one of them per host. See
-   [Enforcement](docs/enforcement.md).
+   [Enforcement](enforcement.md).
 5. **Dashboard (Python/Flask).** Reads the same database and shows health,
    live events, metrics and active blocks. It cannot change anything.
 
 ## Addresses
 
 Everything handles IPv4 and IPv6, as single addresses or ranges
-([ADR-0014](docs/adr/0014-ipv6-and-ranges.md)). The kernel stores 16-byte
+([ADR-0014](adr/0014-ipv6-and-ranges.md)). The kernel stores 16-byte
 addresses, with IPv4 as `::ffff:a.b.c.d`. User space uses one canonical
 text form (`addr_prefix.h`), so the same client logged two ways is one
 key.
@@ -74,7 +74,7 @@ key.
 ## Privileges
 
 Installed as services (`install.sh`, `deploy/systemd/`), every program
-runs as the `xdp-engine` user ([ADR-0015](docs/adr/0015-service-user.md)).
+runs as the `xdp-engine` user ([ADR-0015](adr/0015-service-user.md)).
 `local-api` never runs as root. `bouncer-xdp` and `engine` start as root
 only for setup (load XDP; open the maps and create the socket), then
 switch user. Afterwards `bouncer-xdp` holds no capabilities, `bouncer-nft`

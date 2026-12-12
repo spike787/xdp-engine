@@ -52,7 +52,7 @@ real `rules.yaml`).
 
 Run via `./testbench/run_log_scenarios.sh`, which regenerates the log
 fixtures (`testbench/generate_logs.sh`) and feeds each through
-`tools/replay-cli` — pure userspace, the exact `LogParser` →
+`build/replay-cli` — pure userspace, the exact `LogParser` →
 `HttpClassifier` → `RuleEngine` path the live `engine` uses, no root or
 kernel involved:
 
@@ -139,7 +139,7 @@ per-source-IP keyed, same as `scan_state`/`icmp_state`/`blocked_ips`/
 across many spoofed sources should evade it by staying under each
 source's individual threshold. In this run, all 8 spoofed sources
 (`203.0.113.11`–`.18`) individually tripped `[FLOOD] SYN rate limit
-exceeded` and got dropped — `tools/bench_flood`'s raw-socket generator
+exceeded` and got dropped — `build/bench_flood`'s raw-socket generator
 produces several million packets/sec *per thread*, so even split 8 ways
 each spoofed source's share still landed far above the 200/s per-IP
 threshold. The limiter held up fine against this particular flood shape;

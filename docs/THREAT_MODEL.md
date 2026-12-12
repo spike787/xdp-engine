@@ -39,7 +39,7 @@ who is a member of the `xdp-engine` group.
    otherwise, and refuses to listen beyond loopback without a token;
    without one on loopback it runs unauthenticated and warns. TLS and mTLS
    are optional
-   ([ADR-0012](docs/adr/0012-tls-local-api.md)). It only reads the
+   ([ADR-0012](adr/0012-tls-local-api.md)). It only reads the
    database.
 5. **Enforcement state.** Only the bouncer writes the block list. The
    engine writes the allowlist and detection limits but never blocks
@@ -56,10 +56,10 @@ who is a member of the `xdp-engine` group.
   `CAP_NET_ADMIN`, `engine` only `CAP_DAC_READ_SEARCH` (read logs, change
   nothing). The systemd units add capability bounding sets and a
   read-only file system apart from each program's data
-  ([ADR-0015](docs/adr/0015-service-user.md)).
+  ([ADR-0015](adr/0015-service-user.md)).
 - **Validated addresses.** Every address from a log line, a command or
   Local API is parsed into one canonical form, IPv4 or IPv6, before use;
-  anything else is rejected ([ADR-0014](docs/adr/0014-ipv6-and-ranges.md)).
+  anything else is rejected ([ADR-0014](adr/0014-ipv6-and-ranges.md)).
 - **Allowlist wins.** Loopback, the host's own addresses (both families),
   the default gateways and `--allow` entries are allow-listed in the
   kernel, and a manual block overlapping the allowlist is refused.

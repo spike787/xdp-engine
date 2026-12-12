@@ -5,10 +5,10 @@
 #include <unistd.h>
 #include <fstream>
 #include <memory>
-#include "../config_check.h"
-#include "../log_parser.h"
-#include "../playbook_runner.h"
-#include "../rule_engine.h"
+#include "config_check.h"
+#include "log_parser.h"
+#include "playbook_runner.h"
+#include "rule_engine.h"
 
 namespace {
 std::string write_tmp(const std::string& name, const std::string& body) {
@@ -107,8 +107,8 @@ TEST(ConfigTruth, ApprovedBlockUsesTheLadderAndCountsTheOffense) {
 
 // ---------- F38: validation ----------
 TEST(ConfigValidation, RepoConfigIsClean) {
-    RuleEngine rules("rules.yaml");
-    PlaybookRunner pb("playbooks.yaml", "/dev/null", "/dev/null", nullptr, nullptr, nullptr, nullptr, nullptr);
+    RuleEngine rules("config/rules.yaml");
+    PlaybookRunner pb("config/playbooks.yaml", "/dev/null", "/dev/null", nullptr, nullptr, nullptr, nullptr, nullptr);
     auto report = cross_check_config(rules, pb);
     EXPECT_TRUE(report.errors.empty()) << report.errors.front();
     EXPECT_TRUE(report.warnings.empty());
@@ -164,7 +164,7 @@ TEST(ConfigValidation, CrossCheckCatchesRulesThatWouldNeverBlock) {
 }
 
 TEST(ConfigValidation, ParserEventTypesAreKnownToRules) {
-    LogParser ssh("parsers/s01-parse/ssh-auth.yaml");
+    LogParser ssh("config/parsers/s01-parse/ssh-auth.yaml");
     const auto& known = known_event_types();
     for (const auto& t : ssh.emit_types()) {
         EXPECT_NE(std::find(known.begin(), known.end(), t), known.end()) << t;

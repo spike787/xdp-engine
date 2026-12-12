@@ -6,7 +6,7 @@
 #include <fstream>
 #include <memory>
 #include <unistd.h>
-#include "../playbook_runner.h"
+#include "playbook_runner.h"
 
 namespace {
 

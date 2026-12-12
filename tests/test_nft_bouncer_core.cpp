@@ -7,7 +7,7 @@
 // without a real BPF map.
 #include <gtest/gtest.h>
 
-#include "../nft_bouncer_core.h"
+#include "nft_bouncer_core.h"
 
 using Set = std::unordered_set<std::string>;
 

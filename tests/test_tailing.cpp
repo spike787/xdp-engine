@@ -9,9 +9,9 @@
 #include <fstream>
 #include <thread>
 #include <vector>
-#include "../journal_tailer.h"
-#include "../log_parser.h"
-#include "../log_tailer.h"
+#include "journal_tailer.h"
+#include "log_parser.h"
+#include "log_tailer.h"
 
 namespace fs = std::filesystem;
 
@@ -135,7 +135,7 @@ TEST(JournalTailer, EntryBecomesAParsableSshdLine) {
         line, cursor));
     EXPECT_EQ(cursor, "s=abc;i=1");
     EXPECT_EQ(line, "2026-12-09T17:54:18.123Z web1 sshd[4242]: Failed password for invalid user admin from 203.0.113.9 port 4000 ssh2");
-    LogParser p("parsers/s01-parse/ssh-auth.yaml");
+    LogParser p("config/parsers/s01-parse/ssh-auth.yaml");
     ParsedLine r;
     ASSERT_TRUE(p.parse_line(line, r));
     EXPECT_EQ(r.emit_type, "ssh_failed");

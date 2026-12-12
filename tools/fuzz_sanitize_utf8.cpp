@@ -16,7 +16,7 @@
 #include <string>
 #include <string_view>
 
-#include "../text_util.h"
+#include "text_util.h"
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     std::string_view input(reinterpret_cast<const char*>(data), size);

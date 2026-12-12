@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 # run_log_scenarios.sh - runs the log-replay half of the attack testbench
-# (ROADMAP.md Phase 4) through tools/replay-cli, entirely in userspace -
+# (ROADMAP.md Phase 4) through build/replay-cli, entirely in userspace -
 # no root, no kernel, no BPF/XDP, so this runs anywhere including this
 # agent's own sandbox. See testbench/lab_scenarios/ for the other half
 # (port scan, scan-then-brute, SYN flood, ICMP sweep, spoofed flood),
@@ -11,10 +11,10 @@
 set -u
 
 ROOT="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
-REPLAY_CLI="$ROOT/tools/replay-cli"
-RULES="$ROOT/rules.yaml"
-SSH_PARSER="$ROOT/parsers/s01-parse/ssh-auth.yaml"
-HTTP_PARSER="$ROOT/parsers/s01-parse/nginx-access.yaml"
+REPLAY_CLI="$ROOT/build/replay-cli"
+RULES="$ROOT/config/rules.yaml"
+SSH_PARSER="$ROOT/config/parsers/s01-parse/ssh-auth.yaml"
+HTTP_PARSER="$ROOT/config/parsers/s01-parse/nginx-access.yaml"
 LOG_DIR="$(dirname "$0")/logs"
 
 if [ ! -x "$REPLAY_CLI" ]; then

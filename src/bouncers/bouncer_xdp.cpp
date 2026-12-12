@@ -263,6 +263,18 @@ std::uint64_t mono_now_ns() {
 // --- cleanup subcommand --------------------------------------------------
 
 int run_cleanup(const std::string& iface) {
+    // All bouncer-xdp runs share one pin folder. If its link is attached to
+    // another interface (the installed service on wlp8s0 while the demo
+    // cleans up lo, say), it isn't ours to remove.
+    const long pinned_if = pinned_link_ifindex();
+    const long want_if = static_cast<long>(if_nametoindex(iface.c_str()));
+    if (pinned_if > 0 && want_if > 0 && pinned_if != want_if) {
+        char other[IF_NAMESIZE] = "?";
+        if_indextoname(static_cast<unsigned>(pinned_if), other);
+        std::cerr << "The XDP program pinned under " << XDP_ENGINE_PIN_DIR << " is attached to " << other
+                  << ", not " << iface << ": leaving it alone. To remove it: cleanup " << other << "\n";
+        return 1;
+    }
     // The program is attached through a pinned bpf_link: detach the link
     // itself (review F30). bpf_xdp_detach() can't remove a link-based
     // attachment and is only the fallback for an old netlink attachment.

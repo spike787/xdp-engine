@@ -11,6 +11,7 @@
 #include "event.h"
 #include "rule_engine.h"
 #include "log_parser.h"
+#include "paths.h"
 #include "http_classifier.h"
 
 class HttpDetector {
@@ -37,7 +38,7 @@ private:
     // Envelope parsing (ip/path/user_agent extraction) moved to
     // parsers/s01-parse/nginx-access.yaml, loaded through LogParser - see
     // docs/adr/0003-staged-parser-pipeline.md.
-    LogParser parser_{"parsers/s01-parse/nginx-access.yaml"};
+    LogParser parser_{paths::config("parsers/s01-parse/nginx-access.yaml")};
 
     // Classification of the extracted path/user_agent against rules.yaml's
     // http_traversal/http_sqli/http_scanner pattern lists - pulled out into

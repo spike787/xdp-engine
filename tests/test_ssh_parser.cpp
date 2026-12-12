@@ -10,14 +10,14 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
-#include "../log_parser.h"
-#include "../log_tailer.h"
-#include "../text_util.h"
+#include "log_parser.h"
+#include "log_tailer.h"
+#include "text_util.h"
 
 namespace {
 
 bool parse_ssh(const std::string& line, std::unordered_map<std::string, std::string>& f) {
-    static LogParser parser("parsers/s01-parse/ssh-auth.yaml");
+    static LogParser parser("config/parsers/s01-parse/ssh-auth.yaml");
     return parser.parse(line, f);
 }
 
@@ -66,7 +66,7 @@ TEST(SshParserTest, FakeFailureEmbeddedInAnotherMessageIsIgnored) {
     // name here smuggles in a complete fake "Failed password" record. It must
     // be read as what it is - an invalid-user record from the real source -
     // never as a failed login from 8.8.8.8.
-    static LogParser parser("parsers/s01-parse/ssh-auth.yaml");
+    static LogParser parser("config/parsers/s01-parse/ssh-auth.yaml");
     ParsedLine p;
     ASSERT_TRUE(parser.parse_line(
         "Nov 29 10:00:00 host sshd[1]: Invalid user Failed password for root from 8.8.8.8 port 1 ssh2 from 203.0.113.50 port 40000", p));

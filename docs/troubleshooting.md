@@ -15,13 +15,13 @@
 **The engine says "bouncer-xdp is not attached"**
 - The engine runs on top of `bouncer-xdp`'s pinned maps and waits up to
   20 s for them. Start the bouncer first (`sudo systemctl start
-  xdp-engine-bouncer`, or `sudo ./bouncer-xdp <iface>`).
+  xdp-engine-bouncer`, or `sudo ./build/bouncer-xdp <iface>`).
 
 **"bouncer-xdp is attached to lo, not wlp8s0" (or similar)**
 - Something else, usually the demo (`testbench/run_demo.sh`), left the
   XDP program on another interface; all runs share one pin folder.
   Stop it (`sudo ./testbench/run_demo.sh stop`), then
-  `sudo ./bouncer-xdp cleanup lo`, then start the bouncer again.
+  `sudo ./build/bouncer-xdp cleanup lo`, then start the bouncer again.
 
 **`local-api`: "cannot listen on 127.0.0.1:8088"**
 - Another program, often an older `local-api`, holds the port. Find it
@@ -50,7 +50,7 @@
 **How do I detach XDP completely?**
 - As a service: `sudo systemctl stop xdp-engine xdp-engine-bouncer`
   (stopping the bouncer detaches it). By hand:
-  `sudo ./bouncer-xdp cleanup <iface>`. A crash on its own detaches
+  `sudo ./build/bouncer-xdp cleanup <iface>`. A crash on its own detaches
   nothing; that's the point of pinning. If the binary is unavailable:
   `sudo ip link set dev <iface> xdp off` and
   `sudo rm -rf /sys/fs/bpf/xdp_engine`.
