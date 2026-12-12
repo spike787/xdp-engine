@@ -1,84 +1,83 @@
 <!DOCTYPE html>
 <!-- SPDX-License-Identifier: MIT -->
 <!-- The xdp-engine dashboard, served by local-api at /ui/ (read-only).
-     Add ?view=wall for the big-screen version. -->
+     Add ?view=wall for the big-screen version. Font: IBM Plex Mono
+     (fonts/, SIL Open Font License 1.1). -->
 <html lang="en">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>xdp-engine</title>
+    <link rel="preload" href="fonts/ibm-plex-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="app.css">
     <script src="app.js" defer></script>
 </head>
 <body>
-    <header class="top">
-        <div class="status">
-            <p class="status-line" id="status-line">Connecting…</p>
-        </div>
-        <nav class="top-links">
+    <header class="statusbar">
+        <p class="status-line" id="status-line">connecting…</p>
+        <nav class="bar-right">
             <span class="updated" id="status-sub"></span>
-            <a id="view-switch" href="?view=wall">Big screen</a>
-            <button type="button" id="sign-out" hidden>Sign out</button>
+            <a id="view-switch" href="?view=wall"><kbd>w</kbd>big screen</a>
+            <button type="button" id="sign-out" hidden>sign out</button>
         </nav>
     </header>
 
     <div class="notice" id="notice" role="alert" hidden></div>
 
-    <section class="strip-block" aria-labelledby="strip-title">
-        <div class="strip-head">
-            <h2 id="strip-title">Last hour</h2>
-            <ul class="legend" aria-label="Severity colours">
-                <li><span class="swatch sev-critical"></span>Critical</li>
-                <li><span class="swatch sev-high"></span>High</li>
-                <li><span class="swatch sev-medium"></span>Medium</li>
-                <li><span class="swatch sev-low"></span>Low</li>
-            </ul>
-        </div>
+    <section class="pane strip-pane" aria-labelledby="strip-title">
+        <h2 class="pane-title" id="strip-title">last hour</h2>
+        <ul class="pane-tools legend" aria-label="Severity colours">
+            <li><span class="swatch sev-critical"></span>critical</li>
+            <li><span class="swatch sev-high"></span>high</li>
+            <li><span class="swatch sev-medium"></span>medium</li>
+            <li><span class="swatch sev-low"></span>low</li>
+        </ul>
         <svg id="strip" class="strip" role="img" aria-label="Alerts per minute over the last hour"
              viewBox="0 0 600 64" preserveAspectRatio="none"></svg>
-        <div class="strip-axis"><span>−60 min</span><span>−30</span><span>now</span></div>
+        <div class="strip-axis"><span>-60m</span><span>-30m</span><span>now</span></div>
     </section>
 
     <main class="grid">
-        <section class="feed" aria-labelledby="feed-title">
-            <div class="feed-head">
-                <h2 id="feed-title">Activity</h2>
+        <section class="pane feed" aria-labelledby="feed-title">
+            <h2 class="pane-title" id="feed-title">activity</h2>
+            <div class="pane-tools feed-tools">
                 <div class="filters" role="group" aria-label="Show">
-                    <button type="button" data-filter="alert" aria-pressed="true">Alerts</button>
-                    <button type="button" data-filter="event" aria-pressed="false">Events</button>
-                    <button type="button" data-filter="system" aria-pressed="false">Engine</button>
-                    <button type="button" data-filter="all" aria-pressed="false">All</button>
+                    <button type="button" data-filter="alert" aria-pressed="true"><kbd>1</kbd>alerts</button>
+                    <button type="button" data-filter="event" aria-pressed="false"><kbd>2</kbd>events</button>
+                    <button type="button" data-filter="system" aria-pressed="false"><kbd>3</kbd>engine</button>
+                    <button type="button" data-filter="all" aria-pressed="false"><kbd>4</kbd>all</button>
                 </div>
-                <input type="search" id="search" placeholder="Filter" aria-label="Filter by address or type">
-                <button type="button" id="pause" aria-pressed="false">Pause</button>
+                <label class="search"><kbd>/</kbd><input type="search" id="search" placeholder="filter" aria-label="Filter by address or type"></label>
+                <button type="button" id="pause" aria-pressed="false"><kbd>p</kbd><span id="pause-label">pause</span></button>
             </div>
             <ol class="feed-list" id="feed"></ol>
-            <p class="empty" id="feed-empty" hidden>Nothing yet.</p>
+            <p class="empty" id="feed-empty" hidden>nothing yet</p>
         </section>
 
         <aside class="side">
-            <section aria-labelledby="blocks-title">
-                <h2 id="blocks-title">Blocked</h2>
+            <section class="pane" aria-labelledby="blocks-title">
+                <h2 class="pane-title" id="blocks-title">blocked</h2>
                 <ul class="blocks" id="blocks"></ul>
-                <p class="empty" id="blocks-empty" hidden>None.</p>
+                <p class="empty" id="blocks-empty" hidden>none</p>
             </section>
 
-            <section aria-labelledby="sources-title" class="tops">
+            <section class="pane tops" aria-labelledby="sources-title">
+                <h2 class="pane-title" id="sources-title">top 24h</h2>
                 <div>
-                    <h2 id="sources-title">Top sources <span class="hint">24h</span></h2>
+                    <h3>sources</h3>
                     <ol class="ranks" id="sources"></ol>
                 </div>
                 <div>
-                    <h2>Top rules <span class="hint">24h</span></h2>
+                    <h3>rules</h3>
                     <ol class="ranks" id="rules"></ol>
                 </div>
-                <p class="empty" id="ranks-empty" hidden>None.</p>
+                <p class="empty" id="ranks-empty" hidden>none</p>
             </section>
 
-            <section aria-labelledby="engine-title" class="engine">
-                <h2 id="engine-title">Engine</h2>
+            <section class="pane engine" aria-labelledby="engine-title">
+                <h2 class="pane-title" id="engine-title">engine</h2>
                 <svg id="spark" class="spark" role="img" aria-label="Packets dropped per second, last 10 minutes"
-                     viewBox="0 0 300 48" preserveAspectRatio="none"></svg>
+                     viewBox="0 0 300 48" preserveAspectRatio="none" hidden></svg>
                 <dl class="facts" id="facts"></dl>
                 <div class="protocols" id="protocols" role="img" aria-label="Packets by protocol"></div>
                 <p class="hint" id="proto-label"></p>
@@ -87,19 +86,21 @@
     </main>
 
     <dialog id="detail" aria-labelledby="detail-title">
-        <form method="dialog" class="detail-close"><button type="submit">Close</button></form>
+        <form method="dialog" class="detail-close"><button type="submit"><kbd>esc</kbd>close</button></form>
         <div id="detail-body"></div>
     </dialog>
 
     <dialog id="signin" aria-labelledby="signin-title">
         <form id="signin-form">
-            <h2 id="signin-title">Sign in</h2>
-            <p class="hint"><code>LOCAL_API_TOKEN</code> in <code>/etc/xdp-engine/xdp-engine.env</code></p>
-            <label for="token">Token</label>
-            <input type="password" id="token" autocomplete="current-password" required>
-            <label class="check"><input type="checkbox" id="remember"> Remember on this browser</label>
-            <p class="error" id="signin-error" hidden>Wrong token.</p>
-            <button type="submit">Sign in</button>
+            <h2 id="signin-title">sign in</h2>
+            <p class="hint">LOCAL_API_TOKEN in /etc/xdp-engine/xdp-engine.env</p>
+            <div class="prompt-row">
+                <label class="prompt" for="token">token&gt;</label>
+                <input type="password" id="token" autocomplete="current-password" required>
+            </div>
+            <label class="check"><input type="checkbox" id="remember"> remember on this browser</label>
+            <p class="error" id="signin-error" hidden>wrong token</p>
+            <button type="submit">sign in</button>
         </form>
     </dialog>
 </body>
