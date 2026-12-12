@@ -117,6 +117,13 @@ C++20 program: `engine`, `engine-cli`, `local-api`, the two bouncers
 needed; run as root, they also test switching users). `make clean`
 removes `build/`.
 
+`make` uses every CPU core, and compiles each source file once into
+`build/obj/`. After an edit, only the changed files (and the files that
+include a changed header) are compiled again, so `make && make test`
+takes seconds. Optional: install `ccache` (`sudo dnf install ccache` /
+`sudo apt install ccache`), and even a build after `make clean` reuses
+everything that didn't change.
+
 More tests (each pull request runs all of them on GitHub):
 
 | Command | What it checks |
