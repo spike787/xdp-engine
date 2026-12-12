@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: MIT
+#include "commands.h"
+
+#include <algorithm>
+#include <chrono>
+#include <ctime>
+#include <fstream>
+#include <sstream>
+#include <vector>
+
+#include "addr_prefix.h"
+#include "engine_log.h"
+
+void CommandHandler::handle(const std::string& line, const Reply& out) {
+    std::istringstream iss{line};
+    std::string cmd, arg, arg2;
+    iss >> cmd >> arg >> arg2;
+
+    if (cmd == "quit") {
+        running_ = false;
+        out("shutting down engine");
+    } else if (cmd == "mode") {
+        if (arg == "enforce") set_mode(true, out);
+        else if (arg == "detect") set_mode(false, out);
+        else if (arg == "show" || arg.empty()) out(std::string("Current mode: ") + (enforce_mode_ ? "ENFORCE" : "DETECT"));
+        else out("Usage: mode [detect|enforce|show]");
+    } else if (cmd == "enforce") {
+        set_mode(true, out);
+    } else if (cmd == "detect") {
+        set_mode(false, out);
+    } else if (cmd == "allow") {
+        if (!addrpfx::parse(arg)) out("invalid address or range (e.g. 1.2.3.4, 10.0.0.0/8, 2001:db8::/48)");
+        else if (blocklist_.allow_entry(arg)) out("allowed " + *addrpfx::canonical(arg));
+        else out("failed to allow " + arg);
+    } else if (cmd == "unallow") {
+        if (!addrpfx::parse(arg)) out("invalid address or range");
+        else if (blocklist_.unallow_entry(arg)) out("unallowed " + *addrpfx::canonical(arg));
+        else out("failed to unallow " + arg + " (not in the allowlist exactly as given?)");
+    } else if (cmd == "alerts") {
+        storage_.print_last_alerts(10, out);
+    } else if (cmd == "export") {
+        export_csv(arg.empty() ? "events" : arg, arg2, out);
+    } else if (cmd == "list") {
+        blocklist_.print_blocked(out);
+    } else if (cmd == "stats") {
+        blocklist_.print_stats(out);
+    } else if (cmd == "block" || cmd == "unblock") {
+        if (!addrpfx::parse(arg)) {
+            out("invalid address or range (e.g. 1.2.3.4, 10.0.0.0/24, 2001:db8::1, 2001:db8::/64)");
+        } else if (cmd == "block") {
+            try {
+                int seconds = arg2.empty() ? 600 : std::stoi(arg2);
+                out(blocklist_.block(arg, "manual", std::chrono::seconds(seconds), false, true) ? "ok"
+                                                                                              : "refused (see log)");
+            } catch (...) {
+                out("error: invalid ttl");
+            }
+        } else {
+            blocklist_.unblock(arg);
+            out("ok");
+        }
+    } else if (cmd == "approve" || cmd == "deny") {
+        try {
+            int id = std::stoi(arg);
+            if (cmd == "approve") runner_.approve(id);
+            else runner_.deny(id);
+            out("ok");
+        } catch (...) {
+            out("error: invalid approval id");
+        }
+    } else if (!cmd.empty()) {
+        out("unknown command");
+    }
+}
+
+// Records the switch (actions table and a metrics row, which is what the
+// dashboard's mode badge reads) and answers.
+void CommandHandler::set_mode(bool enforce, const Reply& out) {
+    const char* name = enforce ? "ENFORCE" : "DETECT";
+    enforce_mode_ = enforce;
+    storage_.insert_action({get_iso_time_str(), "", "mode_change", name});
+    auto [d, p, t, u, ic, o] = blocklist_.get_stats();
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    storage_.insert_metrics(ts.tv_sec, d, p, t, u, ic, o, syn_limit_ ? syn_limit_() : 0, name);
+    out(std::string("Mode switched to: ") + name);
+}
+
+// Writes the whole database's events and/or alerts as CSV (local-api's
+// GET /export takes a time range). A relative prefix goes under /tmp:
+// the engine may hold no capabilities and run as a user who can't write
+// the current folder, and /tmp is writable by anyone.
+void CommandHandler::export_csv(const std::string& type, const std::string& prefix_arg, const Reply& out) {
+    if (type != "events" && type != "alerts" && type != "all") {
+        out("Usage: export [events|alerts|all] [output-prefix]");
+        return;
+    }
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    char tag[32];
+    strftime(tag, sizeof(tag), "%Y%m%d_%H%M%S", gmtime(&ts.tv_sec));
+    std::string prefix = prefix_arg.empty() ? (std::string("export_") + tag) : prefix_arg;
+    if (!prefix.empty() && prefix.front() != '/') prefix = "/tmp/" + prefix;
+
+    auto write_one = [&](const std::string& kind) -> std::string {
+        std::string csv = (kind == "alerts") ? storage_.export_alerts("csv", "", "") : storage_.export_events("csv", "", "");
+        std::string filename = prefix + "_" + kind + ".csv";
+        std::ofstream f(filename, std::ios::binary | std::ios::trunc);
+        if (!f) return "FAILED to write " + filename;
+        f << csv;
+        f.close();
+        long rows = std::count(csv.begin(), csv.end(), '\n');
+        if (rows > 0) rows -= 1;  // header line
+        return filename + " (" + std::to_string(rows) + " rows)";
+    };
+
+    std::vector<std::string> written;
+    if (type == "events" || type == "all") written.push_back(write_one("events"));
+    if (type == "alerts" || type == "all") written.push_back(write_one("alerts"));
+    std::string msg = "exported ";
+    for (std::size_t i = 0; i < written.size(); ++i) {
+        if (i) msg += ", ";
+        msg += written[i];
+    }
+    out(msg);
+}

@@ -24,9 +24,9 @@ const std::vector<std::string>& known_event_types() {
         "http_anomaly",
         // dns_events.h, one per DNS query (not stored)
         "dns_query",
-        // XDP ring buffer (engine.cpp)
+        // XDP ring buffer (kernel_events.cpp)
         "port_scan", "icmp_seen", "icmp_sweep", "udp_flood", "rate_limit_exceeded", "xdp_drop",
-        // engine.cpp surge poller: total SYN/UDP rate jumped (many sources)
+        // kernel_events.cpp SurgeMonitor: total SYN/UDP rate jumped (many sources)
         "traffic_surge",
     };
     return types;

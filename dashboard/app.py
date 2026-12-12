@@ -55,7 +55,7 @@ def api_summary():
         # Active blocks, straight from the decisions table - the same
         # source of truth bouncer-xdp polls via Local API's /decisions.
         # This used to be estimated from alerts/actions rows instead, which
-        # missed two cases: a manual `block <ip>` (engine.cpp) never writes
+        # missed two cases: a manual `block <ip>` (engine-cli) never writes
         # an alerts row at all, so it never counted as active here even
         # though it's actively enforced; and `unblock <ip>` only records an
         # "unblock" row in decisions, never an "unblocked" row in actions

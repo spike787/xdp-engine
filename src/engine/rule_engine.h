@@ -148,7 +148,7 @@ private:
     void sweep_locked(int64_t now_ms);
 
     // process() is called concurrently from the SSH-watcher, HTTP-watcher,
-    // and XDP ring-buffer-poller threads (see engine.cpp's on_event); one
+    // and XDP ring-buffer-poller threads (see event_sink.cpp); one
     // mutex guards all mutable state. rules_ is only written in the
     // constructor, before any of those threads start.
     std::mutex mutex_;

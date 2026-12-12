@@ -28,7 +28,7 @@
 # found and fixed in the process, both specific to loopback (neither
 # applies to the multi-host lab, where the attacker already has its own
 # real IP):
-# (1) engine.cpp hardcodes 127.0.0.1 into the kernel allowlist
+# (1) the engine hardcodes 127.0.0.1 into the kernel allowlist
 # (self-lockout protection), checked BEFORE the port-scan/rate-limit/
 # ICMP-sweep detectors - since attacker and target are both 127.0.0.1 on
 # loopback, scenarios 5/6/7/9 never reached those detectors at all until
@@ -78,7 +78,7 @@ TARGET=127.0.0.1
 IFACE=lo
 TOKEN=demo-secret
 LAPI_URL="http://127.0.0.1:8088"
-# engine.cpp hardcodes 127.0.0.1 into the kernel allowlist (self-lockout
+# the engine hardcodes 127.0.0.1 into the kernel allowlist (self-lockout
 # protection), and the XDP program checks that allowlist BEFORE the
 # port-scan/rate-limit/ICMP-sweep detectors run - so a same-host scan
 # against 127.0.0.1 is always let through, never reaching scan_state at
@@ -200,7 +200,7 @@ start() {
     echo $! > "$RUN_DIR/bouncer-xdp.pid"
 
     # Check the kernel's own authoritative state (the bpffs pin - same
-    # check engine.cpp's own preflight uses) instead of grepping
+    # check the engine's own preflight uses) instead of grepping
     # bouncer-xdp's stdout: that log is only flushed when the file
     # buffer fills or the process exits unless forced line-buffered
     # (stdbuf above does that too, but polling the pin avoids any

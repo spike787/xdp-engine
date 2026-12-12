@@ -113,7 +113,7 @@ TEST(PrometheusMetricsTest, DetectModeSetsOnlyDetectGaugeToOne) {
 }
 
 TEST(PrometheusMetricsTest, UnknownModeSetsBothGaugesToZero) {
-    // e.g. the one-shot "OFFLINE" row engine.cpp writes at shutdown -
+    // e.g. the one-shot "OFFLINE" row the engine writes at shutdown -
     // neither enforce nor detect is "currently active" in that state.
     MetricsSummary m;
     m.packets.has_data = true;

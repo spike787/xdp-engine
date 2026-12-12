@@ -63,6 +63,27 @@ applied yet (`[pending]` or `[enforced]` in `engine-cli list`).
 5. **Dashboard (Python/Flask).** Reads the same database and shows health,
    live events, metrics and active blocks. It cannot change anything.
 
+## The engine's source files
+
+`src/engine/main.cpp` is the entry point and reads as the start-up
+sequence: options, checks, setup as root, switch user, start readers and
+monitors, answer commands until stopped. Each step lives in its own file:
+
+| File | What it does |
+|---|---|
+| `options.cpp` | command line |
+| `preflight.cpp` | start-up checks (PASS/WARN/FAIL), waiting for bouncer-xdp, the banner |
+| `host_info.cpp` | own addresses, gateways, never-block discovery |
+| `xdp_maps.cpp` | opening bouncer-xdp's pinned maps |
+| `blocklist.cpp` | block decisions and the kernel allowlist |
+| `event_sink.cpp` | for every event: log, store, run rules and playbooks |
+| `log_detectors.h`, `http_detector.cpp` | SSH and DNS log readers; the web log reader |
+| `kernel_events.cpp` | ring-buffer events, surge and metrics monitors |
+| `commands.cpp` | `engine-cli` commands |
+| `control.cpp` | the control socket and the console |
+| `rule_engine.cpp`, `playbook_runner.cpp`, `ban_guard.h` | rules, responses, spoofing safeguards |
+| `check_config.cpp` | `engine --check-config` |
+
 ## Addresses
 
 Everything handles IPv4 and IPv6, as single addresses or ranges

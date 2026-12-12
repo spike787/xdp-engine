@@ -114,7 +114,7 @@ public:
     // --- Local API support: Prometheus metrics (ROADMAP.md phase 3) ---
 
     // Gathers the plain data GET /metrics needs: the most recent packet-
-    // counter row engine.cpp's metrics_poller wrote (see
+    // counter row the engine's MetricsMonitor (kernel_events.cpp) wrote (see
     // PacketMetricsSnapshot's own doc comment for why "no row yet" is
     // tracked explicitly rather than defaulted to zero), plus lifetime
     // alert/event counts and the current active-decision count. Formatting

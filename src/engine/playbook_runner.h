@@ -71,7 +71,7 @@ private:
     BanGuard guard_;
 
     // execute() is called concurrently from the SSH-watcher, HTTP-watcher,
-    // and XDP ring-buffer-poller threads (see engine.cpp's on_event), and it
+    // and XDP ring-buffer-poller threads (see event_sink.cpp), and it
     // reads/writes last_run_ and recent_blocks_ with no synchronization of
     // its own. This guards the whole body of execute() - it is distinct
     // from approval_mutex_ (which only protects pending_approvals_, and is

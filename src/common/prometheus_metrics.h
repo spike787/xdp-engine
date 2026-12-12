@@ -16,10 +16,10 @@
 #include <sstream>
 #include <string>
 
-// A snapshot of the most recent row engine.cpp's metrics_poller wrote to
+// A snapshot of the most recent row the engine's MetricsMonitor (kernel_events.cpp) wrote to
 // the 'metrics' table: packet counters maintained per-CPU inside the
 // kernel and summed cumulatively since bouncer-xdp last attached fresh
-// (see XdpEngine::get_stats() in engine.cpp) - genuine monotonic
+// (see BlockList::get_stats() in blocklist.cpp) - genuine monotonic
 // Prometheus-counter semantics, not a per-interval delta.
 //
 // has_data is false when the table has no rows at all yet (engine has
@@ -94,7 +94,7 @@ inline std::string format_prometheus_metrics(const MetricsSummary& m) {
     // is emitted every scrape (0 or 1), not just the current one, so a
     // dashboard or alert rule can reference a state that isn't active
     // right now without needing `absent()` tricks. Only the two states
-    // engine.cpp actually sets during normal operation (ENFORCE/DETECT)
+    // the engine actually sets during normal operation (ENFORCE/DETECT)
     // are enumerated here; anything else (e.g. the one-shot "OFFLINE" row
     // written at shutdown) reads as neither, which is correct - the
     // engine isn't actively enforcing or detecting in that state.
@@ -107,7 +107,7 @@ inline std::string format_prometheus_metrics(const MetricsSummary& m) {
         << "xdp_engine_mode{mode=\"enforce\"} " << (mode_lower == "enforce" ? 1 : 0) << "\n"
         << "xdp_engine_mode{mode=\"detect\"} " << (mode_lower == "detect" ? 1 : 0) << "\n";
 
-    out << "# HELP xdp_engine_last_metrics_timestamp_seconds Unix timestamp of the most recent packet-counter sample engine.cpp wrote.\n"
+    out << "# HELP xdp_engine_last_metrics_timestamp_seconds Unix timestamp of the most recent packet-counter sample the engine wrote.\n"
         << "# TYPE xdp_engine_last_metrics_timestamp_seconds gauge\n"
         << "xdp_engine_last_metrics_timestamp_seconds " << p.ts << "\n";
 

@@ -2,6 +2,10 @@
 #ifndef COMMON_H
 #define COMMON_H
 
+// __u32/__u64: shared by the BPF program and user space, so this header
+// brings them itself rather than relying on what was included before it.
+#include <linux/types.h>
+
 /* 
  * Shared header between kernel (eBPF) and user space (C++).
  * Use standard fixed-width types compatible with both.

@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: MIT
+#include "blocklist.h"
+
+#include <bpf/bpf.h>
+#include <bpf/libbpf.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cstring>
+#include <ctime>
+#include <sstream>
+
+#include "addr_prefix.h"
+#include "common.h"
+#include "engine_log.h"
+
+BlockList::BlockList(int allowed_fd, int blocked_fd, int stats_fd, int proto_stats_fd,
+                     const std::vector<std::string>& allow, Storage* storage)
+    : allowed_fd_{allowed_fd},
+      blocked_fd_{blocked_fd},
+      stats_fd_{stats_fd},
+      proto_stats_fd_{proto_stats_fd},
+      storage_{storage},
+      host_{[] {
+          char buf[256];
+          return gethostname(buf, sizeof(buf)) == 0 ? std::string(buf) : std::string("local");
+      }()} {
+    for (const auto& a : allow) allow_entry(a);
+}
+
+bool BlockList::allow_entry(const std::string& text) {
+    auto k = addrpfx::parse(text);
+    if (!k) return false;
+    std::uint8_t one = 1;
+    if (bpf_map_update_elem(allowed_fd_, &*k, &one, BPF_ANY) != 0) return false;
+    print_log("[ALLOWED]", addrpfx::format(*k));
+    return true;
+}
+
+bool BlockList::unallow_entry(const std::string& text) {
+    auto k = addrpfx::parse(text);
+    return k && bpf_map_delete_elem(allowed_fd_, &*k) == 0;
+}
+
+std::optional<std::string> BlockList::allowlist_overlap(const std::string& text) const {
+    auto k = addrpfx::parse(text);
+    if (!k) return std::nullopt;
+    lpm_key cur{}, next{};
+    bool have = false;
+    while (bpf_map_get_next_key(allowed_fd_, have ? &cur : nullptr, &next) == 0) {
+        unsigned common_bits = std::min(k->prefixlen, next.prefixlen);
+        addr16 a{}, b{};
+        std::memcpy(a.w, k->addr, 16);
+        std::memcpy(b.w, next.addr, 16);
+        addrpfx::mask(a, common_bits);
+        addrpfx::mask(b, common_bits);
+        if (std::memcmp(a.w, b.w, 16) == 0) return addrpfx::format(next);
+        cur = next;
+        have = true;
+    }
+    return std::nullopt;
+}
+
+bool BlockList::block(const std::string& text, std::string_view reason, std::chrono::seconds duration, bool detect_only,
+                      bool manual) {
+    if (detect_only) return false;
+    auto canon = addrpfx::canonical(text);
+    if (!canon) {
+        log_warn("not an address or range: " + text);
+        return false;
+    }
+    if (auto hit = allowlist_overlap(*canon)) {
+        log_warn("refusing to block " + *canon + ": it overlaps allow-listed " + *hit);
+        return false;
+    }
+    if (!storage_) {
+        log_warn("no storage attached - cannot persist block decision for " + *canon);
+        return false;
+    }
+    std::string label = manual ? "manual" : "automatic";
+    print_log("[BLOCKED]",
+              *canon + " ttl=" + std::to_string(duration.count()) + "s " + label +
+                  " (decision recorded, bouncer-xdp will enforce)",
+              "\x1b[31m", {{"ip", *canon}, {"ttl", std::to_string(duration.count())}, {"kind", label}});
+    long long expires_unix =
+        (duration.count() > 0) ? static_cast<long long>(std::time(nullptr)) + duration.count() : 0;
+    storage_->insert_decision({*canon, "block", std::string(reason), std::string(reason), expires_unix,
+                               static_cast<int>(duration.count()), host_});
+    return true;
+}
+
+bool BlockList::unblock(const std::string& text) {
+    auto canon = addrpfx::canonical(text);
+    if (!canon) return false;
+    print_log("[RELEASE]", *canon + " (manual unblock, decision recorded)");
+    if (storage_) storage_->insert_decision({*canon, "unblock", "manual unblock", "", 0, 0, host_});
+    return true;
+}
+
+void BlockList::print_blocked(const std::function<void(const std::string&)>& out) {
+    if (!storage_) {
+        out("Active Blocks: <storage unavailable>");
+        return;
+    }
+    auto decisions = storage_->get_active_decisions();
+    long long now_unix = static_cast<long long>(std::time(nullptr));
+
+    out("Active Blocks (decisions; bouncer-xdp enforces within its poll interval):");
+    if (decisions.empty()) {
+        out("  <none>");
+        return;
+    }
+    for (const auto& d : decisions) {
+        long long left = d.expires_at_unix - now_unix;
+        if (left < 0) left = 0;
+        std::string exp = (d.expires_at_unix == 0) ? "permanent" : std::to_string(left) + "s left";
+        std::string enforced = "[pending]";
+        if (auto k = addrpfx::parse(d.ip)) {
+            block_record rec;
+            if (bpf_map_lookup_elem(blocked_fd_, &*k, &rec) == 0) enforced = "[enforced]";
+        }
+        out("  " + d.ip + " (" + exp + ", " + d.reason + ") " + enforced);
+    }
+}
+
+std::tuple<std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t>
+BlockList::get_stats() {
+    // A per-CPU map lookup writes one u64 per possible CPU: the buffer must
+    // be that big or the kernel writes past it.
+    int ncpus = libbpf_num_possible_cpus();
+    if (ncpus < 1) ncpus = 1;
+    std::vector<std::uint64_t> vals(static_cast<std::size_t>(ncpus), 0);
+    auto sum_key = [&](int fd, std::uint32_t key) -> std::uint64_t {
+        std::fill(vals.begin(), vals.end(), 0);
+        if (bpf_map_lookup_elem(fd, &key, vals.data()) != 0) return 0;
+        std::uint64_t total = 0;
+        for (auto v : vals) total += v;
+        return total;
+    };
+    std::uint64_t dropped = sum_key(stats_fd_, 0), passed = sum_key(stats_fd_, 1);
+    std::uint64_t tcp = sum_key(proto_stats_fd_, 0), udp = sum_key(proto_stats_fd_, 1);
+    std::uint64_t icmp = sum_key(proto_stats_fd_, 2), other = sum_key(proto_stats_fd_, 3);
+    return {dropped, passed, tcp, udp, icmp, other};
+}
+
+void BlockList::print_stats(const std::function<void(const std::string&)>& out) {
+    auto [dropped, passed, tcp, udp, icmp, other] = get_stats();
+    std::ostringstream oss;
+    oss << "Stats: dropped=" << dropped << " passed=" << passed << " | Proto: TCP=" << tcp << " UDP=" << udp
+        << " ICMP=" << icmp << " Other=" << other;
+    out(oss.str());
+}

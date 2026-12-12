@@ -36,9 +36,14 @@ COMMON_H  := $(wildcard src/common/*.h)
 ENGINE_H  := $(wildcard src/engine/*.h)
 BOUNCER_H := $(wildcard src/bouncers/*.h)
 
-# Engine sources other than main(); shared with the tests.
+# Engine sources other than main(); shared with the tests (which skip
+# notifier.cpp, the only one needing libcurl).
 ENGINE_LIB_SRC := src/engine/rule_engine.cpp src/engine/playbook_runner.cpp \
-                  src/engine/notifier.cpp src/engine/http_detector.cpp src/common/storage.cpp
+                  src/engine/notifier.cpp src/engine/http_detector.cpp src/common/storage.cpp \
+                  src/engine/options.cpp src/engine/preflight.cpp src/engine/host_info.cpp \
+                  src/engine/xdp_maps.cpp src/engine/blocklist.cpp src/engine/event_sink.cpp \
+                  src/engine/kernel_events.cpp src/engine/commands.cpp src/engine/control.cpp \
+                  src/engine/check_config.cpp
 
 HTTPLIB_FLAGS := $(shell pkg-config --cflags --libs cpp-httplib 2>/dev/null)
 
@@ -64,8 +69,8 @@ $(LIBINJ): $(LIBINJ_SRC) $(wildcard $(LIBINJ_DIR)/*.h) | $(B)
 $(B)/xdp_prog.bpf.o: bpf/xdp_prog.bpf.c src/common/common.h | $(B)
 	$(CLANG) $(BPF_CFLAGS) -c $< -o $@
 
-$(B)/engine: src/engine/engine.cpp $(ENGINE_LIB_SRC) $(COMMON_H) $(ENGINE_H) $(LIBINJ) | $(B)
-	$(CXX) $(CXXFLAGS) src/engine/engine.cpp $(ENGINE_LIB_SRC) -o $@ -lbpf -lelf -lz -lyaml-cpp -lsqlite3 -lcurl $(DETECT_LIBS)
+$(B)/engine: src/engine/main.cpp $(ENGINE_LIB_SRC) $(COMMON_H) $(ENGINE_H) $(LIBINJ) | $(B)
+	$(CXX) $(CXXFLAGS) src/engine/main.cpp $(ENGINE_LIB_SRC) -o $@ -lbpf -lelf -lz -lyaml-cpp -lsqlite3 -lcurl $(DETECT_LIBS)
 
 $(B)/engine-cli: src/cli/engine-cli.cpp | $(B)
 	$(CXX) -O2 -Wall -Wextra $< -o $@
@@ -103,13 +108,13 @@ test: $(B)/test_logic
 
 $(B)/test_logic: $(TEST_SRC) $(ENGINE_LIB_SRC) $(COMMON_H) $(ENGINE_H) $(BOUNCER_H) $(LIBINJ) | $(B)
 	$(CXX) $(CXXFLAGS) $(TEST_SRC) $(filter-out src/engine/notifier.cpp,$(ENGINE_LIB_SRC)) -o $@ \
-	    -lgtest -lgtest_main -lyaml-cpp -lsqlite3 $(DETECT_LIBS)
+	    -lgtest -lgtest_main -lyaml-cpp -lsqlite3 -lbpf -lelf -lz $(DETECT_LIBS)
 
 # Sanitizer build of the engine.
 ASAN_FLAGS := -fsanitize=address,undefined -g -O1
 asan: $(B)/engine_asan
-$(B)/engine_asan: src/engine/engine.cpp $(ENGINE_LIB_SRC) $(COMMON_H) $(ENGINE_H) $(LIBINJ) | $(B)
-	$(CXX) -std=c++20 $(ASAN_FLAGS) -Wall -Wextra -pthread $(INCLUDES) src/engine/engine.cpp $(ENGINE_LIB_SRC) -o $@ \
+$(B)/engine_asan: src/engine/main.cpp $(ENGINE_LIB_SRC) $(COMMON_H) $(ENGINE_H) $(LIBINJ) | $(B)
+	$(CXX) -std=c++20 $(ASAN_FLAGS) -Wall -Wextra -pthread $(INCLUDES) src/engine/main.cpp $(ENGINE_LIB_SRC) -o $@ \
 	    -lbpf -lelf -lz -lyaml-cpp -lsqlite3 -lcurl $(DETECT_LIBS)
 
 # Parser fuzzing (ADR-0007). Needs clang's libFuzzer+ASan+UBSan runtime

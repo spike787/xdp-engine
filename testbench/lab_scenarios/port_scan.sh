@@ -18,7 +18,7 @@ TARGET="${1:?Usage: $0 <target-ip> (e.g. 10.99.0.11 for host-xdp)}"
 # nothing below changes - the client namespace's own veth IP is already a
 # real, non-allowlisted source. They exist for run_demo.sh's single-host
 # loopback demo, where the real source would otherwise always be
-# 127.0.0.1 - which engine.cpp hardcodes into the kernel allowlist
+# 127.0.0.1 - which the engine hardcodes into the kernel allowlist
 # (self-lockout protection), so a same-host scan against 127.0.0.1 is
 # silently let through before scan_state is ever consulted. nmap's -S
 # needs -e to pick the interface explicitly (routing a spoofed source
