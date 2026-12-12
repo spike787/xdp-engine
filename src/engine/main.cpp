@@ -1,0 +1,284 @@
+// SPDX-License-Identifier: MIT
+// The detection engine's entry point: reads the options, checks the host,
+// opens the database, rules and bouncer-xdp's maps as root, switches user,
+// then starts the log readers and kernel monitors and answers engine-cli
+// until stopped. Each step lives in its own file:
+//
+//   options.cpp        command line
+//   preflight.cpp      start-up checks and the banner
+//   host_info.cpp      own addresses, gateways, never-block discovery
+//   xdp_maps.cpp       bouncer-xdp's pinned maps
+//   blocklist.cpp      block decisions and the kernel allowlist
+//   event_sink.cpp     log, store, run rules and playbooks for each event
+//   log_detectors.h    SSH and DNS log readers (web: http_detector.cpp)
+//   kernel_events.cpp  ring buffer events, surge and metrics monitors
+//   commands.cpp       engine-cli commands
+//   control.cpp        control socket and console
+//   check_config.cpp   --check-config
+#include <signal.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <iostream>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "blocklist.h"
+#include "capdrop.h"
+#include "check_config.h"
+#include "commands.h"
+#include "config_check.h"
+#include "control.h"
+#include "engine_log.h"
+#include "event_sink.h"
+#include "host_info.h"
+#include "http_detector.h"
+#include "kernel_events.h"
+#include "log_detectors.h"
+#include "logger.h"
+#include "notifier.h"
+#include "options.h"
+#include "paths.h"
+#include "playbook_runner.h"
+#include "preflight.h"
+#include "privdrop.h"
+#include "rule_engine.h"
+#include "storage.h"
+#include "xdp_maps.h"
+
+namespace {
+
+std::atomic<bool> g_running{true};
+
+// `engine cleanup|reset|report|--check-config`. nullopt if argv[1] isn't one
+// of them (it's then the interface to run on).
+std::optional<int> run_subcommand(int argc, char** argv) {
+    const std::string cmd = argv[1];
+    if (cmd == "--check-config" || cmd == "check-config") {
+        return check_config(argc > 2 ? argv[2] : paths::config("rules.yaml"),
+                            argc > 3 ? argv[3] : paths::config("playbooks.yaml"));
+    }
+    if (cmd == "cleanup") {
+        // ADR-0002: bouncer-xdp attaches the XDP program and detaches it.
+        std::cerr << "engine no longer attaches the XDP program (see docs/adr/0002-bouncer-xdp-separation.md).\n";
+        std::cerr << "Use: sudo ./build/bouncer-xdp cleanup " << (argc >= 3 ? argv[2] : "<iface>") << "\n";
+        return 1;
+    }
+    if (cmd == "reset") {
+        // Only the control socket is the engine's to clean up; the pinned
+        // maps and link belong to bouncer-xdp.
+        std::cout << "Note: pinned maps/link are owned by bouncer-xdp now - use "
+                     "'sudo ./build/bouncer-xdp cleanup <iface>' to remove those.\n";
+        unlink(kControlSocket);
+        return 0;
+    }
+    if (cmd == "report") {
+        Storage storage{"engine.db"};
+        storage.generate_report("report.md");
+        std::cout << "Report written to report.md\n";
+        std::cout << "=== Last 10 Alerts ===\n";
+        storage.print_last_alerts(10, [](const std::string& msg) { std::cout << msg << "\n"; });
+        return 0;
+    }
+    return std::nullopt;
+}
+
+// Kernel allowlist: loopback, this interface's addresses, the default
+// gateways, then --allow.
+std::vector<std::string> build_allowlist(const Options& o) {
+    std::vector<std::string> allow{"127.0.0.1", "::1"};
+    add_iface_ips(allow, o.iface);
+    add_gateway_ips(allow);
+    allow.insert(allow.end(), o.allow_extra.begin(), o.allow_extra.end());
+    return allow;
+}
+
+// Never-block: everything on the allowlist, --never-block, and what a
+// spoofed packet would most like to get blocked (resolvers, logged-in
+// peers). Not added to the kernel allowlist itself, which would also exempt
+// them from XDP rate limiting.
+std::vector<std::string> build_never_block(const Options& o, const std::vector<std::string>& allow) {
+    std::vector<std::string> nb = allow;
+    nb.insert(nb.end(), o.never_block_extra.begin(), o.never_block_extra.end());
+    for (auto& a : discover_never_block()) nb.push_back(a);
+    return nb;
+}
+
+// ADR-0006/0015: after setup the engine keeps no capabilities, or with
+// --user switches to that user keeping only CAP_DAC_READ_SEARCH (auth and
+// web logs are usually root-only; it can read them without being able to
+// change anything). Files a root run left behind go to that user first.
+bool drop_privileges(const Options& o, const PreflightResult& pre) {
+    if (!pre.drop_target) {
+        capdrop::drop_bounding_except({});
+        capdrop::drop_all_capabilities("[engine]");
+        return true;
+    }
+    for (const std::string& p : {o.db_path, o.db_path + "-wal", o.db_path + "-shm", o.state_dir}) {
+        if (p.empty()) continue;
+        if (auto e = privdrop::chown_tree(p, *pre.drop_target); !e.empty()) log_warn("chown " + e);
+    }
+    if (auto e = privdrop::drop_to(*pre.drop_target, {CAP_DAC_READ_SEARCH}, "[engine]"); !e.empty()) {
+        std::cerr << "FAIL: could not switch to user " << o.run_as << ": " << e << "\n";
+        return false;
+    }
+    return true;
+}
+
+// A playbook's block step: in detect mode, log and record what would have
+// been blocked; in enforce mode, record the decision. 0 blocked, 1 skipped,
+// -1 failed.
+PlaybookRunner::BlockCallback make_block_step(BlockList& blocklist, Storage& storage, const std::atomic<bool>& enforce) {
+    return [&blocklist, &storage, &enforce](const std::string& ip, const std::string& rule, int seconds) -> int {
+        if (!addrpfx::parse(ip)) return -1;
+        if (blocklist.allowlist_overlap(ip)) return 1;
+        if (!enforce) {
+            print_log("[DETECTED]", "would block " + ip + " for " + std::to_string(seconds) + "s (detect mode)",
+                      "\x1b[34m", {{"ip", ip}, {"rule", rule}, {"ttl", std::to_string(seconds)}});
+            storage.insert_action({get_iso_time_str(), ip, "detected", rule});
+            return 1;
+        }
+        return blocklist.block(ip, rule, std::chrono::seconds(seconds), false, false) ? 0 : -1;
+    };
+}
+
+int run_engine(const Options& o) {
+    // Startup checks and the banner are for a person at a terminal; with
+    // JSON logs they go to stderr so stdout stays one JSON object per line.
+    std::ostream& diag = o.log_json ? std::cerr : std::cout;
+
+    std::vector<std::string> allow = build_allowlist(o);
+    const PreflightResult pre = run_preflight(o, diag);
+    if (!pre.ok) return 1;
+    std::vector<std::string> never_block = build_never_block(o, allow);
+    dedupe_addresses(allow);
+    dedupe_addresses(never_block);
+    print_banner(o, allow, never_block, diag);
+
+    struct sigaction sa{};
+    sa.sa_handler = [](int) { g_running = false; };
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGINT, &sa, nullptr);
+    sigaction(SIGTERM, &sa, nullptr);
+
+    std::atomic<bool> enforce_mode{o.enforce};
+    const char* mode_str = o.enforce ? "ENFORCE" : "DETECT";
+    try {
+        // --- Setup, as root -------------------------------------------------
+        Storage storage{o.db_path};
+        storage.insert_action({get_iso_time_str(), "", "mode_change", mode_str});
+        struct timespec init_ts;
+        clock_gettime(CLOCK_REALTIME, &init_ts);
+        storage.insert_metrics(init_ts.tv_sec, 0, 0, 0, 0, 0, 0, 200, mode_str);
+
+        RuleEngine rules{paths::config("rules.yaml")};
+        XdpMaps maps{o.iface};
+
+        gid_t control_gid = static_cast<gid_t>(-1);
+        std::string control_note;
+        const int control_fd = open_control_socket(control_gid, control_note);
+        if (control_fd < 0) log_warn("control socket unavailable, engine-cli won't work: " + control_note);
+        else diag << "Control:   " << control_note << "\n";
+
+        if (!drop_privileges(o, pre)) return 1;
+
+        // --- Detection and response ----------------------------------------
+        BlockList blocklist{maps.allowed_fd(), maps.blocked_fd(), maps.stats_fd(), maps.proto_stats_fd(), allow,
+                            &storage};
+        Notifier notifier;
+        PlaybookRunner runner{
+            paths::config("playbooks.yaml"),
+            paths::config("known_ips.txt"),
+            paths::config("blocklist.txt"),
+            make_block_step(blocklist, storage, enforce_mode),
+            [&storage](const ActionRecord& act) { storage.insert_action(act); },
+            [&notifier](const Alert& a) { notifier.notify(a); },
+            [&storage](const std::string& ip) { return storage.get_offense_count(ip); },
+            [&storage](const std::string& ip) { storage.record_offense(ip); }};
+        {
+            auto report = cross_check_config(rules, runner);
+            for (const auto& w : report.warnings) xlog::warn("CONFIG", w);
+            if (!report.errors.empty()) {
+                std::string msg = "config cross-check failed (run ./build/engine --check-config):";
+                for (const auto& e : report.errors) msg += "\n  " + e;
+                throw std::runtime_error(msg);
+            }
+        }
+        // Handed over before any reader thread starts.
+        for (const auto& a : never_block) runner.ban_guard().add_never_block(a);
+
+        EventSink sink{rules, runner, storage};
+        EventCallback on_event = [&sink](const Event& e) { sink(e); };
+
+        // --- Readers and monitors (each on its own thread) -------------------
+        SshDetector ssh{o.auth_log, on_event, o.state_dir};
+        std::jthread ssh_thread{[&ssh](std::stop_token st) { ssh.run(st); }};
+        HttpDetector http{o.access_log, rules, on_event, o.state_dir};  // starts its own thread
+        std::unique_ptr<DnsDetector> dns;
+        std::jthread dns_thread;
+        if (!o.dns_log.empty()) {
+            dns = std::make_unique<DnsDetector>(o.dns_log, on_event, o.state_dir);
+            dns_thread = std::jthread{[&dns](std::stop_token st) { dns->run(st); }};
+        }
+        KernelEventReader kernel_events{maps.events_fd(), on_event, runner};
+        SurgeMonitor surges{maps.surge_fd(), o.surge_min_syn_pps, o.surge_min_udp_pps, on_event};
+        MetricsMonitor metrics{blocklist, storage, maps, enforce_mode};
+
+        log_info("XDP attached to " + o.iface +
+                 ". Commands: mode [detect|enforce|show] | allow <ip> | unallow <ip> | block <ip> | unblock <ip> | "
+                 "list | stats | alerts | export [events|alerts|all] | approve <id> | deny <id> | quit");
+
+        // --- Commands, until stopped ----------------------------------------
+        CommandHandler commands{storage, blocklist, runner, enforce_mode, g_running,
+                                [&maps] { return maps.syn_limit(); }};
+        ControlServer control{control_fd, control_gid, commands};
+        run_until_stopped(commands, g_running);
+
+        log_info("shutting down, detaching XDP");
+        storage.insert_metrics(0, 0, 0, 0, 0, 0, 0, 0, "OFFLINE");
+        storage.insert_action({get_iso_time_str(), "", "engine_stop", "shutdown"});
+        storage.flush();
+        if (storage.dropped_rows() > 0) {
+            xlog::warn("STORAGE",
+                       "queue was full " + std::to_string(storage.dropped_rows()) +
+                           " times; those events/alerts/actions were not saved",
+                       {{"dropped", std::to_string(storage.dropped_rows())}});
+        }
+        // Threads stop and join here, in reverse order of creation.
+    } catch (const std::exception& e) {
+        std::cerr << "fatal: " << e.what() << "\n";
+        return 1;
+    }
+    return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    // Everything the engine creates (engine.db, report.md, exports) holds
+    // attacker IPs, usernames and block decisions: owner read/write, group
+    // read, nothing for "other". (The control socket is tightened further.)
+    umask(027);
+    // Anything written with std::cout (CLI replies) leaves at once.
+    std::cout << std::unitbuf;
+
+    if (argc < 2) {
+        print_usage(argv[0]);
+        return 1;
+    }
+    if (auto rc = run_subcommand(argc, argv)) return *rc;
+
+    std::string error;
+    auto opt = parse_options(std::vector<std::string>(argv + 1, argv + argc), std::cerr, error);
+    if (!opt) {
+        std::cerr << "error: " << error << "\n";
+        return 1;
+    }
+    if (!opt->config_dir.empty()) paths::init_config_dir(opt->config_dir);
+    xlog::Logger::get().configure(opt->log_level, opt->log_json, isatty(STDOUT_FILENO));
+    return run_engine(*opt);
+}

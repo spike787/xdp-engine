@@ -1,0 +1,257 @@
+// SPDX-License-Identifier: MIT
+// Tests for the engine's parts that run without BPF or root: option
+// parsing, event wording, kernel event decoding, and engine-cli commands.
+#include <gtest/gtest.h>
+
+#include <unistd.h>
+
+#include <atomic>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+
+#include "addr_prefix.h"
+#include "blocklist.h"
+#include "commands.h"
+#include "event_sink.h"
+#include "host_info.h"
+#include "kernel_events.h"
+#include "options.h"
+#include "playbook_runner.h"
+#include "storage.h"
+
+// ---- Options ----
+
+namespace {
+std::optional<Options> parse(std::vector<std::string> args, std::string* warnings = nullptr,
+                             std::string* error = nullptr) {
+    std::ostringstream warn;
+    std::string err;
+    auto o = parse_options(args, warn, err);
+    if (warnings) *warnings = warn.str();
+    if (error) *error = err;
+    return o;
+}
+}  // namespace
+
+TEST(EngineOptions, DefaultsAndFlags) {
+    auto o = parse({"wlp8s0"});
+    ASSERT_TRUE(o);
+    EXPECT_EQ(o->iface, "wlp8s0");
+    EXPECT_FALSE(o->enforce);
+    EXPECT_EQ(o->db_path, "engine.db");
+    EXPECT_EQ(o->state_dir, "state");
+    EXPECT_EQ(o->access_log, "/var/log/nginx/access.log");
+    EXPECT_FALSE(o->auth_log.empty());  // a file or "journald", whichever this host has
+    EXPECT_DOUBLE_EQ(o->surge_min_syn_pps, 300);
+    EXPECT_DOUBLE_EQ(o->surge_min_udp_pps, 250);
+
+    o = parse({"lo", "--enforce", "--db", "/var/lib/x/e.db", "--user", "xdp-engine", "--auth-log", "journald",
+               "--dns-log", "/tmp/dns.log", "--config-dir", "/etc/x", "--log-format", "json", "--log-level", "debug",
+               "--surge-min-syn", "1000", "--allow", "10.0.0.0/8", "--never-block", "2001:db8::/48"});
+    ASSERT_TRUE(o);
+    EXPECT_TRUE(o->enforce);
+    EXPECT_EQ(o->db_path, "/var/lib/x/e.db");
+    EXPECT_EQ(o->run_as, "xdp-engine");
+    EXPECT_EQ(o->auth_log, "journald");
+    EXPECT_EQ(o->dns_log, "/tmp/dns.log");
+    EXPECT_EQ(o->config_dir, "/etc/x");
+    EXPECT_TRUE(o->log_json);
+    EXPECT_EQ(o->log_level, xlog::Level::Debug);
+    EXPECT_DOUBLE_EQ(o->surge_min_syn_pps, 1000);
+    EXPECT_EQ(o->allow_extra, std::vector<std::string>{"10.0.0.0/8"});
+    EXPECT_EQ(o->never_block_extra, std::vector<std::string>{"2001:db8::/48"});
+}
+
+TEST(EngineOptions, BadAddressesAreWarnedAboutAndSkipped) {
+    std::string warnings;
+    auto o = parse({"lo", "--allow", "not-an-ip", "--never-block", "300.1.1.1", "--ttl", "60"}, &warnings);
+    ASSERT_TRUE(o);
+    EXPECT_TRUE(o->allow_extra.empty());
+    EXPECT_TRUE(o->never_block_extra.empty());
+    EXPECT_NE(warnings.find("--allow not-an-ip"), std::string::npos);
+    EXPECT_NE(warnings.find("--never-block 300.1.1.1"), std::string::npos);
+    EXPECT_NE(warnings.find("--ttl is ignored"), std::string::npos);
+}
+
+TEST(EngineOptions, ErrorsStopParsing) {
+    std::string error;
+    EXPECT_FALSE(parse({"lo", "--frobnicate"}, nullptr, &error));
+    EXPECT_NE(error.find("unknown option --frobnicate"), std::string::npos);
+    EXPECT_FALSE(parse({"lo", "--log-level", "loud"}, nullptr, &error));
+    EXPECT_NE(error.find("--log-level"), std::string::npos);
+    EXPECT_FALSE(parse({"lo", "--log-format", "xml"}, nullptr, &error));
+    EXPECT_FALSE(parse({"lo", "--surge-min-udp", "lots"}, nullptr, &error));
+    EXPECT_NE(error.find("needs a number"), std::string::npos);
+    EXPECT_FALSE(parse({}, nullptr, &error));
+    // An option missing its value is unknown, not silently ignored.
+    EXPECT_FALSE(parse({"lo", "--db"}, nullptr, &error));
+}
+
+TEST(EngineOptions, DedupeAddressesKeepsFirstCanonicalForm) {
+    std::vector<std::string> v{"127.0.0.1", "::1", "::ffff:127.0.0.1", "2001:DB8::1", "2001:db8::1", "10.0.0.0/8"};
+    dedupe_addresses(v);
+    EXPECT_EQ(v, (std::vector<std::string>{"127.0.0.1", "::1", "2001:db8::1", "10.0.0.0/8"}));
+}
+
+// ---- Event wording ----
+
+TEST(EngineEvents, DescribeEvent) {
+    Event e;
+    e.src_ip = "203.0.113.9";
+    e.type = "ssh_failed";
+    e.user = "root";
+    EXPECT_EQ(describe_event(e)->second, "SSH failure from 203.0.113.9 (root)");
+    e.detail = "publickey";
+    EXPECT_EQ(describe_event(e)->second, "SSH failure from 203.0.113.9 (root, publickey)");
+    e.type = "port_scan";
+    e.detail = "SYN, 10 ports in 5 s";
+    EXPECT_EQ(*describe_event(e), std::make_pair(std::string("SCAN"), std::string("Port scan from 203.0.113.9 (SYN, 10 ports in 5 s)")));
+    e.type = "http_sqli";
+    e.detail = "";
+    EXPECT_EQ(*describe_event(e), std::make_pair(std::string("WEB"), std::string("http_sqli from 203.0.113.9")));
+    e.type = "traffic_surge";
+    e.detail = "SYN 5000/s (usual 40/s)";
+    EXPECT_EQ(describe_event(e)->first, "FLOOD");
+    e.type = "icmp_seen";
+    EXPECT_FALSE(describe_event(e));
+}
+
+// ---- Kernel event decoding ----
+
+namespace {
+drop_event make_drop(const char* src, std::uint32_t reason, std::uint32_t detail, std::uint64_t hits, std::uint64_t ts_ns) {
+    drop_event d{};
+    auto k = addrpfx::parse(src);
+    EXPECT_TRUE(k);
+    std::memcpy(&d.src, k->addr, sizeof d.src);
+    d.reason = reason;
+    d.detail = detail;
+    d.total_hits = hits;
+    d.ts_ns = ts_ns;
+    return d;
+}
+}  // namespace
+
+TEST(EngineKernelEvents, DecodesEachKind) {
+    KernelEventDecoder dec;
+    auto e = dec.decode(make_drop("198.51.100.7", REASON_PORTSCAN, SCAN_KIND_SYN | SCAN_KIND_UDP | SCAN_SLOW, 20, 1), 0);
+    ASSERT_TRUE(e);
+    EXPECT_EQ(e->type, "port_scan");
+    EXPECT_EQ(e->src_ip, "198.51.100.7");
+    EXPECT_EQ(e->detail, "SYN+UDP, 20 ports in 60 s (slow)");
+    EXPECT_EQ(e->source, "xdp");
+
+    e = dec.decode(make_drop("2001:db8:1:2::", REASON_ICMPSWEEP, EVENT_SRC_PREFIX64, 5, 1), 0);
+    ASSERT_TRUE(e);
+    EXPECT_EQ(e->type, "icmp_sweep");
+    EXPECT_EQ(e->src_ip, "2001:db8:1:2::/64");
+    EXPECT_EQ(e->detail, "5 addresses pinged, IPv6 /64");
+
+    e = dec.decode(make_drop("198.51.100.8", REASON_UDPFLOOD, 0, 400, 1), 0);
+    EXPECT_EQ(e->detail, "UDP 400/s");
+    e = dec.decode(make_drop("198.51.100.8", 99, 0, 0, 1), 0);
+    EXPECT_EQ(e->type, "xdp_drop");
+}
+
+TEST(EngineKernelEvents, RepeatedRateLimitDropsAreThinnedTo2Seconds) {
+    KernelEventDecoder dec;
+    const std::uint64_t s = 1'000'000'000ULL;
+    auto first = dec.decode(make_drop("198.51.100.9", REASON_RATELIMIT, 0, 900, 10 * s), 0);
+    ASSERT_TRUE(first);
+    EXPECT_EQ(first->type, "rate_limit_exceeded");
+    EXPECT_EQ(first->detail, "SYN 900/s");
+    EXPECT_FALSE(dec.decode(make_drop("198.51.100.9", REASON_RATELIMIT, 0, 900, 11 * s), 0));
+    EXPECT_TRUE(dec.decode(make_drop("198.51.100.10", REASON_RATELIMIT, 0, 900, 11 * s), 0));  // other source
+    EXPECT_TRUE(dec.decode(make_drop("198.51.100.9", REASON_RATELIMIT, 0, 900, 13 * s), 0));
+    // Scans are never thinned: each one is already a summary.
+    EXPECT_TRUE(dec.decode(make_drop("198.51.100.9", REASON_PORTSCAN, SCAN_KIND_SYN, 10, 13 * s), 0));
+    EXPECT_TRUE(dec.decode(make_drop("198.51.100.9", REASON_PORTSCAN, SCAN_KIND_SYN, 10, 13 * s), 0));
+}
+
+// ---- engine-cli commands ----
+
+namespace {
+struct CommandFixture : ::testing::Test {
+    std::string db = "/tmp/engine_cmd_" + std::to_string(getpid()) + ".db";
+    std::unique_ptr<Storage> storage;
+    std::unique_ptr<BlockList> blocklist;  // no BPF: map fds are -1
+    std::unique_ptr<PlaybookRunner> runner;
+    std::atomic<bool> enforce{false}, running{true};
+    std::unique_ptr<CommandHandler> commands;
+
+    void SetUp() override {
+        std::remove(db.c_str());
+        storage = std::make_unique<Storage>(db);
+        blocklist = std::make_unique<BlockList>(-1, -1, -1, -1, std::vector<std::string>{}, storage.get());
+        runner = std::make_unique<PlaybookRunner>("config/playbooks.yaml", "/dev/null", "/dev/null", nullptr,
+                                                  nullptr, nullptr, nullptr, nullptr);
+        commands = std::make_unique<CommandHandler>(*storage, *blocklist, *runner, enforce, running, [] { return 200; });
+    }
+    void TearDown() override {
+        commands.reset();
+        runner.reset();
+        blocklist.reset();
+        storage.reset();
+        for (const char* suffix : {"", "-wal", "-shm"}) std::remove((db + suffix).c_str());
+    }
+    std::vector<std::string> run(const std::string& line) {
+        std::vector<std::string> out;
+        commands->handle(line, [&](const std::string& s) { out.push_back(s); });
+        return out;
+    }
+};
+}  // namespace
+
+TEST_F(CommandFixture, ModeSwitching) {
+    EXPECT_EQ(run("mode"), std::vector<std::string>{"Current mode: DETECT"});
+    EXPECT_EQ(run("mode enforce"), std::vector<std::string>{"Mode switched to: ENFORCE"});
+    EXPECT_TRUE(enforce);
+    EXPECT_EQ(run("detect"), std::vector<std::string>{"Mode switched to: DETECT"});
+    EXPECT_FALSE(enforce);
+    EXPECT_EQ(run("mode sideways"), std::vector<std::string>{"Usage: mode [detect|enforce|show]"});
+}
+
+TEST_F(CommandFixture, BlockRecordsCanonicalDecisions) {
+    EXPECT_EQ(run("block 2001:DB8:0::7"), std::vector<std::string>{"ok"});
+    EXPECT_EQ(run("block 198.51.100.0/24 30"), std::vector<std::string>{"ok"});
+    EXPECT_EQ(run("block nonsense")[0].find("invalid address"), 0u);
+    EXPECT_EQ(run("block 1.2.3.4 soon"), std::vector<std::string>{"error: invalid ttl"});
+    storage->flush();
+    std::vector<std::string> ips;
+    for (const auto& d : storage->get_active_decisions()) ips.push_back(d.ip);
+    std::sort(ips.begin(), ips.end());
+    EXPECT_EQ(ips, (std::vector<std::string>{"198.51.100.0/24", "2001:db8::7"}));
+
+    EXPECT_EQ(run("unblock 198.51.100.0/24"), std::vector<std::string>{"ok"});
+    storage->flush();
+    EXPECT_EQ(storage->get_active_decisions().size(), 1u);
+
+    auto list = run("list");
+    ASSERT_EQ(list.size(), 2u);
+    EXPECT_NE(list[1].find("2001:db8::7"), std::string::npos);
+    EXPECT_NE(list[1].find("[pending]"), std::string::npos);  // no bouncer here
+}
+
+TEST_F(CommandFixture, ExportWritesCsvFiles) {
+    const std::string prefix = "/tmp/engine_cmd_export_" + std::to_string(getpid());
+    auto out = run("export all " + prefix);
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_NE(out[0].find(prefix + "_events.csv (0 rows)"), std::string::npos);
+    EXPECT_NE(out[0].find(prefix + "_alerts.csv (0 rows)"), std::string::npos);
+    for (const char* kind : {"_events.csv", "_alerts.csv"}) {
+        EXPECT_TRUE(std::ifstream(prefix + kind).good());
+        std::remove((prefix + kind).c_str());
+    }
+    EXPECT_EQ(run("export everything"), std::vector<std::string>{"Usage: export [events|alerts|all] [output-prefix]"});
+}
+
+TEST_F(CommandFixture, OtherCommands) {
+    EXPECT_EQ(run("approve x"), std::vector<std::string>{"error: invalid approval id"});
+    EXPECT_EQ(run("bogus"), std::vector<std::string>{"unknown command"});
+    EXPECT_TRUE(run("").empty());
+    EXPECT_EQ(run("stats"), std::vector<std::string>{"Stats: dropped=0 passed=0 | Proto: TCP=0 UDP=0 ICMP=0 Other=0"});
+    EXPECT_EQ(run("allow not-an-ip")[0].find("invalid address"), 0u);
+    EXPECT_EQ(run("quit"), std::vector<std::string>{"shutting down engine"});
+    EXPECT_FALSE(running);
+}

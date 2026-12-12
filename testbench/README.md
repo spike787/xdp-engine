@@ -78,7 +78,7 @@ hardware, all 10 scenarios, in order, on the same run.** Two real bugs
 found and fixed in the process, both specific to this loopback setup (not
 present in the multi-host lab, where the attacker has its own real IP):
 
-- `engine.cpp` hardcodes `127.0.0.1` into the kernel allowlist
+- the engine hardcodes `127.0.0.1` into the kernel allowlist
   (self-lockout protection), checked *before* the port-scan/rate-limit/
   ICMP-sweep detectors - on loopback, attacker and target are both
   `127.0.0.1`, so those detectors never fired at all until the script

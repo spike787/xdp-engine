@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: MIT
+// options.h - the engine's command line.
+#pragma once
+
+#include <optional>
+#include <ostream>
+#include <string>
+#include <vector>
+
+#include "logger.h"
+
+struct Options {
+    std::string iface;
+    std::vector<std::string> allow_extra;        // --allow, added to the kernel allowlist
+    std::vector<std::string> never_block_extra;  // --never-block
+    bool enforce = false;
+    std::string auth_log;  // file, or "journald"; default picked by parse_options
+    std::string access_log = "/var/log/nginx/access.log";
+    std::string dns_log;   // optional: --dns-log
+    std::string state_dir = "state";  // where log read positions survive restarts
+    std::string db_path = "engine.db";
+    std::string config_dir;  // --config-dir; empty: see paths.h
+    std::string run_as;      // --user: switch to this user once set up
+    // Floor for a flood from many sources to count (packets/s, all sources).
+    double surge_min_syn_pps = 300, surge_min_udp_pps = 250;
+    xlog::Level log_level = xlog::Level::Info;
+    bool log_json = false;
+};
+
+// `args` is everything after the program name, starting with the
+// interface. Warnings about ignored options go to `warn`. On a bad option
+// returns nullopt and sets `error`.
+std::optional<Options> parse_options(const std::vector<std::string>& args, std::ostream& warn, std::string& error);
+
+void print_usage(const char* argv0);

@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: MIT
+// commands.h - the commands engine-cli sends (and that can be typed into the
+// engine's own terminal): mode, block, unblock, allow, unallow, list, stats,
+// alerts, export, approve, deny, quit.
+#pragma once
+
+#include <atomic>
+#include <functional>
+#include <string>
+
+#include "blocklist.h"
+#include "playbook_runner.h"
+#include "storage.h"
+
+class CommandHandler {
+public:
+    using Reply = std::function<void(const std::string&)>;
+
+    // `syn_limit` reports the kernel SYN limit for the metrics row written
+    // on a mode change. `running` is cleared by `quit`.
+    CommandHandler(Storage& storage, BlockList& blocklist, PlaybookRunner& runner, std::atomic<bool>& enforce_mode,
+                   std::atomic<bool>& running, std::function<int()> syn_limit)
+        : storage_(storage),
+          blocklist_(blocklist),
+          runner_(runner),
+          enforce_mode_(enforce_mode),
+          running_(running),
+          syn_limit_(std::move(syn_limit)) {}
+
+    // One command line; each reply line goes to `out`.
+    void handle(const std::string& line, const Reply& out);
+
+private:
+    void set_mode(bool enforce, const Reply& out);
+    void export_csv(const std::string& type, const std::string& prefix_arg, const Reply& out);
+
+    Storage& storage_;
+    BlockList& blocklist_;
+    PlaybookRunner& runner_;
+    std::atomic<bool>& enforce_mode_;
+    std::atomic<bool>& running_;
+    std::function<int()> syn_limit_;
+};

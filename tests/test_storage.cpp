@@ -149,7 +149,7 @@ TEST(StorageExportTest, EventsExportIncludesHostColumn) {
 }
 
 // SshDetector accepts any non-whitespace string as the attempted username
-// (engine.cpp's regex is `(\S+)`), so events.user can contain a value an
+// (the old in-code regex is `(\S+)`), so events.user can contain a value an
 // attacker fully controls, such as a formula-injection payload. CSV export
 // must neutralize that rather than passing it through to a spreadsheet.
 TEST(StorageExportTest, CsvExportNeutralizesFormulaInjectionInUserField) {
@@ -178,7 +178,7 @@ TEST(StorageExportTest, CsvExportNeutralizesFormulaInjectionInUserField) {
 }
 
 // ADR-0009: GET /metrics is served by local-api's own Storage connection,
-// which is a *different process* from the one (engine.cpp) actually
+// which is a *different process* from the one (the engine) actually
 // writing packet-counter rows - exactly the two-connections-one-file
 // shape this test builds directly, without needing two real processes.
 // get_metrics_summary() used to leave its prepared statements parked in
@@ -193,7 +193,7 @@ TEST(StorageMetricsTest, SummaryReflectsEachNewRowAcrossSeparateConnections) {
     auto path = fresh_db_path();
     std::filesystem::remove(path);
 
-    Storage writer(path);   // stands in for engine.cpp's connection
+    Storage writer(path);   // stands in for the engine's connection
     Storage reader(path);   // stands in for local-api's connection
 
     writer.insert_metrics(1000, 0, 100, 50, 50, 0, 0, 200, "DETECT");

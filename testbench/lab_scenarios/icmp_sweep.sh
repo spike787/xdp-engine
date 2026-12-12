@@ -13,7 +13,7 @@
 set -e
 TARGET="${1:?Usage: $0 <target-ip> (e.g. 10.99.0.11 for host-xdp)}"
 # Optional 2nd arg: spoof the ping's source address (see port_scan.sh's
-# comment on SOURCE_IP for why - same engine.cpp 127.0.0.1-allowlist
+# comment on SOURCE_IP for why - same engine 127.0.0.1-allowlist
 # problem applies here on loopback). iputils ping's -I accepts a source
 # address directly, no separate interface flag needed.
 SOURCE_IP="${2:-}"

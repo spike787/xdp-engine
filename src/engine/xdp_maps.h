@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: MIT
+// xdp_maps.h - the engine's handles on bouncer-xdp's pinned BPF maps.
+//
+// ADR-0002: the engine doesn't load or attach the XDP program; bouncer-xdp
+// does, and pins every map under XDP_ENGINE_PIN_DIR. The engine opens what it
+// needs from there, as root, before it switches user; the open fds keep
+// working afterwards.
+#pragma once
+
+#include <bpf/bpf.h>
+#include <bpf/libbpf.h>
+
+#include <cstdint>
+#include <memory>
+#include <string>
+
+template <typename K, typename V>
+bool map_update(int fd, const K& key, const V& value, __u64 flags = BPF_ANY) {
+    return bpf_map_update_elem(fd, &key, &value, flags) == 0;
+}
+
+struct RingBufDeleter {
+    void operator()(struct ring_buffer* rb) const { ring_buffer__free(rb); }
+};
+using RingBufPtr = std::unique_ptr<struct ring_buffer, RingBufDeleter>;
+
+class XdpMaps {
+public:
+    // Throws if bouncer-xdp's maps aren't there (it isn't running on
+    // `ifname`), or the interface doesn't exist.
+    explicit XdpMaps(const std::string& ifname);
+
+    int allowed_fd() const { return allowed_fd_; }
+    int blocked_fd() const { return blocked_fd_; }
+    int stats_fd() const { return stats_fd_; }
+    int events_fd() const { return events_fd_; }
+    int proto_stats_fd() const { return proto_stats_fd_; }
+    int surge_fd() const { return surge_fd_; }
+    const std::string& ifname() const { return ifname_; }
+    int syn_limit() const { return limit_; }
+
+    // Per-source SYN rate (packets/s) above which the XDP program drops.
+    void set_syn_limit(std::uint32_t limit);
+
+private:
+    std::string ifname_;
+    int allowed_fd_{-1}, blocked_fd_{-1}, stats_fd_{-1}, events_fd_{-1}, limits_fd_{-1}, proto_stats_fd_{-1},
+        surge_fd_{-1};
+    int limit_{200};
+};
