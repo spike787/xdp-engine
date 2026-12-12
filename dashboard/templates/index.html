@@ -183,7 +183,7 @@
     
     <div class="health-strip" id="health-strip">
         <div>Engine: <span id="health-run">Unknown</span></div>
-        <div>XDP Mode: <span id="health-xdp">Unknown</span></div>
+        <div>Mode: <span id="health-mode">Unknown</span></div>
         <div>SYN Limit: <span id="health-syn">Unknown</span>/s</div>
         <div>DB Size: <span id="health-db">0</span></div>
     </div>
@@ -320,23 +320,31 @@
             return m + 'm ' + rs + 's';
         }
 
+        // JSON from the dashboard API, or an Error carrying its message.
+        async function getJson(url) {
+            const res = await fetch(url);
+            let data = null;
+            try { data = await res.json(); } catch (e) { /* not JSON */ }
+            if (!res.ok) throw new Error((data && data.error) || (url + ': HTTP ' + res.status));
+            return data;
+        }
+
         async function updateDashboard() {
             try {
-                let res = await fetch('/api/summary');
-                let summary = await res.json();
+                let summary = await getJson('/api/summary');
                 document.getElementById('val-events').textContent = summary.total_events;
                 document.getElementById('val-alerts').textContent = summary.total_alerts;
                 document.getElementById('val-blocks').textContent = summary.active_blocks;
                 document.getElementById('val-drops').textContent = summary.total_drops;
 
-                res = await fetch('/api/panels');
-                let panels = await res.json();
+                let panels = await getJson('/api/panels');
                 
                 // Health Strip
                 let rEl = document.getElementById('health-run');
                 rEl.textContent = panels.health.running ? 'RUNNING' : 'STOPPED';
                 rEl.className = panels.health.running ? 'health-ok' : 'health-err';
-                document.getElementById('health-xdp').textContent = panels.health.xdp_mode.toUpperCase();
+                rEl.title = '';
+                document.getElementById('health-mode').textContent = panels.health.engine_mode.toUpperCase();
                 document.getElementById('health-syn').textContent = panels.health.syn_limit;
                 document.getElementById('health-db').textContent = (panels.health.db_size / 1024 / 1024).toFixed(2) + ' MB';
                 
@@ -372,8 +380,7 @@
                 protocolChart.update();
                 
                 // Timeline
-                res = await fetch('/api/timeline');
-                let timeline = await res.json();
+                let timeline = await getJson('/api/timeline');
                 
                 let times = [...new Set(timeline.map(t => t.minute))];
                 let sevs = ['low', 'medium', 'high', 'critical'];
@@ -393,8 +400,7 @@
                 timelineChart.update();
 
                 // Update Live Feed
-                res = await fetch('/api/feed');
-                let feed = await res.json();
+                let feed = await getJson('/api/feed');
                 let container = document.getElementById('live-feed');
                 let existingItems = new Set(Array.from(container.children).map(el => el.dataset.uid));
                 
@@ -451,6 +457,10 @@
                 });
             } catch (err) {
                 console.error("Dashboard update failed", err);
+                let rEl = document.getElementById('health-run');
+                rEl.textContent = 'ERROR: ' + err.message;
+                rEl.className = 'health-err';
+                rEl.title = err.message;
             }
         }
 

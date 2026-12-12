@@ -154,15 +154,19 @@ void SurgeMonitor::run(std::stop_token st) {
 }
 
 MetricsMonitor::MetricsMonitor(BlockList& blocklist, Storage& storage, const XdpMaps& maps,
-                               const std::atomic<bool>& enforce_mode)
-    : blocklist_(blocklist), storage_(storage), maps_(maps), enforce_mode_(enforce_mode) {
+                               const std::atomic<bool>& enforce_mode, CounterSource counters)
+    : blocklist_(blocklist), storage_(storage), maps_(maps), enforce_mode_(enforce_mode), counters_(std::move(counters)) {
     thread_ = std::jthread{[this](std::stop_token st) { run(st); }};
 }
 
 void MetricsMonitor::run(std::stop_token st) {
     std::uint64_t last_dropped = 0;
-    while (!st.stop_requested()) {
+    auto write_counters = [this] {
+        if (counters_) storage_.write_counters(static_cast<std::uint64_t>(time(nullptr)), counters_());
+    };
+    for (unsigned tick = 0; !st.stop_requested(); ++tick) {
         if (stop_within_a_second(st)) break;
+        if (tick % 5 == 0) write_counters();
         auto [dropped, passed, tcp, udp, icmp, other] = blocklist_.get_stats();
         struct timespec ts;
         clock_gettime(CLOCK_REALTIME, &ts);
@@ -180,4 +184,5 @@ void MetricsMonitor::run(std::stop_token st) {
         }
         last_dropped = dropped;
     }
+    write_counters();  // the final values
 }

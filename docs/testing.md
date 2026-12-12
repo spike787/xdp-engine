@@ -88,11 +88,15 @@ lab instead:
    ```bash
    ./tools/setup_veth_lab.sh start
    ```
+   It only creates the namespace and the veth pair. Add `--start-services`
+   to start nginx and sshd for the web and SSH attacks, and
+   `--open-firewall` if firewalld drops the lab's traffic (it trusts the
+   lab interface until `stop`; nothing else is opened).
 2. **Start enforcement, Local API, and the engine on the virtual
    interface** (three terminals, in this order — see the main README's
    [startup sequence](../README.md#running-the-stack)):
    ```bash
-   sudo ./build/bouncer-xdp veth-bench
+   sudo ./build/bouncer-xdp veth-bench --lapi-token your-secret
    LOCAL_API_TOKEN=your-secret ./build/local-api engine.db 8088
    sudo ./build/engine veth-bench --enforce
    ```
@@ -108,9 +112,9 @@ lab instead:
    display 1.5M–2.0M+ drops/sec.
 4. **Clean up when finished:**
    ```bash
-   sudo ./build/bouncer-xdp cleanup veth-bench
    ./tools/setup_veth_lab.sh stop
    ```
+   (`stop` also runs `bouncer-xdp cleanup veth-bench`.)
 
 ---
 

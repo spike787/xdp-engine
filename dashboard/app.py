@@ -35,6 +35,13 @@ def get_db():
         db.row_factory = sqlite3.Row
     return db
 
+@app.errorhandler(sqlite3.Error)
+def database_error(e):
+    # Say so instead of showing zeros: a missing or unreadable database must
+    # not look like a quiet system or a stopped engine.
+    app.logger.error("database error on %s: %s", request.path, e)
+    return jsonify({"error": f"database error: {e}", "database": DB_PATH}), 503
+
 @app.teardown_appcontext
 def close_connection(exception):
     db = getattr(g, '_database', None)
@@ -48,49 +55,41 @@ def index():
 
 @app.route('/api/summary')
 def api_summary():
-    try:
-        db = get_db()
-        total_events = db.execute("SELECT count(*) FROM events").fetchone()[0]
-        total_alerts = db.execute("SELECT count(*) FROM alerts").fetchone()[0]
-        # Active blocks, straight from the decisions table - the same
-        # source of truth bouncer-xdp polls via Local API's /decisions.
-        # This used to be estimated from alerts/actions rows instead, which
-        # missed two cases: a manual `block <ip>` (engine-cli) never writes
-        # an alerts row at all, so it never counted as active here even
-        # though it's actively enforced; and `unblock <ip>` only records an
-        # "unblock" row in decisions, never an "unblocked" row in actions
-        # (which is what the old NOT EXISTS clause checked for), so a
-        # manually-unblocked IP kept counting as blocked here until its
-        # original TTL happened to elapse. Querying decisions directly -
-        # latest row per IP wins, only a still-active "block" counts -
-        # avoids both.
-        active_blocks = db.execute("""
-            SELECT count(*) FROM (
-                SELECT ip, action, expires_at_unix,
-                       ROW_NUMBER() OVER (PARTITION BY ip ORDER BY id DESC) AS rn
-                FROM decisions
-            )
-            WHERE rn = 1 AND action = 'block'
-              AND (expires_at_unix = 0 OR expires_at_unix > strftime('%s', 'now'))
-        """).fetchone()[0]
-        
-        # Total drops (max dropped metric)
-        row = db.execute("SELECT dropped FROM metrics ORDER BY ts DESC, rowid DESC LIMIT 1").fetchone()
-        total_drops = row[0] if row else 0
-        
-        return jsonify({
-            "total_events": total_events,
-            "total_alerts": total_alerts,
-            "active_blocks": active_blocks,
-            "total_drops": total_drops
-        })
-    except Exception:
-        return jsonify({
-            "total_events": 0,
-            "total_alerts": 0,
-            "active_blocks": 0,
-            "total_drops": 0
-        })
+    db = get_db()
+    total_events = db.execute("SELECT count(*) FROM events").fetchone()[0]
+    total_alerts = db.execute("SELECT count(*) FROM alerts").fetchone()[0]
+    # Active blocks, straight from the decisions table - the same
+    # source of truth bouncer-xdp polls via Local API's /decisions.
+    # This used to be estimated from alerts/actions rows instead, which
+    # missed two cases: a manual `block <ip>` (engine-cli) never writes
+    # an alerts row at all, so it never counted as active here even
+    # though it's actively enforced; and `unblock <ip>` only records an
+    # "unblock" row in decisions, never an "unblocked" row in actions
+    # (which is what the old NOT EXISTS clause checked for), so a
+    # manually-unblocked IP kept counting as blocked here until its
+    # original TTL happened to elapse. Querying decisions directly -
+    # latest row per IP wins, only a still-active "block" counts -
+    # avoids both.
+    active_blocks = db.execute("""
+        SELECT count(*) FROM (
+            SELECT ip, action, expires_at_unix,
+                   ROW_NUMBER() OVER (PARTITION BY ip ORDER BY id DESC) AS rn
+            FROM decisions
+        )
+        WHERE rn = 1 AND action = 'block'
+          AND (expires_at_unix = 0 OR expires_at_unix > strftime('%s', 'now'))
+    """).fetchone()[0]
+    
+    # Total drops (max dropped metric)
+    row = db.execute("SELECT dropped FROM metrics ORDER BY ts DESC, rowid DESC LIMIT 1").fetchone()
+    total_drops = row[0] if row else 0
+    
+    return jsonify({
+        "total_events": total_events,
+        "total_alerts": total_alerts,
+        "active_blocks": active_blocks,
+        "total_drops": total_drops
+    })
 
 @app.route('/api/alerts')
 def api_alerts():
@@ -186,70 +185,62 @@ def api_alert(alert_id):
 
 @app.route('/api/panels')
 def api_panels():
-    try:
-        db = get_db()
-        
-        # Same fix as api_summary's active_blocks count: read the decisions
-        # table (the actual enforcement source of truth bouncer-xdp polls),
-        # not alerts/actions, so manual blocks show up and manual unblocks
-        # are reflected immediately instead of only at the original TTL.
-        rows = db.execute("""
-            SELECT d.ip, d.expires_at_unix, d.ttl_seconds, o.offense_count
-            FROM (
-                SELECT ip, action, expires_at_unix, ttl_seconds,
-                       ROW_NUMBER() OVER (PARTITION BY ip ORDER BY id DESC) AS rn
-                FROM decisions
-            ) d
-            LEFT JOIN offenders o ON d.ip = o.ip
-            WHERE d.rn = 1 AND d.action = 'block'
-              AND (d.expires_at_unix = 0 OR d.expires_at_unix > strftime('%s', 'now'))
-        """).fetchall()
+    db = get_db()
+    
+    # Same fix as api_summary's active_blocks count: read the decisions
+    # table (the actual enforcement source of truth bouncer-xdp polls),
+    # not alerts/actions, so manual blocks show up and manual unblocks
+    # are reflected immediately instead of only at the original TTL.
+    rows = db.execute("""
+        SELECT d.ip, d.expires_at_unix, d.ttl_seconds, o.offense_count
+        FROM (
+            SELECT ip, action, expires_at_unix, ttl_seconds,
+                   ROW_NUMBER() OVER (PARTITION BY ip ORDER BY id DESC) AS rn
+            FROM decisions
+        ) d
+        LEFT JOIN offenders o ON d.ip = o.ip
+        WHERE d.rn = 1 AND d.action = 'block'
+          AND (d.expires_at_unix = 0 OR d.expires_at_unix > strftime('%s', 'now'))
+    """).fetchall()
 
-        now_unix = int(time.time())
-        active_blocks = []
-        for r in rows:
-            permanent = (r['expires_at_unix'] == 0)
-            remain = 0 if permanent else max(r['expires_at_unix'] - now_unix, 0)
-            active_blocks.append({
-                "ip": r['ip'],
-                "remain": remain,
-                "permanent": permanent,
-                "offense": r['offense_count'] or 0
-            })
-                
-        offenders = db.execute("SELECT ip, offense_count, last_offense FROM offenders ORDER BY offense_count DESC, last_offense DESC LIMIT 10").fetchall()
-        
-        metrics = db.execute("SELECT tcp, udp, icmp, other, ts, syn_limit, xdp_mode FROM metrics ORDER BY ts DESC, rowid DESC LIMIT 1").fetchone()
-        if not metrics:
-            metrics = {"tcp": 0, "udp": 0, "icmp": 0, "other": 0, "ts": 0, "syn_limit": 200, "xdp_mode": "STANDBY"}
-            
-        now = int(time.time())
-        engine_running = (now - metrics['ts']) < 8 and str(metrics['xdp_mode']).upper() not in ('OFFLINE', 'STANDBY', 'UNKNOWN')
-        try:
-            db_size = os.path.getsize(DB_PATH)
-        except OSError:
-            db_size = 0
-            
-        health = {
-            "running": engine_running,
-            "xdp_mode": metrics['xdp_mode'],
-            "syn_limit": metrics['syn_limit'],
-            "db_size": db_size
-        }
-        
-        return jsonify({
-            "active_blocks": active_blocks,
-            "offenders": [dict(o) for o in offenders],
-            "protocol_mix": {"tcp": metrics['tcp'], "udp": metrics['udp'], "icmp": metrics['icmp'], "other": metrics['other']},
-            "health": health
+    now_unix = int(time.time())
+    active_blocks = []
+    for r in rows:
+        permanent = (r['expires_at_unix'] == 0)
+        remain = 0 if permanent else max(r['expires_at_unix'] - now_unix, 0)
+        active_blocks.append({
+            "ip": r['ip'],
+            "remain": remain,
+            "permanent": permanent,
+            "offense": r['offense_count'] or 0
         })
-    except Exception as e:
-        return jsonify({
-            "active_blocks": [],
-            "offenders": [],
-            "protocol_mix": {"tcp": 0, "udp": 0, "icmp": 0, "other": 0},
-            "health": {"running": False, "xdp_mode": "STANDBY", "syn_limit": 200, "db_size": 0, "error": str(e)}
-        })
+            
+    offenders = db.execute("SELECT ip, offense_count, last_offense FROM offenders ORDER BY offense_count DESC, last_offense DESC LIMIT 10").fetchall()
+    
+    metrics = db.execute("SELECT tcp, udp, icmp, other, ts, syn_limit, engine_mode FROM metrics ORDER BY ts DESC, rowid DESC LIMIT 1").fetchone()
+    if not metrics:
+        metrics = {"tcp": 0, "udp": 0, "icmp": 0, "other": 0, "ts": 0, "syn_limit": 200, "engine_mode": "STANDBY"}
+        
+    now = int(time.time())
+    engine_running = (now - metrics['ts']) < 8 and str(metrics['engine_mode']).upper() not in ('OFFLINE', 'STANDBY', 'UNKNOWN')
+    try:
+        db_size = os.path.getsize(DB_PATH)
+    except OSError:
+        db_size = 0
+        
+    health = {
+        "running": engine_running,
+        "engine_mode": metrics['engine_mode'],
+        "syn_limit": metrics['syn_limit'],
+        "db_size": db_size
+    }
+    
+    return jsonify({
+        "active_blocks": active_blocks,
+        "offenders": [dict(o) for o in offenders],
+        "protocol_mix": {"tcp": metrics['tcp'], "udp": metrics['udp'], "icmp": metrics['icmp'], "other": metrics['other']},
+        "health": health
+    })
 
 @app.route('/api/timeline')
 def api_timeline():

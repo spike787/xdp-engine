@@ -117,6 +117,7 @@ std::vector<std::string> build_allowlist(const Options& o) {
 std::vector<std::string> build_never_block(const Options& o, const std::vector<std::string>& allow) {
     std::vector<std::string> nb = allow;
     nb.insert(nb.end(), o.never_block_extra.begin(), o.never_block_extra.end());
+    nb.insert(nb.end(), o.trusted_proxies.begin(), o.trusted_proxies.end());
     for (auto& a : discover_never_block()) nb.push_back(a);
     return nb;
 }
@@ -230,7 +231,9 @@ int run_engine(const Options& o) {
         // --- Readers and monitors (each on its own thread) -------------------
         SshDetector ssh{o.auth_log, on_event, o.state_dir};
         std::jthread ssh_thread{[&ssh](std::stop_token st) { ssh.run(st); }};
-        HttpDetector http{o.access_log, rules, on_event, o.state_dir};  // starts its own thread
+        TrustedProxies trusted_proxies;
+        for (const auto& p : o.trusted_proxies) trusted_proxies.add(p);
+        HttpDetector http{o.access_log, rules, on_event, o.state_dir, trusted_proxies};  // starts its own thread
         std::unique_ptr<DnsDetector> dns;
         std::jthread dns_thread;
         if (!o.dns_log.empty()) {
@@ -239,9 +242,26 @@ int run_engine(const Options& o) {
         }
         KernelEventReader kernel_events{maps.events_fd(), on_event, runner};
         SurgeMonitor surges{maps.surge_fd(), o.surge_min_syn_pps, o.surge_min_udp_pps, on_event};
-        MetricsMonitor metrics{blocklist, storage, maps, enforce_mode};
+        MetricsMonitor metrics{blocklist, storage, maps, enforce_mode, [&] {
+            const auto losses = maps.event_losses();
+            return std::vector<std::pair<std::string, std::uint64_t>>{
+                {"events_processed", sink.events_processed()},
+                {"alerts_raised", sink.alerts_raised()},
+                {"rule_eval_microseconds", sink.rule_eval_microseconds()},
+                {"kernel_events_suppressed", losses.suppressed},
+                {"kernel_events_lost", losses.lost},
+                {"storage_rows_dropped", storage.dropped_rows()},
+                {"rule_state_overflow", rules.tracking_overflow()},
+                {"http_lines_oversized", http.oversized_dropped()},
+                {"http_lines_unparsed", http.unparsed_lines()},
+                {"http_lines_proxy_unattributed", http.proxy_unattributed()},
+                {"webhooks_sent", notifier.sent()},
+                {"webhooks_failed", notifier.failed()},
+                {"webhooks_dropped", notifier.dropped()},
+            };
+        }};
 
-        log_info("XDP attached to " + o.iface +
+        log_info("watching " + o.iface + " (XDP is attached by bouncer-xdp)" +
                  ". Commands: mode [detect|enforce|show] | allow <ip> | unallow <ip> | block <ip> | unblock <ip> | "
                  "list | stats | alerts | export [events|alerts|all] | approve <id> | deny <id> | quit");
 

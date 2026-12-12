@@ -3,7 +3,10 @@
 
 #include <net/if.h>
 
+#include <bpf/libbpf.h>
+
 #include <stdexcept>
+#include <vector>
 
 #include "common.h"
 #include "engine_log.h"
@@ -29,6 +32,7 @@ XdpMaps::XdpMaps(const std::string& ifname) : ifname_{ifname} {
     limits_fd_ = open_pinned("limits");
     proto_stats_fd_ = open_pinned("proto_stats");
     surge_fd_ = open_pinned("surge");
+    event_budget_fd_ = open_pinned("event_budget");
     if (surge_fd_ < 0) {
         log_warn("the loaded XDP program has no 'surge' map - it is older than this engine. "
                  "Flood totals, UDP scans and ICMP sweeps need the new one: sudo ./build/bouncer-xdp cleanup " +
@@ -36,6 +40,22 @@ XdpMaps::XdpMaps(const std::string& ifname) : ifname_{ifname} {
     }
 
     set_syn_limit(200);
+}
+
+XdpMaps::EventLosses XdpMaps::event_losses() const {
+    EventLosses total;
+    if (event_budget_fd_ < 0) return total;
+    const int ncpu = libbpf_num_possible_cpus();
+    if (ncpu <= 0) return total;
+    std::vector<event_budget> per_cpu(static_cast<std::size_t>(ncpu));
+    for (std::uint32_t reason = 0; reason < EVENT_REASONS; ++reason) {
+        if (bpf_map_lookup_elem(event_budget_fd_, &reason, per_cpu.data()) != 0) continue;
+        for (const auto& b : per_cpu) {
+            total.suppressed += b.suppressed;
+            total.lost += b.lost;
+        }
+    }
+    return total;
 }
 
 void XdpMaps::set_syn_limit(std::uint32_t limit) {

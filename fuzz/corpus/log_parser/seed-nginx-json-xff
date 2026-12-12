@@ -1,0 +1,1 @@
+{"time":"2026-12-12T10:00:00+00:00","remote_addr":"10.0.0.5","request":"GET /x?id=1 HTTP/1.1","status":"200","http_user_agent":"curl/8","http_x_forwarded_for":"198.51.100.1, 10.0.0.9"}

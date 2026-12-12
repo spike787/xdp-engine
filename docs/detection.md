@@ -218,6 +218,15 @@ in `BanGuardConfig`.
 
 ## Rules and playbooks: what each setting does
 
+- `notify` writes a console line, and POSTs the alert as JSON to
+  `NOTIFY_WEBHOOK_URL` when that is set (in `/etc/xdp-engine/xdp-engine.env`
+  for the service). The URL must be `https://` (`http://` only to
+  localhost). With `NOTIFY_WEBHOOK_SECRET` set, each POST carries
+  `X-XDP-Engine-Timestamp` and `X-XDP-Engine-Signature: sha256=<hex>`, the
+  HMAC-SHA256 of `<timestamp>.<body>` with the secret, so the receiver can
+  check where it came from and reject replays. Each message gets 3 tries
+  (1 s and 2 s apart); at most 1,000 wait, and the rest are dropped and
+  counted (`xdp_engine_webhooks_dropped_total`).
 - `action: block` lets the playbook's `block` step run. `action: alert`
   records the alert and skips the block step, even if the playbook has one.
 - `block_seconds` is the first block length. A repeat offender gets 6x,
@@ -268,6 +277,44 @@ that (`http_classifier.h`):
 `patterns:` on an http_* rule add RE2 matches on the decoded path, query
 (and User-Agent for SQLi and scanners). POST bodies are not in access logs,
 so injections sent only in a body are not seen.
+
+## Web logs behind a proxy, and JSON logs
+
+Behind a reverse proxy, CDN or load balancer, nginx's `$remote_addr` is
+the proxy. Blocking it would block everyone, so give its address or range
+to the engine:
+
+```bash
+sudo ./build/engine eth0 --trusted-proxy 10.0.0.0/24 --trusted-proxy 2001:db8:1b::/48
+```
+
+and log the forwarded client, either by adding `"$http_x_forwarded_for"`
+after the user agent of the usual combined format:
+
+```nginx
+log_format proxied '$remote_addr - $remote_user [$time_local] "$request" '
+                   '$status $body_bytes_sent "$http_referer" "$http_user_agent" '
+                   '"$http_x_forwarded_for"';
+```
+
+or with nginx's JSON format, which the engine also reads (one object per
+line; `request_method` + `request_uri` may replace `request`):
+
+```nginx
+log_format json escape=json '{"time":"$time_iso8601","remote_addr":"$remote_addr",'
+    '"request":"$request","status":"$status","http_referer":"$http_referer",'
+    '"http_user_agent":"$http_user_agent","http_x_forwarded_for":"$http_x_forwarded_for"}';
+```
+
+A request from a trusted proxy is credited to the rightmost
+`X-Forwarded-For` address that isn't itself a trusted proxy (earlier
+entries are whatever the client claimed). The header is ignored for
+requests that didn't come from a trusted proxy, since anyone can send it.
+Trusted proxies are added to the never-block list. A request from a
+trusted proxy whose line doesn't name a client is skipped, never credited
+to the proxy, and counted in `xdp_engine_http_lines_proxy_unattributed_total`.
+Lines in no known format are counted in
+`xdp_engine_http_lines_unparsed_total`, and the first one is logged.
 
 ## Kernel-side detection (xdp_prog.bpf.c)
 

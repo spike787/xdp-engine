@@ -61,7 +61,7 @@ struct RetentionPolicy {
 
 class Storage {
 public:
-    static constexpr int kSchemaVersion = 3;
+    static constexpr int kSchemaVersion = 4;
     static constexpr std::size_t kDefaultQueueLimit = 100000;
 
     // Opens (creating if needed) and brings the schema up to date. Events
@@ -95,7 +95,11 @@ public:
     // Deletes history older than the retention policy. Returns rows deleted.
     // Called by the writer thread about once a minute; public for tests.
     long long prune(int64_t now_ms);
-    void insert_metrics(uint64_t ts, uint64_t dropped, uint64_t passed, uint64_t tcp, uint64_t udp, uint64_t icmp, uint64_t other, int syn_limit, const std::string& xdp_mode);
+    void insert_metrics(uint64_t ts, uint64_t dropped, uint64_t passed, uint64_t tcp, uint64_t udp, uint64_t icmp, uint64_t other, int syn_limit, const std::string& engine_mode);
+
+    // The engine's own counters (name -> value since it started), replaced
+    // as a set at `ts`. Shown by local-api's /metrics.
+    void write_counters(uint64_t ts, const std::vector<std::pair<std::string, uint64_t>>& counters);
 
     // The engine stopped: a metrics row at `ts` that keeps the last counters
     // and says OFFLINE, so the dashboard shows it straight away.
@@ -165,6 +169,7 @@ private:
     StmtPtr get_latest_metrics_stmt_;
     StmtPtr count_alerts_stmt_;
     StmtPtr count_events_stmt_;
+    StmtPtr get_counters_stmt_;
 
     RetentionPolicy retention_;
 

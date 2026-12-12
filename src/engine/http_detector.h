@@ -13,12 +13,13 @@
 #include "log_parser.h"
 #include "paths.h"
 #include "http_classifier.h"
+#include "http_client_addr.h"
 
 class HttpDetector {
 public:
     using EventCallback = std::function<void(const Event&)>;
     HttpDetector(const std::string& log_file, const RuleEngine& rule_engine, EventCallback cb,
-                 std::string state_dir = "");
+                 std::string state_dir = "", TrustedProxies trusted = {});
     ~HttpDetector();
 
     void process_line(const std::string& line);
@@ -27,13 +28,22 @@ public:
     // Lines longer than kMaxLineBytes that were not classified.
     std::uint64_t oversized_dropped() const { return oversized_dropped_.load(std::memory_order_relaxed); }
 
+    // Lines from a trusted proxy that don't say which client they were for.
+    std::uint64_t proxy_unattributed() const { return proxy_unattributed_.load(std::memory_order_relaxed); }
+
+    // Lines that matched no known web log format.
+    std::uint64_t unparsed_lines() const { return unparsed_.load(std::memory_order_relaxed); }
+
 private:
     std::atomic<std::uint64_t> oversized_dropped_{0};
+    std::atomic<std::uint64_t> unparsed_{0};
+    std::atomic<std::uint64_t> proxy_unattributed_{0};
     void watch_loop(std::stop_token st);
 
     std::string log_file_;
     std::string state_dir_;
     EventCallback cb_;
+    TrustedProxies trusted_;
 
     // Envelope parsing (ip/path/user_agent extraction) moved to
     // parsers/s01-parse/nginx-access.yaml, loaded through LogParser - see

@@ -16,7 +16,7 @@ concurrency:
 env:
   DEPS: >-
     clang libbpf-dev libelf-dev zlib1g-dev libyaml-cpp-dev libsqlite3-dev libgtest-dev
-    libcurl4-openssl-dev nlohmann-json3-dev libcpp-httplib-dev libre2-dev
+    libcurl4-openssl-dev libssl-dev nlohmann-json3-dev libcpp-httplib-dev libre2-dev
 
 jobs:
   # Build everything; unit tests as a normal user and as root (the

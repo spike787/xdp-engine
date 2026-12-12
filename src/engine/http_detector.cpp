@@ -15,8 +15,12 @@ static bool is_valid_ip(const std::string& ip) {
     return addrpfx::canonical_addr(ip).has_value();
 }
 HttpDetector::HttpDetector(const std::string& log_file, const RuleEngine& rule_engine, EventCallback cb,
-                           std::string state_dir)
-    : log_file_{log_file}, state_dir_{std::move(state_dir)}, cb_{std::move(cb)}, classifier_(rule_engine) {
+                           std::string state_dir, TrustedProxies trusted)
+    : log_file_{log_file},
+      state_dir_{std::move(state_dir)},
+      cb_{std::move(cb)},
+      trusted_{std::move(trusted)},
+      classifier_(rule_engine) {
     watcher_ = std::jthread([this](std::stop_token st) { watch_loop(st); });
 }
 
@@ -51,9 +55,31 @@ void HttpDetector::process_line(const std::string& line) {
     }
 
     ParsedLine parsed;
-    if (!parser_.parse_line(line, parsed)) return;
+    // nginx's JSON log format (escape=json) or the text formats.
+    const bool ok = (!line.empty() && line.front() == '{') ? parse_json_access_line(line, parsed)
+                                                           : parser_.parse_line(line, parsed);
+    if (!ok) {
+        if (!line.empty() && unparsed_.fetch_add(1, std::memory_order_relaxed) == 0) {
+            xlog::warn("HTTP", "a line in " + log_file_ + " matched no known log format (counted in "
+                               "xdp_engine_http_lines_unparsed_total); first one: " + line.substr(0, 200));
+        }
+        return;
+    }
     auto ip_it = parsed.fields.find("ip");
     if (ip_it == parsed.fields.end() || !is_valid_ip(ip_it->second)) return;
+    if (!trusted_.empty()) {
+        auto xff = parsed.fields.find("xff");
+        auto client = client_address(ip_it->second, xff == parsed.fields.end() ? "" : xff->second, trusted_);
+        if (!client) {
+            if (proxy_unattributed_.fetch_add(1, std::memory_order_relaxed) == 0) {
+                xlog::warn("HTTP", "a request from trusted proxy " + ip_it->second +
+                                       " doesn't name its client (log $http_x_forwarded_for; see docs/detection.md); "
+                                       "such lines are skipped, never credited to the proxy");
+            }
+            return;
+        }
+        ip_it->second = *client;
+    }
     // Decoding and classification are shared with replay-cli (http_events.h).
     for (const auto& e : http_events_from_line(parsed, classifier_, parser_.source(), evtime::now_ms())) cb_(e);
 }

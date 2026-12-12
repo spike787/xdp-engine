@@ -408,11 +408,71 @@ TEST(StorageMetricsTest, OfflineRowKeepsCountersAndIsTheLatest) {
     auto m = s.get_metrics_summary();
     ASSERT_TRUE(m.packets.has_data);
     EXPECT_EQ(m.packets.ts, 210u);
-    EXPECT_EQ(m.packets.xdp_mode, "OFFLINE");
+    EXPECT_EQ(m.packets.engine_mode, "OFFLINE");
     EXPECT_EQ(m.packets.dropped, 5u);
     EXPECT_EQ(m.packets.passed, 50u);
 
     s.insert_metrics(300, 6, 60, 40, 10, 5, 0, 200, "ENFORCE");
     s.mark_offline(300);  // same second: the later row still wins
-    EXPECT_EQ(s.get_metrics_summary().packets.xdp_mode, "OFFLINE");
+    EXPECT_EQ(s.get_metrics_summary().packets.engine_mode, "OFFLINE");
+}
+
+TEST(StorageSchemaV4, ModeColumnIsRenamedAndKeepsItsData) {
+    auto path = fresh_db_path();
+    std::filesystem::remove(path);
+    { Storage fresh(path); }
+    // Turn it back into a version-3 database, which named the column xdp_mode.
+    exec(path, R"(
+        ALTER TABLE metrics RENAME COLUMN engine_mode TO xdp_mode;
+        DROP TABLE engine_counters;
+        INSERT INTO metrics(ts, dropped, passed, tcp, udp, icmp, other, syn_limit, xdp_mode)
+            VALUES (100, 1, 2, 3, 4, 5, 6, 200, 'ENFORCE');
+        PRAGMA user_version = 3;
+    )");
+    {
+        Storage s(path);
+        EXPECT_EQ(s.get_metrics_summary().packets.engine_mode, "ENFORCE");
+    }
+    EXPECT_EQ(scalar(path, "SELECT count(*) FROM pragma_table_info('metrics') WHERE name = 'xdp_mode'"), 0);
+    EXPECT_EQ(scalar(path, "SELECT count(*) FROM pragma_table_info('metrics') WHERE name = 'engine_mode'"), 1);
+    EXPECT_EQ(scalar(path, "PRAGMA user_version"), Storage::kSchemaVersion);
+    std::filesystem::remove(path);
+}
+
+TEST(StorageMetricsTest, TotalsNeverGoDownWhenRowsArePruned) {
+    auto path = fresh_db_path();
+    std::filesystem::remove(path);
+    Storage s(path);
+    for (int i = 0; i < 3; ++i) {
+        Alert a{};
+        a.rule = "R";
+        a.src_ip = "10.0.0.1";
+        a.ts_ms = 1000;  // ancient: pruned below
+        s.insert_alert(a);
+        s.insert_event(ev("10.0.0.1", 1000));
+    }
+    s.flush();
+    auto before = s.get_metrics_summary();
+    EXPECT_EQ(before.alerts_total, 3);
+    EXPECT_EQ(before.events_total, 3);
+    s.prune(evtime::now_ms());
+    EXPECT_EQ(scalar(path, "SELECT count(*) FROM alerts"), 0);
+    auto after = s.get_metrics_summary();
+    EXPECT_EQ(after.alerts_total, 3);
+    EXPECT_EQ(after.events_total, 3);
+    std::filesystem::remove(path);
+}
+
+TEST(StorageMetricsTest, EngineCountersAreReplacedAsASet) {
+    auto path = fresh_db_path();
+    std::filesystem::remove(path);
+    Storage s(path);
+    s.write_counters(50, {{"events_processed", 10}, {"kernel_events_lost", 2}});
+    s.write_counters(60, {{"events_processed", 15}});
+    auto m = s.get_metrics_summary();
+    ASSERT_EQ(m.engine_counters.size(), 1u);
+    EXPECT_EQ(m.engine_counters[0].first, "events_processed");
+    EXPECT_EQ(m.engine_counters[0].second, 15u);
+    EXPECT_EQ(m.engine_counters_ts, 60u);
+    std::filesystem::remove(path);
 }

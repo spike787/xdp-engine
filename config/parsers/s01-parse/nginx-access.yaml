@@ -6,14 +6,16 @@
 # logged (still URL-encoded); http_request.h decodes it, splits the query
 # into arguments and resolves the path, and http_classifier.h decides
 # what the request is. Also accepts the "common" format (no referer /
-# user agent), HTTP/0.9-style request lines and nginx's \x escapes.
+# user agent), combined plus "$http_x_forwarded_for", HTTP/0.9-style
+# request lines and nginx's \x escapes. JSON logs (escape=json) are read
+# by http_client_addr.h instead.
 name: nginx-combined-access
 source: http_log
 # nginx $time_local, e.g. 09/Dec/2026:17:23:01 +0530; becomes the event time
 timestamp:
   field: ts
   format: nginx
-pattern: '^(\S+)\s+\S+\s+\S+\s+\[([^\]]*)\]\s+"(?:([A-Z]+)\s+)?(\S*)(?:\s+[^"]*)?"\s+(\d{3})\s+\S+(?:\s+"((?:[^"\\]|\\.)*)"\s+"((?:[^"\\]|\\.)*)")?'
+pattern: '^(\S+)\s+\S+\s+\S+\s+\[([^\]]*)\]\s+"(?:([A-Z]+)\s+)?(\S*)(?:\s+[^"]*)?"\s+(\d{3})\s+\S+(?:\s+"((?:[^"\\]|\\.)*)"\s+"((?:[^"\\]|\\.)*)"(?:\s+"((?:[^"\\]|\\.)*)")?)?'
 fields:
   - name: ip
     group: 1
@@ -29,4 +31,8 @@ fields:
     group: 6
   - name: user_agent
     group: 7
+  # "$http_x_forwarded_for" after the user agent, when the log_format adds
+  # it (read only for requests from a --trusted-proxy)
+  - name: xff
+    group: 8
 severity: 3

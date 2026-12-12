@@ -4,6 +4,9 @@
 // (surges from many sources), and the packet counters it stores once a
 // second for the dashboard and /metrics.
 #pragma once
+#include <utility>
+#include <vector>
+#include <functional>
 
 #include <atomic>
 #include <cstdint>
@@ -63,7 +66,12 @@ private:
 // and logs the drop rate while packets are being dropped.
 class MetricsMonitor {
 public:
-    MetricsMonitor(BlockList& blocklist, Storage& storage, const XdpMaps& maps, const std::atomic<bool>& enforce_mode);
+    // The engine's own counters, written to the database every few seconds
+    // (and once more when stopping) for local-api's /metrics.
+    using CounterSource = std::function<std::vector<std::pair<std::string, std::uint64_t>>()>;
+
+    MetricsMonitor(BlockList& blocklist, Storage& storage, const XdpMaps& maps, const std::atomic<bool>& enforce_mode,
+                   CounterSource counters = {});
 
     // Stops writing rows and waits for the thread (before the final
     // OFFLINE row, so nothing lands after it).
@@ -78,5 +86,6 @@ private:
     Storage& storage_;
     const XdpMaps& maps_;
     const std::atomic<bool>& enforce_mode_;
+    CounterSource counters_;
     std::jthread thread_;
 };

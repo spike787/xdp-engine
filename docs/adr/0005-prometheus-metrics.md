@@ -126,3 +126,13 @@ loop is a fact about that specific process, not a database row), so
 exposing it would mean each bouncer growing its own HTTP server and its
 own `/metrics` route - real, bounded-size follow-on work, intentionally
 left out here rather than quietly expanded into this change.
+
+## Later change
+
+The `metrics` table's `xdp_mode` column is now `engine_mode` (schema 4):
+it always held the engine's mode, never anything about XDP. The alert and
+event totals come from SQLite's AUTOINCREMENT counter instead of
+`COUNT(*)`, so pruning can't make a counter go down. The engine also
+writes its own counters (lost kernel events, dropped rows, webhooks, ...)
+to an `engine_counters` table, which `/metrics` shows; see
+[Local API](../local-api.md#prometheus-metrics).

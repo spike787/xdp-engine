@@ -6,6 +6,7 @@
 #include <iostream>
 #include <fstream>
 #include <sstream>
+#include <algorithm>
 #include <cctype>
 #include <climits>
 #include <ctime>
@@ -126,7 +127,7 @@ void Storage::prepare_statements() {
         "SELECT a.ts, a.rule, a.src_ip, a.action, a.label, o.offense_count FROM alerts a LEFT JOIN offenders o ON a.src_ip = o.ip ORDER BY a.id DESC LIMIT ?"));
 
     insert_metrics_stmt_.reset(prepare(
-        "INSERT INTO metrics(ts, dropped, passed, tcp, udp, icmp, other, syn_limit, xdp_mode) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+        "INSERT INTO metrics(ts, dropped, passed, tcp, udp, icmp, other, syn_limit, engine_mode) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)"));
 
     delete_metrics_stmt_.reset(prepare("DELETE FROM metrics WHERE ts < ?"));
 
@@ -155,11 +156,14 @@ void Storage::prepare_statements() {
     // showcase UI shows, not a second, potentially-drifting source of
     // truth for the same data.
     get_latest_metrics_stmt_.reset(prepare(
-        "SELECT ts, dropped, passed, tcp, udp, icmp, other, syn_limit, xdp_mode "
+        "SELECT ts, dropped, passed, tcp, udp, icmp, other, syn_limit, engine_mode "
         "FROM metrics ORDER BY ts DESC, rowid DESC LIMIT 1"));
 
-    count_alerts_stmt_.reset(prepare("SELECT COUNT(*) FROM alerts"));
-    count_events_stmt_.reset(prepare("SELECT COUNT(*) FROM events"));
+    // Rows ever written, not rows still kept: AUTOINCREMENT's high-water
+    // mark never goes down when old rows are pruned, as a counter must not.
+    count_alerts_stmt_.reset(prepare("SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'alerts'), 0)"));
+    count_events_stmt_.reset(prepare("SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'events'), 0)"));
+    get_counters_stmt_.reset(prepare("SELECT name, value, ts FROM engine_counters ORDER BY name"));
 }
 
 void Storage::exec_schema() {
@@ -203,7 +207,6 @@ void Storage::exec_schema() {
     // Attempt to add label column for backwards compatibility
     sqlite3_exec(db_.get(), "ALTER TABLE alerts ADD COLUMN label TEXT", nullptr, nullptr, nullptr);
     sqlite3_exec(db_.get(), "ALTER TABLE metrics ADD COLUMN syn_limit INTEGER DEFAULT 200", nullptr, nullptr, nullptr);
-    sqlite3_exec(db_.get(), "ALTER TABLE metrics ADD COLUMN xdp_mode TEXT DEFAULT 'unknown'", nullptr, nullptr, nullptr);
     // Added for the Local API / multi-host export (ROADMAP.md phase 1); default
     // keeps existing single-host rows meaningful without a backfill.
     sqlite3_exec(db_.get(), "ALTER TABLE alerts ADD COLUMN host TEXT DEFAULT 'local'", nullptr, nullptr, nullptr);
@@ -247,6 +250,19 @@ void Storage::migrate() {
         )");
         // v3: what matched (libinjection fingerprint, traversal reason, ...)
         if (!has_column(db, "events", "detail")) exec_or_throw(db, "ALTER TABLE events ADD COLUMN detail TEXT");
+        // v4: metrics.xdp_mode held the engine's mode (ENFORCE/DETECT/OFFLINE),
+        // not anything about XDP, so it is now engine_mode; and the engine's
+        // own counters (lost kernel events, dropped rows, ...) get a table.
+        if (!has_column(db, "metrics", "engine_mode")) {
+            exec_or_throw(db, has_column(db, "metrics", "xdp_mode")
+                                  ? "ALTER TABLE metrics RENAME COLUMN xdp_mode TO engine_mode"
+                                  : "ALTER TABLE metrics ADD COLUMN engine_mode TEXT DEFAULT 'unknown'");
+        }
+        exec_or_throw(db, R"(
+            CREATE TABLE IF NOT EXISTS engine_counters (
+                name TEXT PRIMARY KEY, value INTEGER NOT NULL, ts INTEGER NOT NULL
+            );
+        )");
         if (version < kSchemaVersion) {
             exec_or_throw(db, "PRAGMA user_version = " + std::to_string(kSchemaVersion));
         }
@@ -442,7 +458,7 @@ void Storage::print_last_alerts(int limit, std::function<void(const std::string&
     }
 }
 
-void Storage::insert_metrics(uint64_t ts, uint64_t dropped, uint64_t passed, uint64_t tcp, uint64_t udp, uint64_t icmp, uint64_t other, int syn_limit, const std::string& xdp_mode) {
+void Storage::insert_metrics(uint64_t ts, uint64_t dropped, uint64_t passed, uint64_t tcp, uint64_t udp, uint64_t icmp, uint64_t other, int syn_limit, const std::string& engine_mode) {
     std::lock_guard<std::mutex> lock(db_mutex_);
     
     // Insert new metrics
@@ -455,7 +471,7 @@ void Storage::insert_metrics(uint64_t ts, uint64_t dropped, uint64_t passed, uin
     sqlite3_bind_int64(insert_metrics_stmt_.get(), 6, icmp);
     sqlite3_bind_int64(insert_metrics_stmt_.get(), 7, other);
     sqlite3_bind_int(insert_metrics_stmt_.get(), 8, syn_limit);
-    sqlite3_bind_text(insert_metrics_stmt_.get(), 9, xdp_mode.c_str(), -1, SQLITE_STATIC);
+    sqlite3_bind_text(insert_metrics_stmt_.get(), 9, engine_mode.c_str(), -1, SQLITE_STATIC);
     if (sqlite3_step(insert_metrics_stmt_.get()) != SQLITE_DONE) {
         xlog::error("STORAGE", std::string("metrics insert failed: ") + sqlite3_errmsg(db_.get()));
     }
@@ -467,11 +483,32 @@ void Storage::insert_metrics(uint64_t ts, uint64_t dropped, uint64_t passed, uin
     sqlite3_step(delete_metrics_stmt_.get());
 }
 
+void Storage::write_counters(uint64_t ts, const std::vector<std::pair<std::string, uint64_t>>& counters) {
+    std::lock_guard<std::mutex> lock(db_mutex_);
+    sqlite3* db = db_.get();
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_exec(db, "BEGIN", nullptr, nullptr, nullptr) != SQLITE_OK) return;
+    bool ok = sqlite3_exec(db, "DELETE FROM engine_counters", nullptr, nullptr, nullptr) == SQLITE_OK &&
+              sqlite3_prepare_v2(db, "INSERT INTO engine_counters(name, value, ts) VALUES(?, ?, ?)", -1, &st, nullptr) ==
+                  SQLITE_OK;
+    for (const auto& [name, value] : counters) {
+        if (!ok) break;
+        sqlite3_reset(st);
+        sqlite3_bind_text(st, 1, name.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(st, 2, static_cast<sqlite3_int64>(value));
+        sqlite3_bind_int64(st, 3, static_cast<sqlite3_int64>(ts));
+        ok = sqlite3_step(st) == SQLITE_DONE;
+    }
+    sqlite3_finalize(st);
+    if (!ok) xlog::error("STORAGE", std::string("writing counters failed: ") + sqlite3_errmsg(db));
+    sqlite3_exec(db, ok ? "COMMIT" : "ROLLBACK", nullptr, nullptr, nullptr);
+}
+
 void Storage::mark_offline(uint64_t ts) {
     std::lock_guard<std::mutex> lock(db_mutex_);
     sqlite3_stmt* st = nullptr;
     const char* sql =
-        "INSERT INTO metrics(ts, dropped, passed, tcp, udp, icmp, other, syn_limit, xdp_mode) "
+        "INSERT INTO metrics(ts, dropped, passed, tcp, udp, icmp, other, syn_limit, engine_mode) "
         "SELECT ?, dropped, passed, tcp, udp, icmp, other, syn_limit, 'OFFLINE' FROM "
         "(SELECT * FROM metrics ORDER BY ts DESC, rowid DESC LIMIT 1) "
         "UNION ALL SELECT ?, 0, 0, 0, 0, 0, 0, 0, 'OFFLINE' WHERE NOT EXISTS (SELECT 1 FROM metrics)";
@@ -680,7 +717,7 @@ MetricsSummary Storage::get_metrics_summary() {
             m.packets.other = static_cast<std::uint64_t>(sqlite3_column_int64(stmt, 6));
             m.packets.syn_limit = sqlite3_column_int(stmt, 7);
             const unsigned char* mode_text = sqlite3_column_text(stmt, 8);
-            m.packets.xdp_mode = mode_text ? reinterpret_cast<const char*>(mode_text) : "";
+            m.packets.engine_mode = mode_text ? reinterpret_cast<const char*>(mode_text) : "";
         }
         sqlite3_reset(get_latest_metrics_stmt_.get());
 
@@ -689,6 +726,16 @@ MetricsSummary Storage::get_metrics_summary() {
             m.alerts_total = sqlite3_column_int64(count_alerts_stmt_.get(), 0);
         }
         sqlite3_reset(count_alerts_stmt_.get());
+
+        sqlite3_reset(get_counters_stmt_.get());
+        while (sqlite3_step(get_counters_stmt_.get()) == SQLITE_ROW) {
+            auto* st = get_counters_stmt_.get();
+            const unsigned char* name = sqlite3_column_text(st, 0);
+            m.engine_counters.push_back({name ? reinterpret_cast<const char*>(name) : "",
+                                         static_cast<std::uint64_t>(sqlite3_column_int64(st, 1))});
+            m.engine_counters_ts = std::max<std::uint64_t>(m.engine_counters_ts, static_cast<std::uint64_t>(sqlite3_column_int64(st, 2)));
+        }
+        sqlite3_reset(get_counters_stmt_.get());
 
         sqlite3_reset(count_events_stmt_.get());
         if (sqlite3_step(count_events_stmt_.get()) == SQLITE_ROW) {

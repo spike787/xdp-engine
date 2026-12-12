@@ -13,6 +13,8 @@ struct Options {
     std::string iface;
     std::vector<std::string> allow_extra;        // --allow, added to the kernel allowlist
     std::vector<std::string> never_block_extra;  // --never-block
+    std::vector<std::string> trusted_proxies;    // --trusted-proxy: web requests from these are credited to
+                                                 // X-Forwarded-For's client, and they are never blocked
     bool enforce = false;
     std::string auth_log;  // file, or "journald"; default picked by parse_options
     std::string access_log = "/var/log/nginx/access.log";

@@ -90,7 +90,7 @@ next to its own folder (`build/../config`), then inside it (the installed
 
 ```bash
 sudo dnf install -y clang llvm libbpf-devel elfutils-libelf-devel \
-    sqlite-devel yaml-cpp-devel libcurl-devel gtest-devel re2-devel python3-flask make gcc-c++
+    sqlite-devel yaml-cpp-devel libcurl-devel openssl-devel gtest-devel re2-devel python3-flask make gcc-c++
 ```
 
 ### Ubuntu / Debian
@@ -98,7 +98,7 @@ sudo dnf install -y clang llvm libbpf-devel elfutils-libelf-devel \
 ```bash
 sudo apt update
 sudo apt install -y clang llvm libbpf-dev libelf-dev libsqlite3-dev \
-    libyaml-cpp-dev libcurl4-openssl-dev libgtest-dev libre2-dev python3-flask make g++
+    libyaml-cpp-dev libcurl4-openssl-dev libssl-dev libgtest-dev libre2-dev python3-flask make g++
 ```
 
 ## Building
@@ -203,6 +203,10 @@ Useful options:
   restarts; `--db FILE` (default `engine.db`) is the database.
 - `--allow ADDR|RANGE` adds to the kernel allowlist and `--never-block
   ADDR|RANGE` to the list automatic blocks never touch (both repeatable).
+- `--trusted-proxy ADDR|RANGE` (repeatable): your reverse proxy, CDN or
+  load balancer. Web requests from it are credited to the client in
+  `X-Forwarded-For`, and it is never blocked. See
+  [Web logs behind a proxy](docs/detection.md#web-logs-behind-a-proxy-and-json-logs).
 - `--user NAME` switches to that user after setup (the services use
   `xdp-engine`); `--config-dir DIR` reads the detection settings from
   another folder.

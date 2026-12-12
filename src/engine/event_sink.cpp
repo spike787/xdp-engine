@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "event_sink.h"
 
+#include <chrono>
+
 #include "engine_log.h"
 
 std::optional<std::pair<std::string, std::string>> describe_event(const Event& e) {
@@ -26,7 +28,14 @@ std::optional<std::pair<std::string, std::string>> describe_event(const Event& e
 }
 
 void EventSink::run_rules(const Event& e) {
-    for (auto a : rules_.process(e)) {
+    events_.fetch_add(1, std::memory_order_relaxed);
+    const auto t0 = std::chrono::steady_clock::now();
+    auto alerts = rules_.process(e);
+    rule_ns_.fetch_add(static_cast<std::uint64_t>(
+                           std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()),
+                       std::memory_order_relaxed);
+    alerts_.fetch_add(alerts.size(), std::memory_order_relaxed);
+    for (auto& a : alerts) {
         print_log("[ALERT]", a.rule + " from " + a.src_ip + " (" + a.severity + ", action " + a.action + ")",
                   "\x1b[35m",
                   {{"rule", a.rule}, {"ip", a.src_ip}, {"severity", a.severity}, {"action", a.action},

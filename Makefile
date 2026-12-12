@@ -36,8 +36,7 @@ COMMON_H  := $(wildcard src/common/*.h)
 ENGINE_H  := $(wildcard src/engine/*.h)
 BOUNCER_H := $(wildcard src/bouncers/*.h)
 
-# Engine sources other than main(); shared with the tests (which skip
-# notifier.cpp, the only one needing libcurl).
+# Engine sources other than main(); shared with the tests.
 ENGINE_LIB_SRC := src/engine/rule_engine.cpp src/engine/playbook_runner.cpp \
                   src/engine/notifier.cpp src/engine/http_detector.cpp src/common/storage.cpp \
                   src/engine/options.cpp src/engine/preflight.cpp src/engine/host_info.cpp \
@@ -70,7 +69,7 @@ $(B)/xdp_prog.bpf.o: bpf/xdp_prog.bpf.c src/common/common.h | $(B)
 	$(CLANG) $(BPF_CFLAGS) -c $< -o $@
 
 $(B)/engine: src/engine/main.cpp $(ENGINE_LIB_SRC) $(COMMON_H) $(ENGINE_H) $(LIBINJ) | $(B)
-	$(CXX) $(CXXFLAGS) src/engine/main.cpp $(ENGINE_LIB_SRC) -o $@ -lbpf -lelf -lz -lyaml-cpp -lsqlite3 -lcurl $(DETECT_LIBS)
+	$(CXX) $(CXXFLAGS) src/engine/main.cpp $(ENGINE_LIB_SRC) -o $@ -lbpf -lelf -lz -lyaml-cpp -lsqlite3 -lcurl -lcrypto $(DETECT_LIBS)
 
 $(B)/engine-cli: src/cli/engine-cli.cpp | $(B)
 	$(CXX) -O2 -Wall -Wextra $< -o $@
@@ -101,9 +100,9 @@ engine engine-cli local-api bouncer-xdp bouncer-nft replay-cli: %: $(B)/%
 bench: $(B)/bench_flood
 
 TEST_SRC := $(wildcard tests/test_*.cpp)
-TEST_LIBS := -lgtest -lgtest_main -lyaml-cpp -lsqlite3 -lbpf -lelf -lz -lcurl $(DETECT_LIBS) $(HTTPLIB_FLAGS)
+TEST_LIBS := -lgtest -lgtest_main -lyaml-cpp -lsqlite3 -lbpf -lelf -lz -lcurl -lcrypto $(DETECT_LIBS) $(HTTPLIB_FLAGS)
 TEST_DEPS := $(TEST_SRC) tests/test_support.h $(ENGINE_LIB_SRC) $(COMMON_H) $(ENGINE_H) $(BOUNCER_H) $(LIBINJ)
-TEST_BUILD_SRC := $(TEST_SRC) $(filter-out src/engine/notifier.cpp,$(ENGINE_LIB_SRC))
+TEST_BUILD_SRC := $(TEST_SRC) $(ENGINE_LIB_SRC)
 # Tests run from the repository root (they read config/), wherever started.
 TEST_DEFS := -DXDP_REPO_ROOT='"$(CURDIR)"'
 
@@ -119,7 +118,7 @@ ASAN_FLAGS := -fsanitize=address,undefined -g -O1
 asan: $(B)/engine_asan
 $(B)/engine_asan: src/engine/main.cpp $(ENGINE_LIB_SRC) $(COMMON_H) $(ENGINE_H) $(LIBINJ) | $(B)
 	$(CXX) -std=c++20 $(ASAN_FLAGS) -Wall -Wextra -pthread $(INCLUDES) src/engine/main.cpp $(ENGINE_LIB_SRC) -o $@ \
-	    -lbpf -lelf -lz -lyaml-cpp -lsqlite3 -lcurl $(DETECT_LIBS)
+	    -lbpf -lelf -lz -lyaml-cpp -lsqlite3 -lcurl -lcrypto $(DETECT_LIBS)
 
 # Unit tests built with sanitizers: ASan+UBSan (memory errors, undefined
 # behaviour) and TSan (data races). Run from the repository root.

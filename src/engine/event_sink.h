@@ -5,6 +5,8 @@
 // once.
 #pragma once
 
+#include <atomic>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <utility>
@@ -27,7 +29,13 @@ public:
     // rules; the rest are logged and stored first.
     void operator()(const Event& e);
 
+    // Since start: events handled, alerts raised, and time spent in the rules.
+    std::uint64_t events_processed() const { return events_.load(std::memory_order_relaxed); }
+    std::uint64_t alerts_raised() const { return alerts_.load(std::memory_order_relaxed); }
+    std::uint64_t rule_eval_microseconds() const { return rule_ns_.load(std::memory_order_relaxed) / 1000; }
+
 private:
+    std::atomic<std::uint64_t> events_{0}, alerts_{0}, rule_ns_{0};
     void run_rules(const Event& e);
     RuleEngine& rules_;
     PlaybookRunner& runner_;
