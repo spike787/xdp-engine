@@ -452,11 +452,15 @@ std::size_t RuleEngine::tracked_sources() {
     return n;
 }
 
-void RuleEngine::override_rules(int threshold, int window) {
-    for (auto& r : rules_) {
-        if (r.type == "threshold") {
-            if (threshold > 0) r.threshold = threshold;
-            if (window > 0) r.window = std::chrono::seconds(window);
-        }
-    }
+void RuleEngine::reset_state() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    windows_.clear();
+    distinct_.clear();
+    scored_.clear();
+    cooldowns_.clear();
+    seq_states_.clear();
+    watermark_ms_ = 0;
+    last_sweep_ms_ = 0;
+    since_sweep_ = 0;
+    overflow_ = 0;
 }

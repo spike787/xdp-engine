@@ -30,7 +30,6 @@ import os
 import platform
 import sqlite3
 import statistics
-import subprocess
 import sys
 import time
 from collections import Counter, defaultdict, deque

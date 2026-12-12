@@ -116,6 +116,15 @@ C++20 program: `engine`, `engine-cli`, `local-api`, the two bouncers
 needed; run as root, they also test switching users). `make clean`
 removes `build/`.
 
+More tests (each pull request runs all of them on GitHub):
+
+| Command | What it checks |
+|---|---|
+| `make test-asan`, `make test-tsan` | The unit tests built with sanitizers: memory errors and undefined behaviour, then data races |
+| `make xdp-prog-test` then `sudo ./build/xdp-prog-test` | The XDP program itself, with test packets run through it in the kernel |
+| `make fuzz` | Fuzzers for the log parsers ([docs/detection.md](docs/detection.md)) |
+| `sudo tests/integration/netns_e2e.sh` | The whole stack on a virtual network: clients connect, an SSH brute force gets blocked, the block survives an engine restart, and packets with forged sources never cause a block. Stop the services or the demo first |
+
 ## Running the stack
 
 Start the dashboard, enforcement, the Local API, and the engine, in that

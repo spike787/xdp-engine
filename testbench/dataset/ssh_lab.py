@@ -41,7 +41,6 @@ Usage:
 (sudo needed: adding address aliases to `lo` requires it.)
 """
 import argparse
-import csv
 import os
 import socket
 import sys

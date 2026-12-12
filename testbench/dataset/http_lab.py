@@ -156,7 +156,6 @@ def do_request(src_ip, dst_ip, port, path_with_query, ua, writer, rolling, label
     conn = CountingHTTPConnection(dst_ip, port, src_ip)
     src_port = None
     status = 0
-    nbytes = 0
     csock = None
     try:
         conn.connect()
@@ -168,8 +167,7 @@ def do_request(src_ip, dst_ip, port, path_with_query, ua, writer, rolling, label
         conn.endheaders()
         resp = conn.getresponse()
         status = resp.status
-        body = resp.read()
-        nbytes = len(body)
+        resp.read()
     finally:
         try:
             conn.close()

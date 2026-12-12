@@ -6,20 +6,121 @@ on:
   pull_request:
     branches: [ "master" ]
 
-jobs:
-  build:
-    runs-on: ubuntu-latest
+permissions:
+  contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEPS: >-
+    clang libbpf-dev libelf-dev zlib1g-dev libyaml-cpp-dev libsqlite3-dev libgtest-dev
+    libcurl4-openssl-dev nlohmann-json3-dev libcpp-httplib-dev libre2-dev
+
+jobs:
+  # Build everything; unit tests as a normal user and as root (the
+  # privilege-drop tests only run as root); BPF program tests in the kernel.
+  build-test:
+    runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@v4
-
     - name: Install dependencies
       run: |
+        sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
         sudo apt-get update
-        sudo apt-get install -y clang libbpf-dev libelf-dev zlib1g-dev libyaml-cpp-dev libsqlite3-dev libgtest-dev libcurl4-openssl-dev nlohmann-json3-dev libcpp-httplib-dev libre2-dev
-
-    - name: Build XDP Engine
-      run: make
-
-    - name: Run Unit Tests
+        sudo apt-get install -y $DEPS
+    - name: Build
+      run: make -j"$(nproc)" all
+    - name: Unit tests
       run: make test
+    - name: Unit tests as root
+      run: sudo ./build/test_logic
+    - name: XDP program tests (BPF_PROG_TEST_RUN)
+      run: |
+        make xdp-prog-test
+        sudo ./build/xdp-prog-test
+
+  # Unit tests under ASan+UBSan and under TSan.
+  sanitizers:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [ asan, tsan ]
+    steps:
+    - uses: actions/checkout@v4
+    - name: Install dependencies
+      run: |
+        sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+        sudo apt-get update
+        sudo apt-get install -y $DEPS
+    - name: Allow sanitizer memory layout
+      run: sudo sysctl -w vm.mmap_rnd_bits=28
+    - name: Build
+      run: make -j"$(nproc)" build/test_logic_${{ matrix.sanitizer }}
+    - name: Run as root
+      run: sudo make test-${{ matrix.sanitizer }}
+
+  # 60 seconds of fuzzing per target, inputs up to 100 KB.
+  fuzz:
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v4
+    - name: Install dependencies
+      run: |
+        sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+        sudo apt-get update
+        sudo apt-get install -y $DEPS
+        ver=$(clang --version | sed -n 's/.*clang version \([0-9]*\).*/\1/p' | head -n1)
+        sudo apt-get install -y "libclang-rt-$ver-dev"
+    - name: Allow sanitizer memory layout
+      run: sudo sysctl -w vm.mmap_rnd_bits=28
+    - name: Build fuzzers
+      run: make -j"$(nproc)" fuzz
+    - name: Fuzz
+      run: |
+        mkdir -p build/fuzz-artifacts
+        for t in url_decode sanitize_utf8 log_parser; do
+          echo "== $t"
+          ./build/fuzz-${t//_/-} -max_total_time=60 -max_len=100000 -timeout=5 \
+            -artifact_prefix=build/fuzz-artifacts/ "fuzz/corpus/$t"
+        done
+    - name: Keep crashing inputs
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: fuzz-artifacts
+        path: build/fuzz-artifacts/
+
+  # shellcheck for scripts, ruff (errors only) for Python.
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v4
+    - name: Install linters
+      run: |
+        sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+        sudo apt-get update
+        sudo apt-get install -y shellcheck
+        pipx install ruff
+    - name: shellcheck
+      run: git ls-files -z '*.sh' | xargs -0 shellcheck -S warning
+    - name: ruff
+      run: ruff check --isolated --select E9,F dashboard testbench tests
+
+  # local-api, bouncer-xdp and the engine on a veth pair with a client
+  # namespace: connect, block, restart, forged packets.
+  end-to-end:
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v4
+    - name: Install dependencies
+      run: |
+        sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+        sudo apt-get update
+        sudo apt-get install -y $DEPS
+    - name: Build
+      run: make -j"$(nproc)" all
+    - name: End-to-end test
+      run: sudo tests/integration/netns_e2e.sh

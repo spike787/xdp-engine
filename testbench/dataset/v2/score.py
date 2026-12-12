@@ -31,7 +31,6 @@ Numbers that don't depend on the 80/20 mix of this run:
 Writes score_report.md and score.json into the run directory.
 """
 import argparse
-import bisect
 import csv
 import json
 import os

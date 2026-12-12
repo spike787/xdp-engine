@@ -107,7 +107,9 @@ public:
     RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per_rule = kDefaultMaxTrackedPerRule);
     std::vector<Alert> process(const Event& e);
     const std::vector<RuleDef>& get_rules() const { return rules_; }
-    void override_rules(int threshold, int window);
+    // Forgets everything learned from events (windows, counts, sequences,
+    // cooldowns), as if freshly loaded. The rules themselves stay.
+    void reset_state();
 
     // Drop state whose window has passed, as of event time `now_ms`.
     // process() calls this itself periodically; exposed for tests.

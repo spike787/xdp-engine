@@ -227,7 +227,7 @@ def api_panels():
         engine_running = (now - metrics['ts']) < 8 and str(metrics['xdp_mode']).upper() not in ('OFFLINE', 'STANDBY', 'UNKNOWN')
         try:
             db_size = os.path.getsize(DB_PATH)
-        except:
+        except OSError:
             db_size = 0
             
         health = {

@@ -50,7 +50,7 @@ HTTPLIB_FLAGS := $(shell pkg-config --cflags --libs cpp-httplib 2>/dev/null)
 PROGRAMS := $(B)/xdp_prog.bpf.o $(B)/engine $(B)/engine-cli $(B)/local-api \
             $(B)/bouncer-xdp $(B)/bouncer-nft $(B)/bench_flood $(B)/replay-cli
 
-.PHONY: all test asan fuzz xdp-prog-test clean \
+.PHONY: all test test-asan test-tsan asan fuzz xdp-prog-test clean \
         engine engine-cli local-api bouncer-xdp bouncer-nft bench replay-cli \
         fuzz-url-decode fuzz-sanitize-utf8 fuzz-log-parser
 
@@ -101,14 +101,16 @@ engine engine-cli local-api bouncer-xdp bouncer-nft replay-cli: %: $(B)/%
 bench: $(B)/bench_flood
 
 TEST_SRC := $(wildcard tests/test_*.cpp)
+TEST_LIBS := -lgtest -lgtest_main -lyaml-cpp -lsqlite3 -lbpf -lelf -lz $(DETECT_LIBS)
+TEST_DEPS := $(TEST_SRC) $(ENGINE_LIB_SRC) $(COMMON_H) $(ENGINE_H) $(BOUNCER_H) $(LIBINJ)
+TEST_BUILD_SRC := $(TEST_SRC) $(filter-out src/engine/notifier.cpp,$(ENGINE_LIB_SRC))
 
 # Unit tests. Run from the repository root: they read config/.
 test: $(B)/test_logic
 	./$(B)/test_logic
 
-$(B)/test_logic: $(TEST_SRC) $(ENGINE_LIB_SRC) $(COMMON_H) $(ENGINE_H) $(BOUNCER_H) $(LIBINJ) | $(B)
-	$(CXX) $(CXXFLAGS) $(TEST_SRC) $(filter-out src/engine/notifier.cpp,$(ENGINE_LIB_SRC)) -o $@ \
-	    -lgtest -lgtest_main -lyaml-cpp -lsqlite3 -lbpf -lelf -lz $(DETECT_LIBS)
+$(B)/test_logic: $(TEST_DEPS) | $(B)
+	$(CXX) $(CXXFLAGS) $(TEST_BUILD_SRC) -o $@ $(TEST_LIBS)
 
 # Sanitizer build of the engine.
 ASAN_FLAGS := -fsanitize=address,undefined -g -O1
@@ -116,6 +118,20 @@ asan: $(B)/engine_asan
 $(B)/engine_asan: src/engine/main.cpp $(ENGINE_LIB_SRC) $(COMMON_H) $(ENGINE_H) $(LIBINJ) | $(B)
 	$(CXX) -std=c++20 $(ASAN_FLAGS) -Wall -Wextra -pthread $(INCLUDES) src/engine/main.cpp $(ENGINE_LIB_SRC) -o $@ \
 	    -lbpf -lelf -lz -lyaml-cpp -lsqlite3 -lcurl $(DETECT_LIBS)
+
+# Unit tests built with sanitizers: ASan+UBSan (memory errors, undefined
+# behaviour) and TSan (data races). Run from the repository root.
+test-asan: $(B)/test_logic_asan
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 ./$(B)/test_logic_asan
+$(B)/test_logic_asan: $(TEST_DEPS) | $(B)
+	$(CXX) -std=c++20 $(ASAN_FLAGS) -fno-sanitize-recover=undefined -Wall -Wextra -pthread $(INCLUDES) \
+	    $(TEST_BUILD_SRC) -o $@ $(TEST_LIBS)
+
+test-tsan: $(B)/test_logic_tsan
+	TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 ./$(B)/test_logic_tsan
+$(B)/test_logic_tsan: $(TEST_DEPS) | $(B)
+	$(CXX) -std=c++20 -fsanitize=thread -g -O1 -Wall -Wextra -pthread $(INCLUDES) \
+	    $(TEST_BUILD_SRC) -o $@ $(TEST_LIBS)
 
 # Parser fuzzing (ADR-0007). Needs clang's libFuzzer+ASan+UBSan runtime
 # (Fedora: compiler-rt; Ubuntu/Debian: libclang-rt-<ver>-dev). Not part of
