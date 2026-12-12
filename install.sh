@@ -53,7 +53,10 @@ install -m 0644 -o root -g root build/xdp_prog.bpf.o "$PREFIX/"
 # The web dashboard, served by local-api at /ui/.
 rm -rf "$PREFIX/dashboard"
 install -d -m 0755 -o root -g root "$PREFIX/dashboard"
-install -m 0644 -o root -g root dashboard/* "$PREFIX/dashboard/"
+# Only the page's own files: leftovers in dashboard/ (such as the old
+# Python dashboard's __pycache__) are not part of it.
+find dashboard -maxdepth 1 -type f \( -name '*.html' -o -name '*.css' -o -name '*.js' \) \
+    -exec install -m 0644 -o root -g root {} "$PREFIX/dashboard/" \;
 # Detection settings: rules, playbooks, parsers and the optional label
 # lists (known_ips.txt, blocklist.txt), as in the source folder's config/.
 rm -rf "$PREFIX/config.new"
