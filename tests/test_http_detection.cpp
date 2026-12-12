@@ -12,11 +12,12 @@
 #include "http_request.h"
 #include "log_parser.h"
 #include "rule_engine.h"
+#include "test_support.h"
 
 namespace {
 std::string rules_path() {
     static std::string p = [] {
-        std::string path = "/tmp/http_detection_rules_" + std::to_string(getpid()) + ".yaml";
+        std::string path = tmp_path("http_detection_rules_") + std::to_string(getpid()) + ".yaml";
         std::ofstream(path) << R"(
 - {name: SQLI, type: threshold, match_type: http_sqli, threshold: 1, window_seconds: 60, severity: high, action: alert}
 - {name: XSS, type: threshold, match_type: http_xss, threshold: 1, window_seconds: 60, severity: high, action: alert}
@@ -192,7 +193,7 @@ TEST(HttpEvents, HugeHostileLineDoesNotCrash) {
 namespace {
 std::unique_ptr<RuleEngine> engine_with(const std::string& yaml) {
     static int n = 0;
-    std::string path = "/tmp/c3_rules_" + std::to_string(getpid()) + "_" + std::to_string(n++) + ".yaml";
+    std::string path = tmp_path("c3_rules_") + std::to_string(getpid()) + "_" + std::to_string(n++) + ".yaml";
     std::ofstream(path) << yaml;
     return std::make_unique<RuleEngine>(path);
 }

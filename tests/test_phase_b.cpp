@@ -9,12 +9,13 @@
 #include "log_parser.h"
 #include "replay_core.h"
 #include "rule_engine.h"
+#include "test_support.h"
 
 namespace {
 
 std::string write_rules(const std::string& body) {
     static int n = 0;
-    std::string path = "/tmp/test_phase_b_rules_" + std::to_string(getpid()) + "_" + std::to_string(n++) + ".yaml";
+    std::string path = tmp_path("test_phase_b_rules_") + std::to_string(getpid()) + "_" + std::to_string(n++) + ".yaml";
     std::ofstream(path) << body;
     return path;
 }

@@ -5,6 +5,7 @@
 #include <fstream>
 #include <unistd.h>
 #include "log_parser.h"
+#include "test_support.h"
 
 namespace {
 
@@ -13,7 +14,7 @@ namespace {
 // checked-in parsers/s01-parse/*.yaml files, so they keep working even if
 // those files' content changes later.
 std::string write_temp_yaml(const std::string& content) {
-    std::string path = "/tmp/test_log_parser_" + std::to_string(getpid()) + "_" +
+    std::string path = tmp_path("test_log_parser_") + std::to_string(getpid()) + "_" +
                         std::to_string(reinterpret_cast<uintptr_t>(&content)) + ".yaml";
     std::ofstream f(path);
     f << content;

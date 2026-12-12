@@ -202,3 +202,12 @@ those counters back out into Local API or the dashboard even on the
 would just be unused bookkeeping. Left out of scope here for the same
 reason; worth revisiting only once something downstream actually
 consumes per-IP hit counts.
+
+## Later change
+
+The Local API client is now shared after all, in `src/bouncers/lapi_client.h`
+(header only, so each bouncer still builds on its own). Both copies needed
+the same fixes: a strict `--poll-interval` (1 to 3600 s; `0` used to mean a
+busy loop), a random spread of up to 10% on each wait, one HTTP connection
+kept open between polls, and `curl_global_init` at startup. Keeping two
+copies in step had stopped being simpler than sharing one.

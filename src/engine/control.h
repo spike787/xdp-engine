@@ -6,6 +6,7 @@
 #include <sys/types.h>
 
 #include <atomic>
+#include <cstddef>
 #include <string>
 #include <thread>
 
@@ -25,6 +26,20 @@ int open_control_socket(gid_t& allowed_gid, std::string& note);
 // Defence in depth on top of the socket file's permissions: the peer must be
 // root, the engine's own user, or in the allowed group.
 bool control_peer_allowed(int client_fd, gid_t allowed_gid);
+
+// One command per connection: engine-cli sends a line ending in a newline
+// (or closes its side). At most kMaxCommandBytes.
+constexpr std::size_t kMaxCommandBytes = 4096;
+
+enum class ReadStatus { Ok, Empty, TooLong, Timeout };
+
+// Reads one command from a connected socket into `out` (without the
+// newline). Stops at a newline, end of input, or `timeout_ms` without new
+// data; what arrived before a timeout still counts.
+ReadStatus read_command(int fd, std::string& out, int timeout_ms = 2000);
+
+// Writes all of `data`, retrying short writes. False if the peer went away.
+bool write_all(int fd, const std::string& data);
 
 // Answers engine-cli on its own thread: one command per connection.
 class ControlServer {

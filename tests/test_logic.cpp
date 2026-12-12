@@ -4,6 +4,7 @@
 #include "addr_prefix.h"
 #include "rule_engine.h"
 #include "http_detector.h"
+#include "test_support.h"
 
 // 1. Address parsing (addr_prefix.h): what every block, allow and event
 // source goes through.
@@ -32,7 +33,7 @@ TEST(CanonicalAddrTest, Ipv4MappedIpv6CollapsesToPlainIpv4) {
 
 // 2. Rule loading tests
 TEST(RuleEngineTest, ValidYaml) {
-    std::string yaml_path = "/tmp/valid_rules.yaml";
+    std::string yaml_path = tmp_path("valid_rules.yaml");
     std::ofstream out(yaml_path);
     out << "- name: TEST_RULE\n  type: threshold\n  match_type: ssh_failed\n  threshold: 5\n  window_seconds: 120\n  severity: medium\n  mitre: [T1110]\n  action: block\n  block_seconds: 600\n";
     out.close();
@@ -44,7 +45,7 @@ TEST(RuleEngineTest, ValidYaml) {
 }
 
 TEST(RuleEngineTest, MissingField) {
-    std::string yaml_path = "/tmp/missing_field.yaml";
+    std::string yaml_path = tmp_path("missing_field.yaml");
     std::ofstream out(yaml_path);
     out << "- name: TEST_RULE\n  type: threshold\n"; // missing fields
     out.close();
@@ -53,7 +54,7 @@ TEST(RuleEngineTest, MissingField) {
 }
 
 TEST(RuleEngineTest, UnknownStepName) {
-    std::string yaml_path = "/tmp/unknown_step.yaml";
+    std::string yaml_path = tmp_path("unknown_step.yaml");
     std::ofstream out(yaml_path);
     out << "- name: BAD_SEQ\n  type: sequence\n  steps: [unknown_step, ssh_failed]\n  severity: high\n  mitre: [T1110]\n  action: block\n  block_seconds: 600\n  within_seconds: 60\n";
     out.close();
@@ -63,7 +64,7 @@ TEST(RuleEngineTest, UnknownStepName) {
 
 // 3. Sliding window tests
 TEST(RuleEngineTest, SlidingWindow) {
-    std::string yaml_path = "/tmp/window_rules.yaml";
+    std::string yaml_path = tmp_path("window_rules.yaml");
     std::ofstream out(yaml_path);
     out << "- name: SSH_BRUTE\n  type: threshold\n  match_type: ssh_failed\n  threshold: 3\n  window_seconds: 2\n  severity: high\n  mitre: [T1110]\n  action: block\n  block_seconds: 600\n";
     out.close();
@@ -91,7 +92,7 @@ TEST(RuleEngineTest, SlidingWindow) {
 
 // 4. Sequence rules tests
 TEST(RuleEngineTest, SequenceRules) {
-    std::string yaml_path = "/tmp/seq_rules.yaml";
+    std::string yaml_path = tmp_path("seq_rules.yaml");
     std::ofstream out(yaml_path);
     out << "- name: SCAN_SSH\n  type: sequence\n  steps: [port_scan, ssh_failed]\n  within_seconds: 5\n  severity: critical\n  mitre: [T1110]\n  action: block\n  block_seconds: 600\n";
     out.close();
@@ -116,14 +117,14 @@ TEST(RuleEngineTest, SequenceRules) {
 
 // 5. HTTP pattern matching & 4096-byte line cap
 TEST(HttpDetectorTest, PatternMatchingAndCap) {
-    std::string yaml_path = "/tmp/http_rules.yaml";
+    std::string yaml_path = tmp_path("http_rules.yaml");
     std::ofstream out(yaml_path);
     out << "- name: SQLI\n  type: threshold\n  threshold: 1\n  window_seconds: 60\n  match_type: http_sqli\n  patterns: [\"UNION SELECT\", \"' OR 1=1\"]\n  severity: high\n  mitre: [T1190]\n  action: block\n  block_seconds: 600\n";
     out.close();
     
     RuleEngine engine(yaml_path);
     std::vector<Event> emitted;
-    HttpDetector detector("/tmp/dummy.log", engine, [&](const Event& e){ emitted.push_back(e); });
+    HttpDetector detector(tmp_path("dummy.log"), engine, [&](const Event& e){ emitted.push_back(e); });
     
     // Valid log with SQLi in UA
     std::string sqli_line = "10.0.0.1 - - [01/Jan/2026:00:00:00 +0000] \"GET / HTTP/1.1\" 200 1234 \"-\" \"' OR 1=1\"";
@@ -209,7 +210,7 @@ TEST(TextUtilTest, EmptyString) {
 #include <vector>
 
 TEST(LogTailerTest, RotationAndTruncation) {
-    std::string test_file = "/tmp/test_tailer.log";
+    std::string test_file = tmp_path("test_tailer.log");
     std::filesystem::remove(test_file);
 
     std::vector<std::string> lines_read;
@@ -258,7 +259,7 @@ TEST(LogTailerTest, RotationAndTruncation) {
     EXPECT_TRUE(wait_for_lines(2));
 
     // 4. Rename and recreate (detected)
-    std::filesystem::rename(test_file, "/tmp/test_tailer.log.old");
+    std::filesystem::rename(test_file, tmp_path("test_tailer.log.old"));
     {
         std::ofstream out(test_file);
         out << "line3\n";
@@ -285,7 +286,7 @@ TEST(LogTailerTest, RotationAndTruncation) {
         EXPECT_EQ(lines_read[3], "line4");
     }
     std::filesystem::remove(test_file);
-    std::filesystem::remove("/tmp/test_tailer.log.old");
+    std::filesystem::remove(tmp_path("test_tailer.log.old"));
 }
 
 TEST(TextUtilTest, UrlDecode) {

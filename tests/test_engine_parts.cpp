@@ -2,6 +2,8 @@
 // Tests for the engine's parts that run without BPF or root: option
 // parsing, event wording, kernel event decoding, and engine-cli commands.
 #include <gtest/gtest.h>
+#include <sys/stat.h>
+#include "test_support.h"
 
 #include <unistd.h>
 
@@ -47,14 +49,14 @@ TEST(EngineOptions, DefaultsAndFlags) {
     EXPECT_DOUBLE_EQ(o->surge_min_udp_pps, 250);
 
     o = parse({"lo", "--enforce", "--db", "/var/lib/x/e.db", "--user", "xdp-engine", "--auth-log", "journald",
-               "--dns-log", "/tmp/dns.log", "--config-dir", "/etc/x", "--log-format", "json", "--log-level", "debug",
+               "--dns-log", "/var/log/named/query.log", "--config-dir", "/etc/x", "--log-format", "json", "--log-level", "debug",
                "--surge-min-syn", "1000", "--allow", "10.0.0.0/8", "--never-block", "2001:db8::/48"});
     ASSERT_TRUE(o);
     EXPECT_TRUE(o->enforce);
     EXPECT_EQ(o->db_path, "/var/lib/x/e.db");
     EXPECT_EQ(o->run_as, "xdp-engine");
     EXPECT_EQ(o->auth_log, "journald");
-    EXPECT_EQ(o->dns_log, "/tmp/dns.log");
+    EXPECT_EQ(o->dns_log, "/var/log/named/query.log");
     EXPECT_EQ(o->config_dir, "/etc/x");
     EXPECT_TRUE(o->log_json);
     EXPECT_EQ(o->log_level, xlog::Level::Debug);
@@ -173,7 +175,8 @@ TEST(EngineKernelEvents, RepeatedRateLimitDropsAreThinnedTo2Seconds) {
 
 namespace {
 struct CommandFixture : ::testing::Test {
-    std::string db = "/tmp/engine_cmd_" + std::to_string(getpid()) + ".db";
+    std::string db = tmp_path("engine_cmd.db");
+    std::string export_dir = tmp_path("exports");
     std::unique_ptr<Storage> storage;
     std::unique_ptr<BlockList> blocklist;  // no BPF: map fds are -1
     std::unique_ptr<PlaybookRunner> runner;
@@ -186,7 +189,8 @@ struct CommandFixture : ::testing::Test {
         blocklist = std::make_unique<BlockList>(-1, -1, -1, -1, std::vector<std::string>{}, storage.get());
         runner = std::make_unique<PlaybookRunner>("config/playbooks.yaml", "/dev/null", "/dev/null", nullptr,
                                                   nullptr, nullptr, nullptr, nullptr);
-        commands = std::make_unique<CommandHandler>(*storage, *blocklist, *runner, enforce, running, [] { return 200; });
+        commands = std::make_unique<CommandHandler>(*storage, *blocklist, *runner, enforce, running, [] { return 200; },
+                                                    export_dir);
     }
     void TearDown() override {
         commands.reset();
@@ -234,16 +238,43 @@ TEST_F(CommandFixture, BlockRecordsCanonicalDecisions) {
 }
 
 TEST_F(CommandFixture, ExportWritesCsvFiles) {
-    const std::string prefix = "/tmp/engine_cmd_export_" + std::to_string(getpid());
+    const std::string prefix = tmp_path("export_abs");
     auto out = run("export all " + prefix);
     ASSERT_EQ(out.size(), 1u);
     EXPECT_NE(out[0].find(prefix + "_events.csv (0 rows)"), std::string::npos);
     EXPECT_NE(out[0].find(prefix + "_alerts.csv (0 rows)"), std::string::npos);
     for (const char* kind : {"_events.csv", "_alerts.csv"}) {
         EXPECT_TRUE(std::ifstream(prefix + kind).good());
-        std::remove((prefix + kind).c_str());
+        struct stat st{};
+        ASSERT_EQ(stat((prefix + kind).c_str(), &st), 0);
+        EXPECT_EQ(st.st_mode & 0007, 0u) << "exports must not be readable by everyone";
     }
     EXPECT_EQ(run("export everything"), std::vector<std::string>{"Usage: export [events|alerts|all] [output-prefix]"});
+}
+
+TEST_F(CommandFixture, ExportRelativePrefixGoesToExportFolder) {
+    auto out = run("export alerts mine");
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_EQ(out[0], "exported " + export_dir + "/mine_alerts.csv (0 rows)");
+    struct stat st{};
+    ASSERT_EQ(stat(export_dir.c_str(), &st), 0);
+    EXPECT_EQ(st.st_mode & 0007, 0u);
+}
+
+TEST_F(CommandFixture, ExportNeverOverwritesOrFollowsLinks) {
+    const std::string prefix = tmp_path("export_twice");
+    ASSERT_EQ(run("export events " + prefix)[0].find("exported"), 0u);
+    EXPECT_NE(run("export events " + prefix)[0].find("FAILED"), std::string::npos);  // already there
+
+    const std::string target = tmp_path("precious.txt");
+    { std::ofstream(target) << "keep me\n"; }
+    const std::string link_prefix = tmp_path("export_link");
+    ASSERT_EQ(symlink(target.c_str(), (link_prefix + "_events.csv").c_str()), 0);
+    EXPECT_NE(run("export events " + link_prefix)[0].find("FAILED"), std::string::npos);
+    std::ifstream in(target);
+    std::string line;
+    std::getline(in, line);
+    EXPECT_EQ(line, "keep me");
 }
 
 TEST_F(CommandFixture, OtherCommands) {

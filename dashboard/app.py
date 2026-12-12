@@ -75,7 +75,7 @@ def api_summary():
         """).fetchone()[0]
         
         # Total drops (max dropped metric)
-        row = db.execute("SELECT dropped FROM metrics ORDER BY ts DESC LIMIT 1").fetchone()
+        row = db.execute("SELECT dropped FROM metrics ORDER BY ts DESC, rowid DESC LIMIT 1").fetchone()
         total_drops = row[0] if row else 0
         
         return jsonify({
@@ -219,7 +219,7 @@ def api_panels():
                 
         offenders = db.execute("SELECT ip, offense_count, last_offense FROM offenders ORDER BY offense_count DESC, last_offense DESC LIMIT 10").fetchall()
         
-        metrics = db.execute("SELECT tcp, udp, icmp, other, ts, syn_limit, xdp_mode FROM metrics ORDER BY ts DESC LIMIT 1").fetchone()
+        metrics = db.execute("SELECT tcp, udp, icmp, other, ts, syn_limit, xdp_mode FROM metrics ORDER BY ts DESC, rowid DESC LIMIT 1").fetchone()
         if not metrics:
             metrics = {"tcp": 0, "udp": 0, "icmp": 0, "other": 0, "ts": 0, "syn_limit": 200, "xdp_mode": "STANDBY"}
             

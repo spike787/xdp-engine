@@ -20,6 +20,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <ctime>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -54,7 +55,7 @@ namespace {
 
 std::atomic<bool> g_running{true};
 
-// `engine cleanup|reset|report|--check-config`. nullopt if argv[1] isn't one
+// `engine cleanup|report|init-db|--check-config`. nullopt if argv[1] isn't one
 // of them (it's then the interface to run on).
 std::optional<int> run_subcommand(int argc, char** argv) {
     const std::string cmd = argv[1];
@@ -68,12 +69,17 @@ std::optional<int> run_subcommand(int argc, char** argv) {
         std::cerr << "Use: sudo ./build/bouncer-xdp cleanup " << (argc >= 3 ? argv[2] : "<iface>") << "\n";
         return 1;
     }
-    if (cmd == "reset") {
-        // Only the control socket is the engine's to clean up; the pinned
-        // maps and link belong to bouncer-xdp.
-        std::cout << "Note: pinned maps/link are owned by bouncer-xdp now - use "
-                     "'sudo ./build/bouncer-xdp cleanup <iface>' to remove those.\n";
-        unlink(kControlSocket);
+    if (cmd == "init-db") {
+        // An empty, ready database, for local-api before the engine has run
+        // (labs, tests). The engine does the same on start.
+        const std::string path = argc > 2 ? argv[2] : "engine.db";
+        try {
+            Storage storage{path};
+        } catch (const std::exception& e) {
+            std::cerr << "init-db: " << e.what() << "\n";
+            return 1;
+        }
+        std::cout << path << " is ready\n";
         return 0;
     }
     if (cmd == "report") {
@@ -85,6 +91,13 @@ std::optional<int> run_subcommand(int argc, char** argv) {
         return 0;
     }
     return std::nullopt;
+}
+
+// exports/ in the database's folder: a private place the engine can write
+// (the service's /var/lib/xdp-engine), unlike the current folder or /tmp.
+std::string export_dir_for(const std::string& db_path) {
+    const auto slash = db_path.rfind('/');
+    return (slash == std::string::npos ? std::string(".") : db_path.substr(0, slash == 0 ? 1 : slash)) + "/exports";
 }
 
 // Kernel allowlist: loopback, this interface's addresses, the default
@@ -234,12 +247,13 @@ int run_engine(const Options& o) {
 
         // --- Commands, until stopped ----------------------------------------
         CommandHandler commands{storage, blocklist, runner, enforce_mode, g_running,
-                                [&maps] { return maps.syn_limit(); }};
+                                [&maps] { return maps.syn_limit(); }, export_dir_for(o.db_path)};
         ControlServer control{control_fd, control_gid, commands};
         run_until_stopped(commands, g_running);
 
-        log_info("shutting down, detaching XDP");
-        storage.insert_metrics(0, 0, 0, 0, 0, 0, 0, 0, "OFFLINE");
+        log_info("shutting down (the XDP program and its blocks stay: bouncer-xdp owns them)");
+        metrics.stop();
+        storage.mark_offline(static_cast<uint64_t>(time(nullptr)));
         storage.insert_action({get_iso_time_str(), "", "engine_stop", "shutdown"});
         storage.flush();
         if (storage.dropped_rows() > 0) {

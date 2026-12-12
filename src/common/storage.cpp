@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "storage.h"
+#include <unistd.h>
+
 #include <stdexcept>
 #include <iostream>
 #include <fstream>
@@ -59,15 +61,41 @@ int64_t parse_bound_ms(const std::string& s, bool upper) {
 }  // namespace
 
 Storage::Storage(const std::string& db_path, std::size_t queue_limit) : queue_limit_(queue_limit) {
-    sqlite3* db_raw = nullptr;
-    if (sqlite3_open(db_path.c_str(), &db_raw) != SQLITE_OK) {
-        throw std::runtime_error("failed to open sqlite db");
-    }
-    db_.reset(db_raw);
-    
+    open_db(db_path, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
     exec_schema();
     migrate();
+    prepare_statements();
+}
 
+Storage::Storage(const std::string& db_path, ReadOnly) : queue_limit_(kDefaultQueueLimit) {
+    open_db(db_path, SQLITE_OPEN_READONLY);
+    sqlite3_busy_timeout(db_.get(), 5000);
+    int version = 0;
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(), "PRAGMA user_version", -1, &st, nullptr) == SQLITE_OK) {
+        if (sqlite3_step(st) == SQLITE_ROW) version = sqlite3_column_int(st, 0);
+        sqlite3_finalize(st);
+    }
+    if (version < kSchemaVersion) {
+        throw std::runtime_error(db_path + " is not set up yet (schema " + std::to_string(version) + ", need " +
+                                 std::to_string(kSchemaVersion) + "): start the engine once");
+    }
+    prepare_statements();
+}
+
+void Storage::open_db(const std::string& db_path, int flags) {
+    sqlite3* db_raw = nullptr;
+    const int rc = sqlite3_open_v2(db_path.c_str(), &db_raw, flags, nullptr);
+    db_.reset(db_raw);  // freed even when opening failed
+    if (rc != SQLITE_OK) {
+        throw std::runtime_error("cannot open " + db_path + ": " +
+                                 (db_raw ? sqlite3_errmsg(db_raw) : sqlite3_errstr(rc)));
+    }
+    char name[256] = {};
+    host_ = gethostname(name, sizeof name - 1) == 0 && name[0] ? name : "local";
+}
+
+void Storage::prepare_statements() {
     // sqlite3_prepare_v2 can fail (e.g. a future migration forgetting a
     // column/table), and an unchecked failure leaves the corresponding
     // StmtPtr holding a null sqlite3_stmt* - which sqlite3_bind_text/
@@ -86,10 +114,10 @@ Storage::Storage(const std::string& db_path, std::size_t queue_limit) : queue_li
     };
 
     insert_event_stmt_.reset(prepare(
-        "INSERT INTO events(ts, source, type, src_ip, user, severity, ts_ms, detail) VALUES(?, ?, ?, ?, ?, ?, ?, ?)"));
+        "INSERT INTO events(ts, source, type, src_ip, user, severity, ts_ms, detail, host) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)"));
 
     insert_alert_stmt_.reset(prepare(
-        "INSERT INTO alerts(ts, rule, src_ip, severity, mitre, action, block_seconds, label, ts_ms) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+        "INSERT INTO alerts(ts, rule, src_ip, severity, mitre, action, block_seconds, label, ts_ms, host) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
 
     insert_action_stmt_.reset(prepare(
         "INSERT INTO actions(ts, src_ip, action, reason, ts_ms) VALUES(?, ?, ?, ?, ?)"));
@@ -128,7 +156,7 @@ Storage::Storage(const std::string& db_path, std::size_t queue_limit) : queue_li
     // truth for the same data.
     get_latest_metrics_stmt_.reset(prepare(
         "SELECT ts, dropped, passed, tcp, udp, icmp, other, syn_limit, xdp_mode "
-        "FROM metrics ORDER BY ts DESC LIMIT 1"));
+        "FROM metrics ORDER BY ts DESC, rowid DESC LIMIT 1"));
 
     count_alerts_stmt_.reset(prepare("SELECT COUNT(*) FROM alerts"));
     count_events_stmt_.reset(prepare("SELECT COUNT(*) FROM events"));
@@ -314,6 +342,7 @@ void Storage::write_row_locked(const QueuedRow& row) {
         sqlite3_bind_int(st, 6, e->severity);
         sqlite3_bind_int64(st, 7, row_ms(e->event_time_ms, e->ts_iso));
         sqlite3_bind_text(st, 8, e->detail.c_str(), -1, SQLITE_STATIC);
+        sqlite3_bind_text(st, 9, host_.c_str(), -1, SQLITE_STATIC);
         sqlite3_step(st);
         sqlite3_reset(st);
     } else if (const Alert* a = std::get_if<Alert>(&row)) {
@@ -328,6 +357,7 @@ void Storage::write_row_locked(const QueuedRow& row) {
         sqlite3_bind_int(st, 7, a->block_seconds);
         sqlite3_bind_text(st, 8, a->label.c_str(), -1, SQLITE_STATIC);
         sqlite3_bind_int64(st, 9, row_ms(a->ts_ms, a->ts_iso));
+        sqlite3_bind_text(st, 10, host_.c_str(), -1, SQLITE_STATIC);
         sqlite3_step(st);
         sqlite3_reset(st);
     } else if (const ActionRecord* act = std::get_if<ActionRecord>(&row)) {
@@ -435,6 +465,26 @@ void Storage::insert_metrics(uint64_t ts, uint64_t dropped, uint64_t passed, uin
     sqlite3_reset(delete_metrics_stmt_.get());
     sqlite3_bind_int64(delete_metrics_stmt_.get(), 1, cutoff);
     sqlite3_step(delete_metrics_stmt_.get());
+}
+
+void Storage::mark_offline(uint64_t ts) {
+    std::lock_guard<std::mutex> lock(db_mutex_);
+    sqlite3_stmt* st = nullptr;
+    const char* sql =
+        "INSERT INTO metrics(ts, dropped, passed, tcp, udp, icmp, other, syn_limit, xdp_mode) "
+        "SELECT ?, dropped, passed, tcp, udp, icmp, other, syn_limit, 'OFFLINE' FROM "
+        "(SELECT * FROM metrics ORDER BY ts DESC, rowid DESC LIMIT 1) "
+        "UNION ALL SELECT ?, 0, 0, 0, 0, 0, 0, 0, 'OFFLINE' WHERE NOT EXISTS (SELECT 1 FROM metrics)";
+    if (sqlite3_prepare_v2(db_.get(), sql, -1, &st, nullptr) != SQLITE_OK) {
+        xlog::error("STORAGE", std::string("offline row failed: ") + sqlite3_errmsg(db_.get()));
+        return;
+    }
+    sqlite3_bind_int64(st, 1, static_cast<sqlite3_int64>(ts));
+    sqlite3_bind_int64(st, 2, static_cast<sqlite3_int64>(ts));
+    if (sqlite3_step(st) != SQLITE_DONE) {
+        xlog::error("STORAGE", std::string("offline row failed: ") + sqlite3_errmsg(db_.get()));
+    }
+    sqlite3_finalize(st);
 }
 
 int Storage::get_offense_count(const std::string& ip) {

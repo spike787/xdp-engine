@@ -31,12 +31,12 @@
 #include <unordered_set>
 #include <vector>
 
-#include <curl/curl.h>
 #include <nlohmann/json.hpp>
 
 #include "bouncer_diff.h"
 #include "capdrop.h"
 #include "privdrop.h"
+#include "lapi_client.h"
 #include "nft_bouncer_core.h"
 
 namespace {
@@ -142,66 +142,15 @@ bool run_nft_script(const std::string& script) {
     return run_nft({"-f", "-"}, &script, nullptr);
 }
 
-// --- Local API client (self-contained copy - see ADR-0004 on why this
-// isn't shared with bouncer-xdp's identical-looking version) -----------
+// --- Local API client (lapi_client.h) -------------------------------------
 
-size_t write_cb(char* ptr, size_t size, size_t nmemb, void* userdata) {
-    auto* out = static_cast<std::string*>(userdata);
-    out->append(ptr, size * nmemb);
-    return size * nmemb;
-}
-
-// TLS options for the Local API connection (ADR-0012). A self-contained
-// copy, same reasoning as fetch_decisions() itself not being shared
-// across bouncers (see ADR-0004): no shared TLS config header either.
-struct LapiTlsConfig {
-    std::string ca_cert;     // --lapi-ca-cert / LAPI_CA_CERT
-    std::string client_cert; // --lapi-client-cert / LAPI_CLIENT_CERT (mTLS)
-    std::string client_key;  // --lapi-client-key / LAPI_CLIENT_KEY (mTLS)
-    bool insecure_skip_verify = false; // --lapi-insecure-skip-verify / LAPI_TLS_INSECURE_SKIP_VERIFY=1
-};
-
-void apply_tls_options(CURL* curl, const LapiTlsConfig& tls) {
-    if (!tls.ca_cert.empty()) curl_easy_setopt(curl, CURLOPT_CAINFO, tls.ca_cert.c_str());
-    if (!tls.client_cert.empty()) curl_easy_setopt(curl, CURLOPT_SSLCERT, tls.client_cert.c_str());
-    if (!tls.client_key.empty()) curl_easy_setopt(curl, CURLOPT_SSLKEY, tls.client_key.c_str());
-    if (tls.insecure_skip_verify) {
-        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
-        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
-    }
-}
-
-bool fetch_decisions(const std::string& lapi_url, const std::string& token,
-                     const LapiTlsConfig& tls,
-                     std::unordered_set<std::string>& out_ips) {
-    CURL* curl = curl_easy_init();
-    if (!curl) return false;
-
-    std::string url = lapi_url + "/decisions";
-    std::string response;
-    struct curl_slist* headers = nullptr;
-    std::string auth_header = "Authorization: Bearer " + token;
-    headers = curl_slist_append(headers, auth_header.c_str());
-
-    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 5L);
-    apply_tls_options(curl, tls);
-
-    CURLcode res = curl_easy_perform(curl);
-    long http_code = 0;
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
-    curl_slist_free_all(headers);
-    curl_easy_cleanup(curl);
-
-    if (res != CURLE_OK) {
-        std::cerr << "[bouncer-nft] Local API unreachable: " << curl_easy_strerror(res) << "\n";
-        return false;
-    }
-    if (http_code != 200) {
-        std::cerr << "[bouncer-nft] Local API returned HTTP " << http_code << "\n";
+// Fetches GET {lapi_url}/decisions into `out_ips` (canonical addresses and
+// ranges). False on any network/auth/parse failure: the caller then keeps
+// what is enforced (fail static).
+bool fetch_decisions(LapiClient& lapi, std::unordered_set<std::string>& out_ips) {
+    std::string response, error;
+    if (!lapi.get_decisions(response, error)) {
+        std::cerr << "[bouncer-nft] " << error << "\n";
         return false;
     }
 
@@ -313,7 +262,14 @@ int main(int argc, char** argv) {
         std::string arg = argv[i];
         if (arg == "--lapi-url" && i + 1 < argc) lapi_url = argv[++i];
         else if (arg == "--lapi-token" && i + 1 < argc) lapi_token = argv[++i];
-        else if (arg == "--poll-interval" && i + 1 < argc) poll_interval_s = std::atoi(argv[++i]);
+        else if (arg == "--poll-interval" && i + 1 < argc) {
+            const auto v = parse_poll_interval(argv[++i]);
+            if (!v) {
+                std::cerr << "[bouncer-nft] --poll-interval must be a whole number of seconds from 1 to 3600\n";
+                return 1;
+            }
+            poll_interval_s = *v;
+        }
         else if (arg == "--iface" && i + 1 < argc) iface = argv[++i];
         else if (arg == "--lapi-ca-cert" && i + 1 < argc) tls.ca_cert = argv[++i];
         else if (arg == "--lapi-client-cert" && i + 1 < argc) tls.client_cert = argv[++i];
@@ -404,7 +360,9 @@ int main(int argc, char** argv) {
                   << " address(es)/range(s) already enforced in the nftables sets\n";
     }
 
-    std::cout << "[bouncer-nft] polling " << lapi_url << "/decisions every "
+    LapiClient lapi{lapi_url, lapi_token, tls};
+    std::mt19937 rng{std::random_device{}()};
+    std::cout << "[bouncer-nft] polling " << lapi_url << "/decisions about every "
               << poll_interval_s << "s\n";
 
     while (g_running) {
@@ -420,7 +378,7 @@ int main(int argc, char** argv) {
         }
 
         std::unordered_set<std::string> desired;
-        if (state.complete() && fetch_decisions(lapi_url, lapi_token, tls, desired)) {
+        if (state.complete() && fetch_decisions(lapi, desired)) {
             auto diff = diff_decisions(state.elements, drop_covered(desired));
             std::string script = build_diff_script(NFT_TABLE, NFT_SET, NFT_SET6, diff);
             if (run_nft_script(script)) {
@@ -437,9 +395,7 @@ int main(int argc, char** argv) {
         // On fetch failure: the sets stay as they are (fail static, not
         // fail open), same as bouncer-xdp.
 
-        for (int i = 0; i < poll_interval_s * 10 && g_running; ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        }
+        sleep_until_next_poll(jittered_interval(poll_interval_s, rng), [] { return g_running != 0; });
     }
 
     std::cout << "\n[bouncer-nft] shutting down (enforcement stays in place - "

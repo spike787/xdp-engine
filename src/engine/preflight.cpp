@@ -2,6 +2,8 @@
 #include "preflight.h"
 
 #include <bpf/bpf.h>
+#include <bpf/libbpf.h>
+#include <linux/if_link.h>
 #include <net/if.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
@@ -156,11 +158,25 @@ PreflightResult run_preflight(const Options& o, std::ostream& diag) {
     return r;
 }
 
+std::string xdp_attach_mode(const std::string& iface) {
+    const unsigned ifindex = if_nametoindex(iface.c_str());
+    if (ifindex == 0) return "unknown (no interface " + iface + ")";
+    LIBBPF_OPTS(bpf_xdp_query_opts, q);
+    if (bpf_xdp_query(static_cast<int>(ifindex), 0, &q) != 0) return "unknown (cannot query " + iface + ")";
+    switch (q.attach_mode) {
+        case XDP_ATTACHED_DRV: return "native (in the driver)";
+        case XDP_ATTACHED_SKB: return "generic (slower; the driver has no XDP support)";
+        case XDP_ATTACHED_HW: return "offloaded to the NIC";
+        case XDP_ATTACHED_MULTI: return "several programs attached";
+        default: return "not attached";
+    }
+}
+
 void print_banner(const Options& o, const std::vector<std::string>& allow, const std::vector<std::string>& never_block,
                   std::ostream& diag) {
     diag << "=== ENGINE STARTUP BANNER ===\n";
     diag << "Interface: " << o.iface << "\n";
-    diag << "XDP Mode:  Auto\n";
+    diag << "XDP:       " << xdp_attach_mode(o.iface) << "\n";
     diag << "Mode:      " << (o.enforce ? "ENFORCE" : "DETECT") << "\n";
     diag << "Config:    " << paths::config("") << " (rules.yaml, playbooks.yaml, parsers/; see --check-config)\n";
     diag << "State dir: " << o.state_dir << "\n";

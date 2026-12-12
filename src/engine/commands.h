@@ -17,15 +17,17 @@ public:
     using Reply = std::function<void(const std::string&)>;
 
     // `syn_limit` reports the kernel SYN limit for the metrics row written
-    // on a mode change. `running` is cleared by `quit`.
+    // on a mode change. `running` is cleared by `quit`. `export` writes into
+    // `export_dir` unless given an absolute path.
     CommandHandler(Storage& storage, BlockList& blocklist, PlaybookRunner& runner, std::atomic<bool>& enforce_mode,
-                   std::atomic<bool>& running, std::function<int()> syn_limit)
+                   std::atomic<bool>& running, std::function<int()> syn_limit, std::string export_dir)
         : storage_(storage),
           blocklist_(blocklist),
           runner_(runner),
           enforce_mode_(enforce_mode),
           running_(running),
-          syn_limit_(std::move(syn_limit)) {}
+          syn_limit_(std::move(syn_limit)),
+          export_dir_(std::move(export_dir)) {}
 
     // One command line; each reply line goes to `out`.
     void handle(const std::string& line, const Reply& out);
@@ -40,4 +42,5 @@ private:
     std::atomic<bool>& enforce_mode_;
     std::atomic<bool>& running_;
     std::function<int()> syn_limit_;
+    std::string export_dir_;
 };

@@ -46,7 +46,7 @@ struct Decision {
     std::string rule;
     long long expires_at_unix; // 0 = never expires
     int ttl_seconds;
-    std::string host;          // which protected host this decision applies to
+    std::string host;          // the host whose engine decided it (every bouncer enforces every decision)
 };
 
 // Retention for the history tables (review F34/F35). Rows are pruned by
@@ -64,7 +64,15 @@ public:
     static constexpr int kSchemaVersion = 3;
     static constexpr std::size_t kDefaultQueueLimit = 100000;
 
+    // Opens (creating if needed) and brings the schema up to date. Events
+    // and alerts are recorded under this machine's host name.
     explicit Storage(const std::string& db_path, std::size_t queue_limit = kDefaultQueueLimit);
+
+    // Read-only, for local-api: never creates the file or touches the
+    // schema. Throws if the database is missing or the engine hasn't set it
+    // up yet, so local-api never serves an empty block list by mistake.
+    struct ReadOnly {};
+    Storage(const std::string& db_path, ReadOnly);
     ~Storage();
     Storage(const Storage&) = delete;
     Storage& operator=(const Storage&) = delete;
@@ -88,6 +96,10 @@ public:
     // Called by the writer thread about once a minute; public for tests.
     long long prune(int64_t now_ms);
     void insert_metrics(uint64_t ts, uint64_t dropped, uint64_t passed, uint64_t tcp, uint64_t udp, uint64_t icmp, uint64_t other, int syn_limit, const std::string& xdp_mode);
+
+    // The engine stopped: a metrics row at `ts` that keeps the last counters
+    // and says OFFLINE, so the dashboard shows it straight away.
+    void mark_offline(uint64_t ts);
 
     int get_offense_count(const std::string& ip);
     void record_offense(const std::string& ip);
@@ -126,6 +138,8 @@ public:
 private:
     using QueuedRow = std::variant<Event, Alert, ActionRecord>;
 
+    void open_db(const std::string& db_path, int flags);
+    void prepare_statements();
     void exec_schema();
     void migrate();
     void enqueue(QueuedRow row);
@@ -136,6 +150,7 @@ private:
 
     std::mutex db_mutex_;
     DbPtr db_;
+    std::string host_;
     StmtPtr insert_event_stmt_;
     StmtPtr insert_alert_stmt_;
     StmtPtr insert_action_stmt_;

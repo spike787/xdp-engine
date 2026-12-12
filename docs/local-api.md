@@ -17,6 +17,14 @@ its token and port from `/etc/xdp-engine/xdp-engine.env`
 (`LOCAL_API_TOKEN`, `LOCAL_API_PORT`). The bouncers' units read the same
 file, so they share the token.
 
+It opens the database read-only and never creates or changes it. If the
+file is missing or the engine hasn't set it up yet, `/decisions`,
+`/export` and `/metrics` answer `503` (and `local-api` retries on the next
+request), so a wrong path can never look like "nothing is blocked":
+bouncers treat any error as "keep what you enforce". `/healthz` answers
+regardless. To set up an empty database without running the engine (labs,
+tests): `./build/engine init-db FILE`.
+
 `/decisions` returns each decision's address, which may be an IPv4 or
 IPv6 address or a range (`198.51.100.0/24`, `2001:db8:bad::/48`), and its
 expiry.

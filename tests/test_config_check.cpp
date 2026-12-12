@@ -9,10 +9,11 @@
 #include "log_parser.h"
 #include "playbook_runner.h"
 #include "rule_engine.h"
+#include "test_support.h"
 
 namespace {
 std::string write_tmp(const std::string& name, const std::string& body) {
-    std::string p = "/tmp/cfg_" + std::to_string(getpid()) + "_" + name;
+    std::string p = tmp_path("cfg_") + std::to_string(getpid()) + "_" + name;
     std::ofstream(p) << body;
     return p;
 }

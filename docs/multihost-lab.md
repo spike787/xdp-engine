@@ -44,7 +44,8 @@ With the topology up, `local-api` was started once in the default
 namespace (`LOCAL_API_TOKEN=... LOCAL_API_BIND=0.0.0.0 ./build/local-api
 /tmp/multihost_lab.db 8088`, bound to `0.0.0.0` so it's reachable via
 `10.99.0.1` from every namespace; it listens on `127.0.0.1` unless
-`LOCAL_API_BIND` says otherwise). `bouncer-nft` was started inside `host-nft` (`--iface
+`LOCAL_API_BIND` says otherwise; it no longer creates a missing database,
+so run `./build/engine init-db /tmp/multihost_lab.db` first). `bouncer-nft` was started inside `host-nft` (`--iface
 veth-nft --lapi-url http://10.99.0.1:8088`), and a tiny Python HTTP
 backend plus `bouncer-proxy` were started inside `host-proxy`
 (`--backend http://10.99.0.13:5000 --listen-port 8080 --lapi-url
