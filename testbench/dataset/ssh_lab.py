@@ -12,7 +12,7 @@ see ipspace.py for why). It is not the system's real sshd - nothing
 about the host's real SSH service or real accounts is touched - but it
 speaks the real SSH protocol (real TCP handshake, real key exchange,
 real password auth negotiation) and logs every attempt in sshd's own
-auth-log line format, which parsers/s01-parse/ssh-auth.yaml already
+auth-log line format, which config/parsers/s01-parse/ssh-auth.yaml already
 parses. Real client threads then actually perform:
 
   - benign:              successful logins with a handful of known

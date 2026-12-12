@@ -14,7 +14,7 @@ attack category, not a demo that just "worked once."
 
 No new detection logic was added anywhere in this pipeline. Every number
 comes from replaying real traffic through `rule_engine.cpp` + `rules.yaml`
-(via `tools/replay-cli`, already in this repo) or from the real kernel
+(via `build/replay-cli`, already in this repo) or from the real kernel
 XDP hook on real hardware - exactly the engine that already exists.
 
 ## What's real and what isn't
@@ -38,7 +38,7 @@ http_lab.py  --out-dir OUT  -> OUT/http_access.log, OUT/http_ground_truth.csv
 dns_lab.py   --out-dir OUT  -> OUT/dns_ground_truth.csv  (no detector to replay - see below)
 
 replay_and_score.py --dataset-dir OUT --repo-root <repo>
-    -> replays ssh_auth.log / http_access.log through tools/replay-cli
+    -> replays ssh_auth.log / http_access.log through build/replay-cli
        (the real rule_engine.cpp + rules.yaml)
     -> OUT/combined_dataset.csv   (final labeled dataset, sample's schema)
     -> OUT/metrics_report.md      (precision/recall/F1 per category)

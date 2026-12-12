@@ -1,33 +1,37 @@
-engine
-engine-cli
-local-api
-bouncer-xdp
-bouncer-nft
-engine_asan
-test_logic
-*.o
+# everything `make` produces
+/build/
 
-.env
+# runtime data when running from the source folder
 engine.db*
+/state/
+.env
 __pycache__/
 
+# local label lists (config/known_ips.txt, config/blocklist.txt) are yours
+/config/known_ips.txt
+/config/blocklist.txt
+
+# scratch output
 report.md
 hydra.restore
-tools/bench_flood
-tools/replay-cli
-tools/fuzz-log-parser
-tools/fuzz-url-decode
-tools/fuzz-sanitize-utf8
-tools/xdp-prog-test
 crash-*
 leak-*
 timeout-*
 fuzz/corpus/*/[0-9a-f]*
 testbench/logs/*.log
 
-# engine log read positions (--state-dir)
-/state/
-
-# built from third_party sources
+# old build outputs from before build/ existed, if still lying around
+/engine
+/engine-cli
+/local-api
+/bouncer-xdp
+/bouncer-nft
+/engine_asan
+/test_logic
+/xdp_prog.bpf.o
+/tools/bench_flood
+/tools/replay-cli
+/tools/fuzz-*
+/tools/xdp-prog-test
 third_party/libinjection/*.o
 third_party/libinjection/libinjection.a

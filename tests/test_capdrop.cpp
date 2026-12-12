@@ -14,7 +14,10 @@
 // themselves were verified against a real running kernel.
 #include <gtest/gtest.h>
 
-#include "../capdrop.h"
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "capdrop.h"
 
 // --- mask_from_caps (pure) -------------------------------------------------
 
@@ -68,39 +71,52 @@ TEST(CapdropTest, CapgetSucceedsAndReturnsPlausibleSets) {
 
 // --- drop_capabilities_to: the real behavior that matters ------------------
 //
-// These two run before the "empty everything" test below on purpose: gtest
-// executes TEST()s in source order within a binary, and once capabilities
-// are dropped to nothing in this process there's no way to get them back
-// to meaningfully re-exercise a nonzero `keep` set. Running the narrower
-// drop first means that in a privileged test environment (this project's
-// own sandbox verification was done as root - see ADR-0006) this test
-// actually observes a real shrink from a fuller set down to the pair,
-// rather than a vacuous zero-to-zero no-op; in an unprivileged environment
-// (e.g. a contributor's non-root `make test`) the assertions still hold
-// trivially, since an empty set is always a subset of `allowed`.
+// Dropping capabilities can't be undone, so each of these runs in a child
+// process. The test program keeps its own capabilities, which other tests
+// (privdrop's user switching) need, and each case starts from the same
+// full set whatever order the tests run in.
+
+namespace {
+// Runs `body` in a child; its return value is the child's exit code.
+template <typename F>
+int in_child(F body) {
+    pid_t pid = fork();
+    if (pid == 0) _exit(body());
+    int status = 0;
+    waitpid(pid, &status, 0);
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 100;
+}
+}  // namespace
 
 TEST(CapdropTest, DropCapabilitiesToIsSubsetOfRequested) {
-    // Whatever this process started with, after asking to keep at most
+    // Whatever the process started with, after asking to keep at most
     // {CAP_NET_ADMIN, CAP_BPF}, its effective set must never contain any
-    // bit outside that pair - whether it actually had them to begin with
-    // or not.
-    ASSERT_TRUE(capdrop::drop_capabilities_to({CAP_NET_ADMIN, CAP_BPF}));
-    std::uint64_t allowed = capdrop::mask_from_caps({CAP_NET_ADMIN, CAP_BPF});
-    EXPECT_EQ(capdrop::current_effective_caps() & ~allowed, 0u);
+    // bit outside that pair.
+    EXPECT_EQ(in_child([] {
+                  if (!capdrop::drop_capabilities_to({CAP_NET_ADMIN, CAP_BPF})) return 1;
+                  const std::uint64_t allowed = capdrop::mask_from_caps({CAP_NET_ADMIN, CAP_BPF});
+                  return (capdrop::current_effective_caps() & ~allowed) == 0 ? 0 : 2;
+              }),
+              0);
 }
 
 TEST(CapdropTest, DropAllCapabilitiesEmptiesEffectiveSet) {
-    ASSERT_TRUE(capdrop::drop_all_capabilities());
-    EXPECT_EQ(capdrop::current_effective_caps(), 0u);
+    EXPECT_EQ(in_child([] {
+                  if (!capdrop::drop_all_capabilities()) return 1;
+                  return capdrop::current_effective_caps() == 0 ? 0 : 2;
+              }),
+              0);
 }
 
-TEST(CapdropTest, DroppingIsOneWayWithinThisTestProcess) {
+TEST(CapdropTest, DroppingIsOneWay) {
     // Once dropped to empty, asking to "keep" something again cannot regain
-    // it (capset can only shrink the already-held permitted set, never grow
-    // it) - this is the whole point of the feature: a later bug or compromise
-    // in the same process can't un-ring this bell.
-    ASSERT_TRUE(capdrop::drop_all_capabilities());
-    ASSERT_EQ(capdrop::current_effective_caps(), 0u);
-    capdrop::drop_capabilities_to({CAP_NET_ADMIN, CAP_BPF, CAP_SYS_ADMIN});
-    EXPECT_EQ(capdrop::current_effective_caps(), 0u);
+    // it (capset can only shrink the permitted set): a later bug in the
+    // same process can't undo the drop.
+    EXPECT_EQ(in_child([] {
+                  if (!capdrop::drop_all_capabilities()) return 1;
+                  if (capdrop::current_effective_caps() != 0) return 2;
+                  capdrop::drop_capabilities_to({CAP_NET_ADMIN, CAP_BPF, CAP_SYS_ADMIN});
+                  return capdrop::current_effective_caps() == 0 ? 0 : 3;
+              }),
+              0);
 }

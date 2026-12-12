@@ -61,6 +61,7 @@
 #include "text_util.h"
 #include "utils.h"
 #include "privdrop.h"
+#include "paths.h"
 
 using namespace std::chrono_literals;
 
@@ -500,7 +501,7 @@ public:
     // `state_dir` (may be empty) keeps the read position across restarts.
     SshDetector(std::string path, EventCallback cb, std::string state_dir = "")
         : cb_(std::move(cb)),
-          parser_("parsers/s01-parse/ssh-auth.yaml") {
+          parser_(paths::config("parsers/s01-parse/ssh-auth.yaml")) {
         auto on_line = [this](const std::string& line) { handle_line(line); };
         if (path == "journald") journal_ = std::make_unique<JournalTailer>(on_line, state_dir);
         else tailer_ = std::make_unique<LogTailer>(std::move(path), on_line, state_dir);
@@ -534,7 +535,7 @@ private:
 class DnsDetector {
 public:
     DnsDetector(std::string path, EventCallback cb, std::string state_dir)
-        : cb_(std::move(cb)), parser_("parsers/s01-parse/dns-query.yaml"),
+        : cb_(std::move(cb)), parser_(paths::config("parsers/s01-parse/dns-query.yaml")),
           tailer_(std::move(path), [this](const std::string& line) { handle_line(line); }, std::move(state_dir)) {}
     void run(std::stop_token st) { tailer_.run(st); }
 
@@ -572,8 +573,9 @@ static int check_config(const std::string& rules_path, const std::string& playbo
                                                      nullptr, nullptr, nullptr);
         std::cout << "ok: " << playbooks_path << " (" << playbooks->playbooks().size() << " playbooks)\n";
     } catch (const std::exception& e) { fail(e.what()); }
-    for (const char* parser : {"parsers/s01-parse/ssh-auth.yaml", "parsers/s01-parse/nginx-access.yaml",
-                               "parsers/s01-parse/dns-query.yaml"}) {
+    for (const std::string& parser : {paths::config("parsers/s01-parse/ssh-auth.yaml"),
+                                      paths::config("parsers/s01-parse/nginx-access.yaml"),
+                                      paths::config("parsers/s01-parse/dns-query.yaml")}) {
         try {
             LogParser p(parser);
             std::cout << "ok: " << parser << " (" << p.pattern_count() << " patterns)\n";
@@ -619,7 +621,7 @@ int main(int argc, char** argv) {
     std::cout << std::unitbuf;
 
     if (argc < 2) {
-        std::cerr << "Usage: sudo " << argv[0] << " <iface> [--enforce] [--allow IP|RANGE]... [--never-block IP|RANGE]... [--auth-log P|journald] [--access-log P] [--dns-log P] [--surge-min-syn N] [--surge-min-udp N] [--state-dir D] [--db FILE] [--user NAME] [--log-level L] [--log-format text|json]\n";
+        std::cerr << "Usage: sudo " << argv[0] << " <iface> [--enforce] [--allow IP|RANGE]... [--never-block IP|RANGE]... [--auth-log P|journald] [--access-log P] [--dns-log P] [--surge-min-syn N] [--surge-min-udp N] [--state-dir D] [--db FILE] [--config-dir D] [--user NAME] [--log-level L] [--log-format text|json]\n";
         std::cerr << "       sudo " << argv[0] << " cleanup <iface>\n";
         std::cerr << "       sudo " << argv[0] << " reset\n";
         std::cerr << "       sudo " << argv[0] << " report\n";
@@ -630,7 +632,8 @@ int main(int argc, char** argv) {
     std::string cmd_or_iface = argv[1];
 
     if (cmd_or_iface == "--check-config" || cmd_or_iface == "check-config") {
-        return check_config(argc > 2 ? argv[2] : "rules.yaml", argc > 3 ? argv[3] : "playbooks.yaml");
+        return check_config(argc > 2 ? argv[2] : paths::config("rules.yaml"),
+                            argc > 3 ? argv[3] : paths::config("playbooks.yaml"));
     }
 
     if (cmd_or_iface == "cleanup") {
@@ -737,6 +740,8 @@ int main(int argc, char** argv) {
             dns_log = argv[++i];
         } else if (arg == "--db" && i + 1 < argc) {
             db_path = argv[++i];
+        } else if (arg == "--config-dir" && i + 1 < argc) {
+            paths::init_config_dir(argv[++i]);
         } else if (arg == "--user" && i + 1 < argc) {
             run_as = argv[++i];
         } else if (arg == "--surge-min-syn" && i + 1 < argc) {
@@ -930,7 +935,7 @@ int main(int argc, char** argv) {
     diag << "Interface: " << iface << "\n";
     diag << "XDP Mode:  Auto\n";
     diag << "Mode:      " << mode_str << "\n";
-    diag << "Rules:     rules.yaml (thresholds, windows and block lengths; see --check-config)\n";
+    diag << "Config:    " << paths::config("") << " (rules.yaml, playbooks.yaml, parsers/; see --check-config)\n";
     diag << "State dir: " << state_dir << "\n";
     diag << "Database:  " << db_path << "\n";
     diag << "Runs as:   " << (run_as.empty() ? "root, no capabilities (use --user to switch user)" : run_as) << "\n";
@@ -958,7 +963,7 @@ int main(int argc, char** argv) {
         clock_gettime(CLOCK_REALTIME, &init_ts);
         storage.insert_metrics(init_ts.tv_sec, 0, 0, 0, 0, 0, 0, 200, enforce_mode ? "ENFORCE" : "DETECT");
 
-        RuleEngine rule_engine{"rules.yaml"};
+        RuleEngine rule_engine{paths::config("rules.yaml")};
         // override_rules removed to respect rules.yaml
 
         std::string bpf_obj = "xdp_prog.bpf.o";
@@ -1042,7 +1047,7 @@ int main(int argc, char** argv) {
             storage.record_offense(ip);
         };
         
-        PlaybookRunner runner{"playbooks.yaml", "known_ips.txt", "blocklist.txt", block_cb, record_cb, notify_cb, off_cb, rec_off_cb};
+        PlaybookRunner runner{paths::config("playbooks.yaml"), paths::config("known_ips.txt"), paths::config("blocklist.txt"), block_cb, record_cb, notify_cb, off_cb, rec_off_cb};
         {
             auto report = cross_check_config(rule_engine, runner);
             for (const auto& w : report.warnings) xlog::warn("CONFIG", w);

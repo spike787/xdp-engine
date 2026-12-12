@@ -1,6 +1,6 @@
 # Local API
 
-`local-api` is the shared control plane described in [`ROADMAP.md`](../ROADMAP.md)
+`local-api` is the shared control plane described in [`ROADMAP.md`](ROADMAP.md)
 and [ADR-0001](adr/0001-architecture.md). It reads the same `engine.db`
 SQLite file `engine` writes to and exposes it over HTTP, so that bouncers,
 dashboards, and external tooling all have one place to read decisions and
@@ -8,7 +8,7 @@ telemetry from, instead of touching the database directly.
 
 ```bash
 make local-api
-LOCAL_API_TOKEN=your-secret ./local-api engine.db 8088
+LOCAL_API_TOKEN=your-secret ./build/local-api engine.db 8088
 ```
 
 Installed as a service (`xdp-engine-api`), it runs as the `xdp-engine`
@@ -73,7 +73,7 @@ TLS only:
 ```bash
 LOCAL_API_TOKEN=your-secret \
 LOCAL_API_TLS_CERT=dev-certs/server.pem LOCAL_API_TLS_KEY=dev-certs/server-key.pem \
-./local-api engine.db 8088
+./build/local-api engine.db 8088
 ```
 
 ...or require a client cert too (mTLS):
@@ -82,7 +82,7 @@ LOCAL_API_TLS_CERT=dev-certs/server.pem LOCAL_API_TLS_KEY=dev-certs/server-key.p
 LOCAL_API_TOKEN=your-secret \
 LOCAL_API_TLS_CERT=dev-certs/server.pem LOCAL_API_TLS_KEY=dev-certs/server-key.pem \
 LOCAL_API_TLS_CLIENT_CA=dev-certs/ca.pem \
-./local-api engine.db 8088
+./build/local-api engine.db 8088
 ```
 
 ```bash

@@ -6,7 +6,7 @@
 
 #include <fstream>
 
-#include "../privdrop.h"
+#include "privdrop.h"
 
 TEST(PrivDropTest, LookupRefusesRootAndUnknownUsers) {
     std::string err;
@@ -24,8 +24,8 @@ TEST(PrivDropTest, LookupFindsAnOrdinaryUser) {
     EXPECT_EQ(t->name, "nobody");
 }
 
-// Switching users needs root with CAP_SETUID/CAP_SETGID still held; the
-// capdrop tests earlier in the same run shed those from this process.
+// Switching users needs root with CAP_SETUID/CAP_SETGID (and the rest)
+// still held; skipped otherwise, as on an ordinary CI runner.
 bool can_switch_users() {
     const auto need = capdrop::mask_from_caps({CAP_SETUID, CAP_SETGID, CAP_CHOWN, CAP_DAC_READ_SEARCH});
     return geteuid() == 0 && (capdrop::current_effective_caps() & need) == need;

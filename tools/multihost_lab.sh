@@ -130,20 +130,22 @@ case "$1" in
         echo "    Shared control plane (run here, in the default namespace;"
         echo "    LOCAL_API_BIND=0.0.0.0 makes it reachable via $BRIDGE_IP from"
         echo "    every namespace below; it listens on 127.0.0.1 by default):"
-        echo "      LOCAL_API_TOKEN=lab-secret LOCAL_API_BIND=0.0.0.0 ./local-api /tmp/multihost_lab.db 8088"
+        echo "      LOCAL_API_TOKEN=lab-secret LOCAL_API_BIND=0.0.0.0 ./build/local-api /tmp/multihost_lab.db 8088"
         echo ""
         echo "    Enforcement nodes, each in its own namespace:"
         for name in "${!NODES[@]}"; do
             [ "$name" = "client" ] && continue
+            echo "      $name: ${NODES[$name]}, veth $(veth_ns "$name")"
             if [ "$name" = "host-xdp" ]; then
-                echo "      sudo $0 exec $name bash   # ${NODES[$name]}, veth: $(veth_ns "$name") (mounts bpffs first - see note below)"
+                echo "        sudo $0 exec $name bash"
             else
-                echo "      sudo ip netns exec $name bash   # ${NODES[$name]}, veth: $(veth_ns "$name")"
+                echo "        sudo ip netns exec $name bash"
             fi
         done
         echo ""
         echo "    Traffic-generating node:"
-        echo "      sudo ip netns exec client bash   # ${NODES[client]}"
+        echo "      client: ${NODES[client]}"
+        echo "        sudo ip netns exec client bash"
         echo ""
         echo "    NOTE: use '$0 exec host-xdp <cmd>' (not raw 'ip netns exec')"
         echo "    to run bouncer-xdp - it mounts bpffs fresh first, which bouncer-xdp"

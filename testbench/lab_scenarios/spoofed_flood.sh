@@ -23,7 +23,7 @@ TARGET="${1:?Usage: $0 <target-ip> <iface> [num-spoofed-sources] [port]}"
 IFACE="${2:?Usage: $0 <target-ip> <iface> [num-spoofed-sources] [port]}"
 N="${3:-8}"
 PORT="${4:-80}"
-BENCH="$(dirname "$0")/../../tools/bench_flood"
+BENCH="$(dirname "$0")/../../build/bench_flood"
 
 if [ ! -x "$BENCH" ]; then
     echo "error: $BENCH not built - run 'make bench' first" >&2

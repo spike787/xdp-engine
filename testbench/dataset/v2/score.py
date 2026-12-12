@@ -207,9 +207,9 @@ def run_replay(out, replay_cli, rules, run, tz_override):
     if tz:
         env["TZ"] = tz
     alerts, info = [], {}
-    for log, parser in (("ssh_auth.log", "parsers/s01-parse/ssh-auth.yaml"),
-                        ("http_access.log", "parsers/s01-parse/nginx-access.yaml"),
-                        ("dns_queries.log", "parsers/s01-parse/dns-query.yaml")):
+    for log, parser in (("ssh_auth.log", "config/parsers/s01-parse/ssh-auth.yaml"),
+                        ("http_access.log", "config/parsers/s01-parse/nginx-access.yaml"),
+                        ("dns_queries.log", "config/parsers/s01-parse/dns-query.yaml")):
         path = os.path.join(out, log)
         if not os.path.exists(path) or os.path.getsize(path) == 0:
             info[log] = "missing"
@@ -464,8 +464,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--out", required=True, help="finished run directory (finalize.py already run)")
     ap.add_argument("--engine-db", default=None, help="default: the one recorded in run_info.json")
-    ap.add_argument("--rules", default=os.path.join(REPO, "rules.yaml"))
-    ap.add_argument("--replay-cli", default=os.path.join(REPO, "tools", "replay-cli"))
+    ap.add_argument("--rules", default=os.path.join(REPO, "config", "rules.yaml"))
+    ap.add_argument("--replay-cli", default=os.path.join(REPO, "build", "replay-cli"))
     ap.add_argument("--no-replay", action="store_true")
     ap.add_argument("--tz", default=None, help="TZ for the SSH log's syslog timestamps (default: from run_info.json)")
     args = ap.parse_args()

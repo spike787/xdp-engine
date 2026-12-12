@@ -4,7 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include <unistd.h>
-#include "../replay_core.h"
+#include "replay_core.h"
 
 namespace {
 

@@ -4,8 +4,8 @@
 #include <cstdio>
 #include <filesystem>
 #include <unistd.h>
-#include "../storage.h"
-#include "../event_time.h"
+#include "storage.h"
+#include "event_time.h"
 
 namespace {
 

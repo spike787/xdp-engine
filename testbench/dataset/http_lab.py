@@ -8,7 +8,7 @@ local HTTP server actually wrote in response to real HTTP requests).
 A disposable real HTTP server listens on 127.0.0.1:<port>, serves a
 handful of real resources (actual 200 responses with actual bytes) and
 a real 404 for anything else, and logs every real request in nginx's
-combined-log format, which parsers/s01-parse/nginx-access.yaml already
+combined-log format, which config/parsers/s01-parse/nginx-access.yaml already
 parses. Real client threads then actually send:
 
   - benign:         ordinary GETs to real existing paths, a normal UA.

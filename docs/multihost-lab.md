@@ -41,7 +41,7 @@ hardware.
 ## What was actually run
 
 With the topology up, `local-api` was started once in the default
-namespace (`LOCAL_API_TOKEN=... LOCAL_API_BIND=0.0.0.0 ./local-api
+namespace (`LOCAL_API_TOKEN=... LOCAL_API_BIND=0.0.0.0 ./build/local-api
 /tmp/multihost_lab.db 8088`, bound to `0.0.0.0` so it's reachable via
 `10.99.0.1` from every namespace; it listens on `127.0.0.1` unless
 `LOCAL_API_BIND` says otherwise). `bouncer-nft` was started inside `host-nft` (`--iface
@@ -88,7 +88,7 @@ plus one separate sandbox-only curiosity along the way.
 **The root cause (reproducible, fixed, confirmed on real hardware):**
 `bouncer-xdp`'s cold-start pins its maps under `/sys/fs/bpf/xdp_engine/`
 (ADR-0002). Running it via plain `sudo ip netns exec host-xdp
-./bouncer-xdp ...` fails that pin with `ENOENT`:
+./build/bouncer-xdp ...` fails that pin with `ENOENT`:
 
 ```
 libbpf: failed to mkdir /sys/fs/bpf/xdp_engine/icmp_state: -ENOENT
@@ -112,7 +112,7 @@ invocation's mount namespace does. `tools/multihost_lab.sh` now has an
 
 ```bash
 sudo ./tools/multihost_lab.sh exec host-xdp env LOCAL_API_TOKEN=lab-secret \
-    ./bouncer-xdp veth-xdp --lapi-url http://10.99.0.1:8088 --poll-interval 1
+    ./build/bouncer-xdp veth-xdp --lapi-url http://10.99.0.1:8088 --poll-interval 1
 ```
 
 **Confirmed on real hardware**, using the lab's own `host-xdp` namespace

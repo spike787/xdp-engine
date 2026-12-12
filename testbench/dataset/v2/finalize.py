@@ -349,7 +349,7 @@ def load_rule_patterns():
     """name -> [compiled regex] for rules with literal patterns, read from the
     repo's rules.yaml (no YAML library needed: patterns are a JSON-style list)."""
     import re
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "rules.yaml")
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "config", "rules.yaml")
     out, name = {}, None
     try:
         for line in open(path):

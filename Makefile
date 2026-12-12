@@ -1,12 +1,27 @@
-CLANG ?= clang
-CXX   ?= g++
+CLANG   ?= clang
+CXX     ?= g++
+CLANGXX ?= clang++
+
+# Everything `make` produces goes in build/.
+B := build
+
+# Sources, grouped by program (see README "Repository layout").
+#   bpf/          the XDP program (kernel side)
+#   src/common/   shared by several programs: addresses, privileges, storage
+#   src/engine/   detection: parsers, rules, playbooks, BanGuard
+#   src/api/      local-api
+#   src/bouncers/ bouncer-xdp, bouncer-nft
+#   src/cli/      engine-cli
+INCLUDES := -I. -Isrc/common -Isrc/engine -Isrc/bouncers
+CXXFLAGS := -std=c++20 -O2 -Wall -Wextra -pthread $(INCLUDES)
 
 # Ubuntu keeps architecture-specific headers (asm/types.h) in a multiarch directory.
 ARCH_INC := $(firstword $(wildcard /usr/include/$(shell uname -m)-linux-gnu))
 
-# Stage 1 flags: -O2 is REQUIRED (the verifier rejects unoptimized code with function calls),
-# -g emits debug info from which BTF is generated, -target bpf selects the BPF backend.
-BPF_CFLAGS := -g -O2 -Wall -target bpf
+# -O2 is REQUIRED (the verifier rejects unoptimized code with function
+# calls), -g emits debug info from which BTF is generated, -target bpf
+# selects the BPF backend.
+BPF_CFLAGS := -g -O2 -Wall -target bpf -Isrc/common
 ifneq ($(ARCH_INC),)
 BPF_CFLAGS += -I$(ARCH_INC)
 endif
@@ -14,103 +29,114 @@ endif
 # libinjection (third_party/libinjection, BSD): SQLi/XSS detection.
 LIBINJ_DIR := third_party/libinjection
 LIBINJ_SRC := $(LIBINJ_DIR)/libinjection_sqli.c $(LIBINJ_DIR)/libinjection_xss.c $(LIBINJ_DIR)/libinjection_html5.c
-LIBINJ := $(LIBINJ_DIR)/libinjection.a
+LIBINJ := $(B)/libinjection.a
 DETECT_LIBS := $(LIBINJ) -lre2
 
-$(LIBINJ): $(LIBINJ_SRC) $(wildcard $(LIBINJ_DIR)/*.h)
-	cd $(LIBINJ_DIR) && for f in libinjection_sqli libinjection_xss libinjection_html5; do gcc -O2 -fPIC -c $$f.c -o $$f.o || exit 1; done && ar rcs libinjection.a libinjection_sqli.o libinjection_xss.o libinjection_html5.o
+COMMON_H  := $(wildcard src/common/*.h)
+ENGINE_H  := $(wildcard src/engine/*.h)
+BOUNCER_H := $(wildcard src/bouncers/*.h)
 
-all: xdp_prog.bpf.o engine engine-cli local-api bouncer-xdp bouncer-nft bench replay-cli
+# Engine sources other than main(); shared with the tests.
+ENGINE_LIB_SRC := src/engine/rule_engine.cpp src/engine/playbook_runner.cpp \
+                  src/engine/notifier.cpp src/engine/http_detector.cpp src/common/storage.cpp
 
-# Stage 1: C -> BPF bytecode inside an ELF object
-xdp_prog.bpf.o: xdp_prog.bpf.c
+HTTPLIB_FLAGS := $(shell pkg-config --cflags --libs cpp-httplib 2>/dev/null)
+
+PROGRAMS := $(B)/xdp_prog.bpf.o $(B)/engine $(B)/engine-cli $(B)/local-api \
+            $(B)/bouncer-xdp $(B)/bouncer-nft $(B)/bench_flood $(B)/replay-cli
+
+.PHONY: all test asan fuzz xdp-prog-test clean \
+        engine engine-cli local-api bouncer-xdp bouncer-nft bench replay-cli \
+        fuzz-url-decode fuzz-sanitize-utf8 fuzz-log-parser
+
+all: $(PROGRAMS)
+
+$(B):
+	mkdir -p $(B)
+
+$(LIBINJ): $(LIBINJ_SRC) $(wildcard $(LIBINJ_DIR)/*.h) | $(B)
+	for f in libinjection_sqli libinjection_xss libinjection_html5; do \
+	    gcc -O2 -fPIC -c $(LIBINJ_DIR)/$$f.c -o $(B)/$$f.o || exit 1; done
+	ar rcs $@ $(B)/libinjection_sqli.o $(B)/libinjection_xss.o $(B)/libinjection_html5.o
+
+# The XDP program: C -> BPF bytecode in an ELF object. bouncer-xdp loads it
+# from its own folder.
+$(B)/xdp_prog.bpf.o: bpf/xdp_prog.bpf.c src/common/common.h | $(B)
 	$(CLANG) $(BPF_CFLAGS) -c $< -o $@
 
-# Stage 2: C++20 -> native executable, linked against libbpf and yaml-cpp
-engine: engine.cpp rule_engine.cpp rule_engine.h storage.cpp storage.h playbook_runner.cpp playbook_runner.h ban_guard.h notifier.cpp notifier.h http_detector.cpp http_detector.h http_classifier.h http_request.h http_events.h dns_events.h surge_detector.h common.h log_parser.h capdrop.h $(LIBINJ)
-	$(CXX) -std=c++20 -O2 -Wall -Wextra -pthread engine.cpp rule_engine.cpp storage.cpp playbook_runner.cpp notifier.cpp http_detector.cpp -o $@ -lbpf -lelf -lz -lyaml-cpp -lsqlite3 -lcurl $(DETECT_LIBS)
+$(B)/engine: src/engine/engine.cpp $(ENGINE_LIB_SRC) $(COMMON_H) $(ENGINE_H) $(LIBINJ) | $(B)
+	$(CXX) $(CXXFLAGS) src/engine/engine.cpp $(ENGINE_LIB_SRC) -o $@ -lbpf -lelf -lz -lyaml-cpp -lsqlite3 -lcurl $(DETECT_LIBS)
 
-engine-cli: engine-cli.cpp
-	$(CXX) -O2 -Wall -Wextra engine-cli.cpp -o $@
+$(B)/engine-cli: src/cli/engine-cli.cpp | $(B)
+	$(CXX) -O2 -Wall -Wextra $< -o $@
 
-# bouncer-xdp (ADR-0002): the enforcement component. Loads xdp_prog.bpf.c,
-# attaches it, pins the maps, and polls Local API's /decisions to keep
-# blocked_ips in sync. Needs libbpf (attach/pin) and libcurl (poll), not
-# yaml-cpp/sqlite3 - it has no rule engine or storage of its own.
-bouncer-xdp: bouncer_xdp.cpp bouncer_diff.h common.h capdrop.h
-	$(CXX) -std=c++20 -O2 -Wall -Wextra -pthread bouncer_xdp.cpp -o $@ -lbpf -lelf -lz -lcurl
+# Local API: reads the engine's database and serves it over HTTP.
+$(B)/local-api: src/api/local_api.cpp src/common/storage.cpp $(COMMON_H) | $(B)
+	$(CXX) $(CXXFLAGS) src/api/local_api.cpp src/common/storage.cpp -o $@ -lsqlite3 $(HTTPLIB_FLAGS)
 
-# bouncer-nft (ADR-0004): the second Remediation Component. Enforces the
-# same /decisions feed as bouncer-xdp but via an nftables set, so it works
-# on hosts without a BPF/XDP-capable NIC or kernel. Needs libcurl (poll)
-# but no libbpf/sqlite3/yaml-cpp - no rule engine or BPF maps of its own.
-# The actual enforcement is the `nft` binary, invoked as a subprocess
-# (see bouncer_nft.cpp) rather than linked against libnftables.
-bouncer-nft: bouncer_nft.cpp nft_bouncer_core.h bouncer_diff.h capdrop.h
-	$(CXX) -std=c++20 -O2 -Wall -Wextra -pthread bouncer_nft.cpp -o $@ -lcurl
+# bouncer-xdp (ADR-0002): loads and attaches the XDP program and keeps the
+# kernel block list in step with Local API.
+$(B)/bouncer-xdp: src/bouncers/bouncer_xdp.cpp $(BOUNCER_H) $(COMMON_H) | $(B)
+	$(CXX) $(CXXFLAGS) $< -o $@ -lbpf -lelf -lz -lcurl
 
-bench: tools/bench_flood.c
-	gcc -O3 -Wall -Wextra tools/bench_flood.c -o tools/bench_flood -pthread
+# bouncer-nft (ADR-0004): the same job with nftables; runs the nft binary.
+$(B)/bouncer-nft: src/bouncers/bouncer_nft.cpp $(BOUNCER_H) $(COMMON_H) | $(B)
+	$(CXX) $(CXXFLAGS) $< -o $@ -lcurl
 
-# replay-cli (ROADMAP.md phase 2): feeds a captured log file through a
-# parsers/s01-parse/*.yaml + rules.yaml and reports what would have fired.
-# No BPF/root/kernel dependency at all - just yaml-cpp (RuleEngine,
-# LogParser) and nlohmann json (--format json, Alert::to_json).
-replay-cli: tools/replay_cli.cpp replay_core.h http_classifier.h http_request.h http_events.h dns_events.h log_parser.h rule_engine.h rule_engine.cpp $(LIBINJ)
-	$(CXX) -std=c++20 -O2 -Wall -Wextra tools/replay_cli.cpp rule_engine.cpp -o tools/$@ -lyaml-cpp $(DETECT_LIBS)
+$(B)/bench_flood: tools/bench_flood.c | $(B)
+	gcc -O3 -Wall -Wextra $< -o $@ -pthread
 
-# Local API: the shared control plane (ROADMAP.md phase 1). No BPF/libcurl
-# dependency — it only needs the storage layer and an HTTP server.
-HTTPLIB_FLAGS := $(shell pkg-config --cflags --libs cpp-httplib 2>/dev/null)
-local-api: local_api.cpp storage.cpp storage.h prometheus_metrics.h utils.h
-	$(CXX) -std=c++20 -O2 -Wall -Wextra -pthread local_api.cpp storage.cpp -o $@ -lsqlite3 $(HTTPLIB_FLAGS)
+# replay-cli: feeds a captured log through a parser and rules.yaml and
+# reports what would have fired. No BPF or root needed.
+$(B)/replay-cli: tools/replay_cli.cpp src/engine/rule_engine.cpp $(COMMON_H) $(ENGINE_H) $(LIBINJ) | $(B)
+	$(CXX) $(CXXFLAGS) tools/replay_cli.cpp src/engine/rule_engine.cpp -o $@ -lyaml-cpp $(DETECT_LIBS)
 
-clean:
-	rm -f $(LIBINJ_DIR)/*.o $(LIBINJ)
-	rm -f xdp_prog.bpf.o engine engine-cli local-api bouncer-xdp bouncer-nft tools/bench_flood tools/replay-cli tools/fuzz-url-decode tools/fuzz-sanitize-utf8 tools/fuzz-log-parser tools/xdp-prog-test
+# Short names: `make engine` builds build/engine, and so on.
+engine engine-cli local-api bouncer-xdp bouncer-nft replay-cli: %: $(B)/%
+bench: $(B)/bench_flood
 
-# Stage 3: Unit Tests
-test: tests/test_logic.cpp tests/test_storage.cpp tests/test_bouncer_diff.cpp tests/test_log_parser.cpp tests/test_http_classifier.cpp tests/test_replay_core.cpp tests/test_nft_bouncer_core.cpp tests/test_prometheus_metrics.cpp tests/test_privdrop.cpp tests/test_capdrop.cpp tests/test_ban_guard.cpp tests/test_ssh_parser.cpp tests/test_playbook_runner.cpp tests/test_phase_b.cpp tests/test_tailing.cpp tests/test_config_check.cpp tests/test_logger.cpp tests/test_http_detection.cpp rule_engine.cpp http_detector.cpp storage.cpp playbook_runner.cpp $(LIBINJ)
-	$(CXX) -std=c++20 -O2 -Wall -Wextra -pthread $(filter %.cpp,$^) -o test_logic -lgtest -lgtest_main -lyaml-cpp -lsqlite3 $(DETECT_LIBS)
-	./test_logic
+TEST_SRC := $(wildcard tests/test_*.cpp)
 
-# Stage 4: Sanitizer build
+# Unit tests. Run from the repository root: they read config/.
+test: $(B)/test_logic
+	./$(B)/test_logic
+
+$(B)/test_logic: $(TEST_SRC) $(ENGINE_LIB_SRC) $(COMMON_H) $(ENGINE_H) $(BOUNCER_H) $(LIBINJ) | $(B)
+	$(CXX) $(CXXFLAGS) $(TEST_SRC) $(filter-out src/engine/notifier.cpp,$(ENGINE_LIB_SRC)) -o $@ \
+	    -lgtest -lgtest_main -lyaml-cpp -lsqlite3 $(DETECT_LIBS)
+
+# Sanitizer build of the engine.
 ASAN_FLAGS := -fsanitize=address,undefined -g -O1
-engine_asan: engine.cpp rule_engine.cpp storage.cpp playbook_runner.cpp notifier.cpp http_detector.cpp $(LIBINJ)
-	$(CXX) -std=c++20 $(ASAN_FLAGS) -Wall -Wextra -pthread $(filter %.cpp,$^) -o $@ -lbpf -lelf -lz -lyaml-cpp -lsqlite3 -lcurl $(DETECT_LIBS)
+asan: $(B)/engine_asan
+$(B)/engine_asan: src/engine/engine.cpp $(ENGINE_LIB_SRC) $(COMMON_H) $(ENGINE_H) $(LIBINJ) | $(B)
+	$(CXX) -std=c++20 $(ASAN_FLAGS) -Wall -Wextra -pthread $(INCLUDES) src/engine/engine.cpp $(ENGINE_LIB_SRC) -o $@ \
+	    -lbpf -lelf -lz -lyaml-cpp -lsqlite3 -lcurl $(DETECT_LIBS)
 
-asan: engine_asan
+# Parser fuzzing (ADR-0007). Needs clang's libFuzzer+ASan+UBSan runtime
+# (Fedora: compiler-rt; Ubuntu/Debian: libclang-rt-<ver>-dev). Not part of
+# `all`/`test`: run each for a bounded time (-max_total_time=N).
+FUZZ_FLAGS := -std=c++20 -g -O1 -fsanitize=fuzzer,address,undefined $(INCLUDES)
 
-# Stage 5: Parser fuzzing (ROADMAP.md phase 3, ADR-0007). Needs clang's
-# libFuzzer+ASan+UBSan runtime - already present if you installed clang
-# for Stage 1, but Ubuntu/Debian split it into a separate package the base
-# `clang` package doesn't pull in (libclang-rt-<ver>-dev; Fedora's
-# `compiler-rt` package bundles it already). Not part of `all`/`test` -
-# these are developer/CI-triggered tools you run for a bounded time
-# (-max_total_time=N), not binaries the project ships or a step that could
-# hang a normal build.
-CLANGXX ?= clang++
-FUZZ_FLAGS := -std=c++20 -g -O1 -fsanitize=fuzzer,address,undefined
-
-fuzz-url-decode: tools/fuzz_url_decode.cpp text_util.h
-	$(CLANGXX) $(FUZZ_FLAGS) tools/fuzz_url_decode.cpp -o tools/$@
-
-fuzz-sanitize-utf8: tools/fuzz_sanitize_utf8.cpp text_util.h
-	$(CLANGXX) $(FUZZ_FLAGS) tools/fuzz_sanitize_utf8.cpp -o tools/$@
-
-fuzz-log-parser: tools/fuzz_log_parser.cpp replay_core.h http_classifier.h http_request.h http_events.h dns_events.h log_parser.h rule_engine.h rule_engine.cpp $(LIBINJ)
-	$(CLANGXX) $(FUZZ_FLAGS) tools/fuzz_log_parser.cpp rule_engine.cpp -o tools/$@ -lyaml-cpp $(DETECT_LIBS)
-
+fuzz-url-decode: $(B)/fuzz-url-decode
+fuzz-sanitize-utf8: $(B)/fuzz-sanitize-utf8
+fuzz-log-parser: $(B)/fuzz-log-parser
 fuzz: fuzz-url-decode fuzz-sanitize-utf8 fuzz-log-parser
 
-# Stage 6: xdp-prog-test (ROADMAP.md phase 3, ADR-0008 - IPv6 header
-# parsing). Loads the real xdp_prog.bpf.o and runs synthetic packets
-# through xdp_firewall via BPF_PROG_TEST_RUN (libbpf's
-# bpf_prog_test_run_opts) - this is the kernel BPF selftests' own
-# technique for unit-testing a BPF program's packet-parsing/classification
-# logic without attaching it to a real interface. Needs CAP_BPF to load an
-# XDP-type program at all (same as bouncer-xdp/engine ever need, see
-# ADR-0006), so - like asan/fuzz - this is not part of `all`/`test`: run
-# it explicitly, as root or with CAP_BPF.
-xdp-prog-test: tools/xdp_prog_test.cpp xdp_prog.bpf.o
-	$(CXX) -std=c++20 -O2 -Wall -Wextra -I. tools/xdp_prog_test.cpp -o tools/$@ -lbpf -lelf -lz
+$(B)/fuzz-url-decode: tools/fuzz_url_decode.cpp $(COMMON_H) | $(B)
+	$(CLANGXX) $(FUZZ_FLAGS) $< -o $@
+
+$(B)/fuzz-sanitize-utf8: tools/fuzz_sanitize_utf8.cpp $(COMMON_H) | $(B)
+	$(CLANGXX) $(FUZZ_FLAGS) $< -o $@
+
+$(B)/fuzz-log-parser: tools/fuzz_log_parser.cpp src/engine/rule_engine.cpp $(COMMON_H) $(ENGINE_H) $(LIBINJ) | $(B)
+	$(CLANGXX) $(FUZZ_FLAGS) tools/fuzz_log_parser.cpp src/engine/rule_engine.cpp -o $@ -lyaml-cpp $(DETECT_LIBS)
+
+# xdp-prog-test (ADR-0008/0014): loads build/xdp_prog.bpf.o and runs
+# synthetic packets through it with BPF_PROG_TEST_RUN. Needs CAP_BPF, so
+# it isn't part of `all`/`test`: run `sudo ./build/xdp-prog-test`.
+xdp-prog-test: $(B)/xdp-prog-test
+$(B)/xdp-prog-test: tools/xdp_prog_test.cpp $(B)/xdp_prog.bpf.o $(COMMON_H) | $(B)
+	$(CXX) $(CXXFLAGS) tools/xdp_prog_test.cpp -o $@ -lbpf -lelf -lz
+
+clean:
+	rm -rf $(B)

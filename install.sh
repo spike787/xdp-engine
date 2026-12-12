@@ -9,6 +9,7 @@
 #   xdp-engine-nft      optional nftables bouncer instead of bouncer-xdp
 #
 # Run from the source folder:  sudo ./install.sh
+# Programs come from build/ and settings from config/.
 # The build runs as you (the user who ran sudo), never as root.
 # Safe to run again to upgrade: settings and data are kept.
 set -euo pipefail
@@ -31,7 +32,7 @@ if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != root ]]; then
     runuser -u "$SUDO_USER" -- make all
 else
     for b in "${BINARIES[@]}" xdp_prog.bpf.o; do
-        if [[ ! -e $b ]]; then
+        if [[ ! -e build/$b ]]; then
             echo "$b is missing. Build first as a normal user (make all), then run sudo ./install.sh." >&2
             exit 1
         fi
@@ -46,15 +47,26 @@ if ! id "$SVC_USER" >/dev/null 2>&1; then
 fi
 
 echo "Installing programs to $PREFIX..."
-install -d -m 0755 -o root -g root "$PREFIX" "$PREFIX/parsers"
-install -m 0755 -o root -g root "${BINARIES[@]}" "$PREFIX/"
-install -m 0644 -o root -g root xdp_prog.bpf.o rules.yaml playbooks.yaml "$PREFIX/"
-cp -r parsers/. "$PREFIX/parsers/"
-chown -R root:root "$PREFIX/parsers"
-chmod -R u=rwX,go=rX "$PREFIX/parsers"
+install -d -m 0755 -o root -g root "$PREFIX"
+install -m 0755 -o root -g root "${BINARIES[@]/#/build/}" "$PREFIX/"
+install -m 0644 -o root -g root build/xdp_prog.bpf.o "$PREFIX/"
+# Detection settings: rules, playbooks, parsers and the optional label
+# lists (known_ips.txt, blocklist.txt), as in the source folder's config/.
+rm -rf "$PREFIX/config.new"
+cp -r config "$PREFIX/config.new"
 for f in known_ips.txt blocklist.txt; do
-    [[ -f $f ]] && install -m 0644 -o root -g root "$f" "$PREFIX/"
+    if [[ ! -f config/$f && -f $PREFIX/config/$f ]]; then
+        cp "$PREFIX/config/$f" "$PREFIX/config.new/"
+    elif [[ ! -f config/$f && -f $PREFIX/$f ]]; then
+        mv "$PREFIX/$f" "$PREFIX/config.new/"
+    fi
 done
+chown -R root:root "$PREFIX/config.new"
+chmod -R u=rwX,go=rX "$PREFIX/config.new"
+rm -rf "$PREFIX/config"
+mv "$PREFIX/config.new" "$PREFIX/config"
+# Older installs kept these next to the programs.
+rm -rf "$PREFIX/parsers" "$PREFIX/rules.yaml" "$PREFIX/playbooks.yaml"
 ln -sf "$PREFIX/engine-cli" /usr/local/bin/engine-cli
 
 echo "Setting up $DATA (data) and $CONF (settings)..."

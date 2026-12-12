@@ -22,6 +22,7 @@ are handled throughout, and blocks can be single addresses or ranges.
 ## Contents
 
 - [Architecture](#architecture)
+- [Repository layout](#repository-layout)
 - [Requirements](#requirements)
 - [Building](#building)
 - [Running the stack](#running-the-stack)
@@ -51,10 +52,31 @@ flowchart TD
 Detection decides, `local-api` records and serves the decision, and
 whichever bouncer you run enforces it — the three are independent
 processes communicating only through that API. See
-[`ARCHITECTURE.md`](ARCHITECTURE.md) for the component-level breakdown,
-[`THREAT_MODEL.md`](THREAT_MODEL.md) for trust boundaries and assumptions,
-and [`ROADMAP.md`](ROADMAP.md) for where this project is headed next
+[`ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the component-level breakdown,
+[`THREAT_MODEL.md`](docs/THREAT_MODEL.md) for trust boundaries and assumptions,
+and [`ROADMAP.md`](docs/ROADMAP.md) for where this project is headed next
 (multi-host deployments sharing one Local API).
+
+## Repository layout
+
+| Folder | Contents |
+|---|---|
+| `bpf/` | the XDP program (`xdp_prog.bpf.c`, GPL-2.0) |
+| `src/common/` | code several programs share: addresses, privileges, storage, logging |
+| `src/engine/` | the detection engine: log parsers, rules, playbooks, BanGuard |
+| `src/api/`, `src/bouncers/`, `src/cli/` | `local-api`; `bouncer-xdp` and `bouncer-nft`; `engine-cli` |
+| `config/` | what you edit to tune detection: `rules.yaml`, `playbooks.yaml`, `parsers/`, optional label lists |
+| `build/` | everything `make` produces (not in git) |
+| `deploy/` | systemd units and the settings template used by `install.sh` |
+| `dashboard/` | the web dashboard |
+| `tests/`, `fuzz/` | unit tests, fuzzing corpora |
+| `tools/` | replay, benchmark, lab and certificate helpers |
+| `testbench/` | attack scenarios, demo runner, dataset generator |
+| `docs/` | documentation and design records (`docs/adr/`) |
+
+The engine looks for `config/` in the folder it's started from, then
+next to its own folder (`build/../config`), then inside it (the installed
+`/opt/xdp-engine/config`); `--config-dir DIR` overrides that.
 
 ## Requirements
 
@@ -87,10 +109,12 @@ cd xdp-engine
 make
 ```
 
-This builds the eBPF object (`xdp_prog.bpf.o`) and every C++20 binary:
-`engine`, `engine-cli`, `local-api`, and the two bouncers
-(`bouncer-xdp`, `bouncer-nft`). Run `make test` to build
-and run the unit test suite (no root or kernel features required).
+This builds, into `build/`, the eBPF object (`xdp_prog.bpf.o`) and every
+C++20 program: `engine`, `engine-cli`, `local-api`, the two bouncers
+(`bouncer-xdp`, `bouncer-nft`), `replay-cli` and `bench_flood`. Run
+`make test` to build and run the unit tests (no root or kernel features
+needed; run as root, they also test switching users). `make clean`
+removes `build/`.
 
 ## Running the stack
 
@@ -120,7 +144,7 @@ folder, and prints which one it opened.
 
 ```bash
 ip route get 1.1.1.1 | awk '{print $5; exit}'
-sudo ./bouncer-xdp wlp8s0
+sudo ./build/bouncer-xdp wlp8s0
 ```
 
 This loads `xdp_prog.bpf.c`, attaches it, and pins its maps under
@@ -134,7 +158,7 @@ database the engine writes, `engine.db` in the folder you start the engine
 from:
 
 ```bash
-LOCAL_API_TOKEN=your-secret ./local-api engine.db 8088
+LOCAL_API_TOKEN=your-secret ./build/local-api engine.db 8088
 ```
 
 It listens on `127.0.0.1:8088`. For bouncers on other hosts, add
@@ -144,13 +168,13 @@ It listens on `127.0.0.1:8088`. For bouncers on other hosts, add
 **4. The engine itself:**
 
 ```bash
-sudo ./engine wlp8s0
+sudo ./build/engine wlp8s0
 ```
 
 Or, to start directly in active kernel-drop mode:
 
 ```bash
-sudo ./engine wlp8s0 --enforce
+sudo ./build/engine wlp8s0 --enforce
 ```
 
 The engine waits up to 20 s for `bouncer-xdp`. If it then says
@@ -160,7 +184,7 @@ it.
 
 Useful options:
 
-- `./engine --check-config` checks `rules.yaml`, `playbooks.yaml` and the
+- `./build/engine --check-config` checks `rules.yaml`, `playbooks.yaml` and the
   parsers (no root needed) and prints each rule's block lengths.
 - `--auth-log PATH|journald`, `--access-log PATH` and `--dns-log PATH`
   (optional, dnsmasq query log) pick the logs to read;
@@ -169,7 +193,8 @@ Useful options:
 - `--allow ADDR|RANGE` adds to the kernel allowlist and `--never-block
   ADDR|RANGE` to the list automatic blocks never touch (both repeatable).
 - `--user NAME` switches to that user after setup (the services use
-  `xdp-engine`).
+  `xdp-engine`); `--config-dir DIR` reads the detection settings from
+  another folder.
 - `--surge-min-syn N` / `--surge-min-udp N`: the lowest total rate (per
   second, all sources) that can count as a flood from many addresses.
 - `--log-level debug|info|warn|error` and `--log-format text|json`. Every
@@ -193,7 +218,8 @@ sudo systemctl enable --now xdp-engine-api xdp-engine-bouncer xdp-engine
 ```
 
 `install.sh` builds as you (not as root), copies the programs to
-`/opt/xdp-engine`, keeps data in `/var/lib/xdp-engine` and settings in
+`/opt/xdp-engine` (with `config/` as `/opt/xdp-engine/config`), keeps data
+in `/var/lib/xdp-engine` and settings in
 `/etc/xdp-engine/xdp-engine.env` (interface, engine options such as
 `--enforce`, a random Local API token). It creates an `xdp-engine` user and
 group and adds you to the group, so after logging out and back in
@@ -217,7 +243,7 @@ data. See [Enforcement](docs/enforcement.md#services) for the details.
 ## Console commands
 
 Run `engine-cli <command>` from any terminal (installed as
-`/usr/local/bin/engine-cli`, or `./engine-cli` in the source folder). It
+`/usr/local/bin/engine-cli`, or `./build/engine-cli` in the source folder). It
 talks to the engine over `/run/xdp_engine.sock`, which root and members of
 the `xdp-engine` group can use; anyone else needs `sudo`. When the engine
 runs in a terminal (not as a service), you can also type the commands
@@ -242,11 +268,11 @@ there.
 
 | File | Purpose |
 |---|---|
-| `rules.yaml` | Detection rules, regex signatures, sliding-window thresholds, severities |
-| `playbooks.yaml` | Response actions per rule (block duration, webhook notifications, escalation) |
-| `known_ips.txt` | Optional. `ADDR_OR_RANGE label` per line: the label is attached to alerts from those sources (enrich step). It doesn't allow or block anything |
-| `blocklist.txt` | Optional. One address or range per line (from a threat feed, say): alerts from them are labelled `in_public_blocklist`. It doesn't block by itself |
-| `parsers/s01-parse/*.yaml` | Per-log-source parsers — see [Detection internals](docs/detection.md) |
+| `config/rules.yaml` | Detection rules, regex signatures, sliding-window thresholds, severities |
+| `config/playbooks.yaml` | Response actions per rule (block duration, webhook notifications, escalation) |
+| `config/known_ips.txt` | Optional. `ADDR_OR_RANGE label` per line: the label is attached to alerts from those sources (enrich step). It doesn't allow or block anything |
+| `config/blocklist.txt` | Optional. One address or range per line (from a threat feed, say): alerts from them are labelled `in_public_blocklist`. It doesn't block by itself |
+| `config/parsers/s01-parse/*.yaml` | Per-log-source parsers — see [Detection internals](docs/detection.md) |
 | `/etc/xdp-engine/xdp-engine.env` | Service settings: interface, Local API token, engine options (`install.sh` writes it) |
 
 ## Documentation
@@ -262,13 +288,13 @@ under [`docs/`](docs/):
 - [Multi-host lab](docs/multihost-lab.md) — proving one shared Local API driving several independently-enforcing bouncers across real namespace/network boundaries
 - [Troubleshooting & FAQ](docs/troubleshooting.md)
 - [Architecture decision records](docs/adr/) — the reasoning behind each major design choice, numbered in order
-- [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`THREAT_MODEL.md`](THREAT_MODEL.md) — component breakdown and trust boundaries
-- [`ROADMAP.md`](ROADMAP.md) — project direction and phase status
+- [`ARCHITECTURE.md`](docs/ARCHITECTURE.md) and [`THREAT_MODEL.md`](docs/THREAT_MODEL.md) — component breakdown and trust boundaries
+- [`ROADMAP.md`](docs/ROADMAP.md) — project direction and phase status
 
 ## License
 
 This project is open-source under the [MIT License](LICENSE), with one
-exception: `xdp_prog.bpf.c` is licensed under [GPL-2.0](LICENSE-GPL-2.0)
+exception: `bpf/xdp_prog.bpf.c` is licensed under [GPL-2.0](LICENSE-GPL-2.0)
 instead, because it uses Linux kernel eBPF helpers that the kernel's BPF
 verifier only allows GPL-licensed programs to call. Each source file's own
 `SPDX-License-Identifier` header is the authoritative marker for which

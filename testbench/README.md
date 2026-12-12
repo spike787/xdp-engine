@@ -59,7 +59,7 @@ To hand someone a concrete artifact afterward instead of just the live
 output, export whatever's been recorded so far to CSV (terminal 2, any
 time after a few scenarios have fired):
 ```bash
-sudo ./engine-cli export all demo_showcase
+sudo ./build/engine-cli export all demo_showcase
 ```
 Writes `/tmp/demo_showcase_events.csv` and `/tmp/demo_showcase_alerts.csv`
 (always under `/tmp` by default, regardless of where `engine` is actually
@@ -115,7 +115,7 @@ genuine gap in the detector's scope, not a bug this loopback setup
 introduced.
 
 **Scenarios 1, 2, 3, 4, 8 alone** — pure log replay through
-`tools/replay-cli`, no root, no kernel, runs anywhere:
+`build/replay-cli`, no root, no kernel, runs anywhere:
 ```bash
 ./testbench/run_log_scenarios.sh
 ```
@@ -137,7 +137,7 @@ live `bouncer-xdp`.
 ## Why the split
 
 Scenarios 1/2/3/4/8 detect off parsed *log lines* (`SshDetector`/
-`HttpDetector`) — `tools/replay-cli` already feeds a log file through the
+`HttpDetector`) — `build/replay-cli` already feeds a log file through the
 exact same `LogParser` → `HttpClassifier` → `RuleEngine` path the live
 `engine` process uses (ROADMAP.md Phase 2), so there's nothing
 kernel-specific to verify for these; a clean userspace test is just as

@@ -45,7 +45,7 @@ case "$1" in
         echo ""
         echo "=== HOW TO RUN YOUR SINGLE-LAPTOP SHOWCASE ==="
         echo "  1. Terminal 1 (Dashboard):  cd dashboard && python3 app.py"
-        echo "  2. Terminal 2 (Engine):     sudo ./engine $IFACE_IN --enforce"
+        echo "  2. Terminal 2 (Engine):     sudo ./build/engine $IFACE_IN --enforce"
         echo "  3. Terminal 3 (Attacker):   sudo ip netns exec $NETNS bash"
         echo "     (Inside Terminal 3, target $IP_IN for all attacks!)"
         ;;

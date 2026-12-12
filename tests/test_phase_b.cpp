@@ -5,10 +5,10 @@
 #include <fstream>
 #include <string>
 #include <unistd.h>
-#include "../event_time.h"
-#include "../log_parser.h"
-#include "../replay_core.h"
-#include "../rule_engine.h"
+#include "event_time.h"
+#include "log_parser.h"
+#include "replay_core.h"
+#include "rule_engine.h"
 
 namespace {
 
@@ -84,7 +84,7 @@ TEST(EventTime, SyslogUsesLocalTimeAndInfersYear) {
 struct SshCase { const char* line; const char* type; const char* ip; const char* user; };
 
 TEST(SshParserCoverage, RecognisesEveryRelevantSshdLine) {
-    LogParser p("parsers/s01-parse/ssh-auth.yaml");
+    LogParser p("config/parsers/s01-parse/ssh-auth.yaml");
     const SshCase cases[] = {
         {"Dec  9 17:54:18 host sshd[11]: Failed password for root from 203.0.113.9 port 4000 ssh2", "ssh_failed", "203.0.113.9", "root"},
         {"Dec  9 17:54:18 host sshd[11]: Failed password for invalid user admin from 203.0.113.9 port 4000 ssh2", "ssh_failed", "203.0.113.9", "admin"},
@@ -113,7 +113,7 @@ TEST(SshParserCoverage, RecognisesEveryRelevantSshdLine) {
 }
 
 TEST(ParserTime, NginxLineCarriesEventTime) {
-    LogParser p("parsers/s01-parse/nginx-access.yaml");
+    LogParser p("config/parsers/s01-parse/nginx-access.yaml");
     ParsedLine r;
     ASSERT_TRUE(p.parse_line(R"(203.0.113.9 - - [09/Dec/2026:23:24:18 +0530] "GET /x HTTP/1.1" 200 5 "-" "curl/8")", r));
     EXPECT_EQ(r.event_time_ms, T0);
@@ -149,7 +149,7 @@ TEST(EventTimeWindows, SlightlyOutOfOrderEventsStillCount) {
 
 TEST(EventTimeWindows, ReplayFollowsTheLogsOwnTiming) {
     RuleEngine slow(write_rules(kBrute)), fast(write_rules(kBrute));
-    LogParser p("parsers/s01-parse/ssh-auth.yaml");
+    LogParser p("config/parsers/s01-parse/ssh-auth.yaml");
     std::vector<std::string> slow_lines, fast_lines;
     for (int i = 0; i < 6; i++) {
         char a[160], b[160];

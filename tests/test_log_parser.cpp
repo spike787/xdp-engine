@@ -4,7 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include <unistd.h>
-#include "../log_parser.h"
+#include "log_parser.h"
 
 namespace {
 

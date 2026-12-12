@@ -6,7 +6,7 @@
 
 #include <string>
 
-#include "../bouncer_diff.h"
+#include "bouncer_diff.h"
 
 namespace {
 std::unordered_set<std::uint32_t> to_set(std::vector<std::uint32_t> v) {

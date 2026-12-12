@@ -48,7 +48,7 @@ sudo ./tools/multihost_lab.sh exec host-xdp touch /tmp/testbench_auth.log /tmp/t
 `LOCAL_API_BIND=0.0.0.0`, because the bouncer in `host-xdp` reaches Local API via `10.99.0.1` and `local-api` listens on `127.0.0.1` only by default:
 
 ```bash
-LOCAL_API_TOKEN=lab-secret LOCAL_API_BIND=0.0.0.0 ./local-api ~/xdp-engine/engine.db 8088
+LOCAL_API_TOKEN=lab-secret LOCAL_API_BIND=0.0.0.0 ./build/local-api ~/xdp-engine/engine.db 8088
 ```
 
 **Terminal 2 — bouncer-xdp AND engine, one shared shell (stays running)**
@@ -59,11 +59,11 @@ sudo ./tools/multihost_lab.sh exec host-xdp bash
 Then, inside that same root shell — no new `sudo` needed, you're already
 root:
 ```bash
-LOCAL_API_TOKEN=lab-secret ./bouncer-xdp veth-xdp --lapi-url http://10.99.0.1:8088 --poll-interval 1 &
+LOCAL_API_TOKEN=lab-secret ./build/bouncer-xdp veth-xdp --lapi-url http://10.99.0.1:8088 --poll-interval 1 &
 ```
 Wait for its attach/pin confirmation lines, then in the same shell:
 ```bash
-./engine veth-xdp --auth-log /tmp/testbench_auth.log --access-log /tmp/testbench_access.log
+./build/engine veth-xdp --auth-log /tmp/testbench_auth.log --access-log /tmp/testbench_access.log
 ```
 Confirm you see `PASS: bouncer-xdp is attached to veth-xdp` before going
 further. Leave this running and watch its output during each scenario
@@ -75,7 +75,7 @@ stdout) all print here.
 it to enforce before running any scenario you want actually blocked, not
 just alerted on — from Terminal 3:
 ```bash
-sudo ./engine-cli mode enforce
+sudo ./build/engine-cli mode enforce
 ```
 
 **Terminal 3 — checking results (plain `engine-cli`, needs `sudo` since
@@ -83,8 +83,8 @@ sudo ./engine-cli mode enforce
 UNIX socket, unaffected by the bpffs/mount-namespace issue above):**
 ```bash
 cd ~/xdp-engine
-sudo ./engine-cli list
-sudo ./engine-cli alerts
+sudo ./build/engine-cli list
+sudo ./build/engine-cli alerts
 ```
 
 **Terminal 4 — generating traffic, from `client`:**
@@ -110,10 +110,10 @@ cwd, not a subdirectory — don't prefix these with `../`):
 ./testbench/lab_scenarios/scan_then_brute.sh 10.99.0.11 10.99.0.2 /tmp/testbench_auth.log
 ```
 
-7. Volumetric SYN flood (plain - a single real source, not spoofed). If 10.99.0.2 is already blocked from an earlier scenario, unblock it first (`sudo ./engine-cli unblock 10.99.0.2` from Terminal 3) so this actually isolates the in-kernel rate limiter rather than just re-confirming the existing blocklist entry:
+7. Volumetric SYN flood (plain - a single real source, not spoofed). If 10.99.0.2 is already blocked from an earlier scenario, unblock it first (`sudo ./build/engine-cli unblock 10.99.0.2` from Terminal 3) so this actually isolates the in-kernel rate limiter rather than just re-confirming the existing blocklist entry:
 
 ```bash
-sudo ./tools/bench_flood 10.99.0.11 10.99.0.2 4 veth-cli 80
+sudo ./build/bench_flood 10.99.0.11 10.99.0.2 4 veth-cli 80
 ```
 
 Let it run a few seconds, then Ctrl+C. Confirm via Terminal 2: `[FLOOD] SYN rate limit exceeded` + `[DROPPING]` climbing, with `engine-cli list` staying `<none>` throughout - this one self-enforces entirely in-kernel, instantly, with no local-api round trip and no decision ever created.
