@@ -88,7 +88,7 @@ against `rules.yaml`'s pattern lists and call `emit(type)`) is unchanged.
   per node, a `statics` block for arbitrary field assignment, hot-reload).
   Rejected for scope, per ROADMAP.md's "honest scope boundary": this
   project's parsers only ever need "does this regex match, and if so what
-  are these N named groups" - building a general expression evaluator to
+  are these N named groups" - building a general expression language to
   express that would be solving a much bigger problem than the one this
   project actually has.
 - **Also move attack-signature patterns into the new parser YAML**,

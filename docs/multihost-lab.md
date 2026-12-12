@@ -16,19 +16,22 @@ down). It creates:
 
 ```
 br-lab (10.99.0.1/24, fd99::1/64)
-  |-- client     (10.99.0.2/24, fd99::2/64)  - generates traffic
-  |-- host-xdp   (10.99.0.11/24)             - runs bouncer-xdp against its own veth
-  |-- host-nft   (10.99.0.12/24)             - runs bouncer-nft
-  |-- host-proxy (10.99.0.13/24, fd99::13/64) - runs bouncer-proxy + a tiny backend
+  |-- client     (10.99.0.2/24, fd99::2/64)   - generates traffic
+  |-- host-xdp   (10.99.0.11/24, fd99::11/64) - runs bouncer-xdp against its own veth
+  |-- host-nft   (10.99.0.12/24, fd99::12/64) - runs bouncer-nft
 ```
 
-`fd99::/64` is a second, IPv6-only subnet on just `client` and
-`host-proxy` (a private ULA prefix, same spirit as the `10.99.0.0/24`
-one) — see **IPv6 dual-stack verification**, below, for what it's for.
+Every node has an address in both families (`fd99::/64` is a private ULA
+prefix, like `10.99.0.0/24`), so IPv4 and IPv6 blocks can be checked on
+both bouncers.
 
-All four namespaces, including `host-xdp`, are part of the topology the
-script creates, and all four are now confirmed working — `host-xdp`'s
-`bouncer-xdp` needs one extra step to run inside a namespace (see
+Earlier versions of the lab had a fourth node, `host-proxy`, for
+`bouncer-proxy`; that bouncer was removed
+([ADR-0014](adr/0014-ipv6-and-ranges.md)). The runs below are recorded
+as they happened, proxy included.
+
+`host-xdp`'s `bouncer-xdp` needs one extra step to run inside a
+namespace (see
 **bouncer-xdp and network namespaces**, below, and use
 `tools/multihost_lab.sh exec host-xdp <cmd>` rather than raw `ip netns
 exec` to get it). That section also covers two sandbox-only failures hit
@@ -150,7 +153,7 @@ attach plus a correctly-updated map is not, by itself, sufficient
 evidence that enforcement works. Confirm packet-level effects (like the
 ping/curl results above), not just the attach call succeeding.
 
-## IPv6 dual-stack verification (bouncer-proxy, ADR-0013)
+## IPv6 dual-stack verification (bouncer-proxy, ADR-0013; historical)
 
 ADR-0013 gave `bouncer-proxy` the ability to enforce IPv6 decisions and
 an opt-in `--listen-addr ::` to actually dual-stack its listening socket,
@@ -192,13 +195,23 @@ tick — a decision for one address family does not bleed onto a client of
 the other family sharing the same listening socket, in either direction.
 See [ADR-0013](adr/0013-ipv6-proxy-blocking.md) for the full writeup.
 
+## IPv6 with the current bouncers (not yet run)
+
+Both bouncers now enforce IPv6 and ranges, and `host-xdp` and `host-nft`
+have `fd99::` addresses for it, but the lab hasn't been re-run that way
+yet. To check it: start the bouncers as above, record a block for
+`fd99::2` (or `fd99::/64`), and confirm `ping -6` from `client` to
+`fd99::11` and `fd99::12` stops while `ping -4` to the same hosts keeps
+working; delete the decision and confirm both work again. In `host-nft`,
+`nft list set inet xdp_engine blocked_ips6` should show the entry.
+
 ## Conclusion
 
-**Proven**, on real hardware as well as in this lab's nft/proxy run:
-`bouncer-nft`, `bouncer-proxy`, and `bouncer-xdp` each correctly enforce
-decisions from one shared `local-api` instance while running in genuinely
-separate Linux network namespaces, with no communication between them —
-ROADMAP.md Phase 4's central architectural claim, demonstrated for all
-three bouncers. The one condition for `bouncer-xdp`: run it via
+**Proven**, on real hardware as well as in this lab's nft/proxy run: each
+bouncer (`bouncer-nft`, `bouncer-xdp`, and at the time `bouncer-proxy`)
+correctly enforced decisions from one shared `local-api` instance while
+running in genuinely separate Linux network namespaces, with no
+communication between them. That is ROADMAP.md Phase 4's central
+architectural claim. The one condition for `bouncer-xdp`: run it via
 `tools/multihost_lab.sh exec <namespace> <cmd>` rather than raw `ip netns
 exec`, so bpffs is mounted before it tries to pin its maps.

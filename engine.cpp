@@ -296,9 +296,11 @@ public:
 
     // Does any allowlist entry overlap this address or range? A block that
     // would cover an allowed address is refused.
-    bool overlaps_allowlist(const std::string& text) const {
+    // The allowlist entry `text` overlaps (is, covers or lies inside), if
+    // any.
+    std::optional<std::string> allowlist_overlap(const std::string& text) const {
         auto k = addrpfx::parse(text);
-        if (!k) return false;
+        if (!k) return std::nullopt;
         lpm_key cur{}, next{};
         bool have = false;
         while (bpf_map_get_next_key(allowed_fd_, have ? &cur : nullptr, &next) == 0) {
@@ -308,11 +310,11 @@ public:
             std::memcpy(b.w, next.addr, 16);
             addrpfx::mask(a, common_bits);
             addrpfx::mask(b, common_bits);
-            if (std::memcmp(a.w, b.w, 16) == 0) return true;
+            if (std::memcmp(a.w, b.w, 16) == 0) return addrpfx::format(next);
             cur = next;
             have = true;
         }
-        return false;
+        return std::nullopt;
     }
 
     // ADR-0002: writes the decision to storage; bouncer-xdp picks it up on
@@ -325,8 +327,8 @@ public:
             log_warn("not an address or range: " + text);
             return false;
         }
-        if (overlaps_allowlist(*canon)) {
-            log_warn("refusing to block " + *canon + ": it is, or covers, an allow-listed address");
+        if (auto hit = allowlist_overlap(*canon)) {
+            log_warn("refusing to block " + *canon + ": it overlaps allow-listed " + *hit);
             return false;
         }
         if (!storage_) {
@@ -1013,7 +1015,7 @@ int main(int argc, char** argv) {
         
         PlaybookRunner::BlockCallback block_cb = [&](const std::string& ip_str, const std::string& rule, int seconds) -> int {
             if (!addrpfx::parse(ip_str)) return -1;
-            if (blocklist.overlaps_allowlist(ip_str)) return 1;
+            if (blocklist.allowlist_overlap(ip_str)) return 1;
             
             if (!enforce_mode) {
                 print_log("[DETECTED]", "would block " + ip_str + " for " + std::to_string(seconds) + "s (detect mode)",

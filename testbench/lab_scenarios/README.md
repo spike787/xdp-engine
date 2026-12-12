@@ -30,8 +30,8 @@ of the walkthrough rather than left as a trap for the next run:
    (`PASS: bouncer-xdp is attached...`) fails otherwise even though
    `bouncer-xdp` genuinely did attach and pin successfully.
 2. **`local-api` must point at the exact same db file `engine` uses.**
-   `engine` hardcodes `Storage storage{"engine.db"}` with no CLI override
-   — there is no flag to point it elsewhere. If `local-api` is started
+   `engine` uses `engine.db` in its working folder unless given
+   `--db FILE`; pass `local-api` that same path. If `local-api` is started
    against a different file, it'll run fine, answer every request with
    HTTP 200, and `bouncer-xdp` will poll it successfully forever — all
    while silently never seeing any of `engine`'s actual decisions. Not a
@@ -43,8 +43,11 @@ of the walkthrough rather than left as a trap for the next run:
 cd ~/xdp-engine
 sudo ./tools/multihost_lab.sh start
 sudo ./tools/multihost_lab.sh exec host-xdp touch /tmp/testbench_auth.log /tmp/testbench_access.log
-# LOCAL_API_BIND=0.0.0.0: the bouncer in host-xdp reaches it via 10.99.0.1,
-# and local-api listens on 127.0.0.1 only by default.
+```
+
+`LOCAL_API_BIND=0.0.0.0`, because the bouncer in `host-xdp` reaches Local API via `10.99.0.1` and `local-api` listens on `127.0.0.1` only by default:
+
+```bash
 LOCAL_API_TOKEN=lab-secret LOCAL_API_BIND=0.0.0.0 ./local-api ~/xdp-engine/engine.db 8088
 ```
 
@@ -95,35 +98,35 @@ sudo ip netns exec client bash
 Paths are relative to `~/xdp-engine` (that's `ip netns exec`'s inherited
 cwd, not a subdirectory — don't prefix these with `../`):
 
+5. Port scan:
+
 ```bash
-# 5. Port scan
 ./testbench/lab_scenarios/port_scan.sh 10.99.0.11
+```
 
-# 6. Scan-then-brute (the ssh_failed half appends to the auth-log path you
-#    gave `engine` above)
+6. Scan-then-brute (the ssh_failed half appends to the auth-log path you gave `engine` above)
+
+```bash
 ./testbench/lab_scenarios/scan_then_brute.sh 10.99.0.11 10.99.0.2 /tmp/testbench_auth.log
+```
 
-# 7. Volumetric SYN flood (plain - a single real source, not spoofed).
-#    If 10.99.0.2 is already blocked from an earlier scenario, unblock it
-#    first (`sudo ./engine-cli unblock 10.99.0.2` from Terminal 3) so this
-#    actually isolates the in-kernel rate limiter rather than just
-#    re-confirming the existing blocklist entry:
+7. Volumetric SYN flood (plain - a single real source, not spoofed). If 10.99.0.2 is already blocked from an earlier scenario, unblock it first (`sudo ./engine-cli unblock 10.99.0.2` from Terminal 3) so this actually isolates the in-kernel rate limiter rather than just re-confirming the existing blocklist entry:
+
+```bash
 sudo ./tools/bench_flood 10.99.0.11 10.99.0.2 4 veth-cli 80
-# let it run a few seconds, then Ctrl+C. Confirm via Terminal 2: `[FLOOD]
-# SYN rate limit exceeded` + `[DROPPING]` climbing, with `engine-cli list`
-# staying <none> throughout - this one self-enforces entirely in-kernel,
-# instantly, with no local-api round trip and no decision ever created.
+```
 
-# 9. ICMP sweep
+Let it run a few seconds, then Ctrl+C. Confirm via Terminal 2: `[FLOOD] SYN rate limit exceeded` + `[DROPPING]` climbing, with `engine-cli list` staying `<none>` throughout - this one self-enforces entirely in-kernel, instantly, with no local-api round trip and no decision ever created.
+
+9. ICMP sweep:
+
+```bash
 ./testbench/lab_scenarios/icmp_sweep.sh 10.99.0.11
+```
 
-# 10. Spoofed-source distributed flood (expected to partially evade - see
-#     the script's own comment for why, and report whatever you actually
-#     see, full/partial/none, honestly). Note: at bench_flood's actual
-#     packet rate, each spoofed source alone can easily exceed the
-#     per-source threshold even split across several of them - seeing all
-#     of them get caught doesn't necessarily mean the gap doesn't exist,
-#     just that this run's flood was heavy enough per-source to not need it.
+10. Spoofed-source distributed flood (expected to partially evade - see the script's own comment for why, and report whatever you actually see, full/partial/none, honestly). Note: at bench_flood's actual packet rate, each spoofed source alone can easily exceed the per-source threshold even split across several of them - seeing all of them get caught doesn't necessarily mean the gap doesn't exist, just that this run's flood was heavy enough per-source to not need it.
+
+```bash
 sudo ./testbench/lab_scenarios/spoofed_flood.sh 10.99.0.11 veth-cli 8 80
 ```
 

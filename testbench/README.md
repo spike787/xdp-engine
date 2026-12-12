@@ -30,16 +30,29 @@ see docs/testbench.md for the full story).
 this to someone rather than for the verification record. No multi-host
 lab, no network namespaces: `bouncer-xdp` attaches to `lo`, every scenario
 targets `127.0.0.1`, and it's still real kernel enforcement (loopback is a
-real net_device with a real ingress path). Two terminals total:
+real net_device with a real ingress path). Two terminals total.
+
+Terminal 1 - set up everything, stays open showing engine's live log:
+
 ```bash
-# Terminal 1 - set up everything, stays open showing engine's live log
 sudo ./testbench/run_demo.sh start
+```
 
-# Terminal 2 - run each scenario, checking the result after each
-./testbench/run_demo.sh scenario 1    # ... through 10
-./testbench/run_demo.sh check         # engine-cli list + alerts
+Terminal 2 - run each scenario (1 through 10), checking the result after each:
 
-# either terminal, when done
+```bash
+./testbench/run_demo.sh scenario 1
+```
+
+Then show `engine-cli list` and `alerts`:
+
+```bash
+./testbench/run_demo.sh check
+```
+
+Either terminal, when done:
+
+```bash
 sudo ./testbench/run_demo.sh stop
 ```
 To hand someone a concrete artifact afterward instead of just the live

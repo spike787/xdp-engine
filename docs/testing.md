@@ -8,11 +8,15 @@ terminal) to simulate attacks and verify engine responses. Replace
 
 Sends malicious HTTP queries detected by the nginx access log parser:
 
-```bash
-# SQL injection attempt:
-curl -m 5 "http://<SERVER_IP>/?id=1%27%20OR%201=1--"
+SQL injection attempt:
 
-# Directory traversal attempt:
+```bash
+curl -m 5 "http://<SERVER_IP>/?id=1%27%20OR%201=1--"
+```
+
+Directory traversal attempt:
+
+```bash
 curl -m 5 --path-as-is "http://<SERVER_IP>/../../../../etc/passwd"
 ```
 
@@ -21,11 +25,15 @@ curl -m 5 --path-as-is "http://<SERVER_IP>/../../../../etc/passwd"
 Triggers `SSH_BRUTE_FORCE` (8 failed attempts from one source within an
 hour, with no successful login in between):
 
-```bash
-# Automated brute-force simulation using Hydra:
-hydra -l testuser -p wrongpass <SERVER_IP> ssh
+Automated brute-force simulation using Hydra:
 
-# Or manually attempt 8 failed logins:
+```bash
+hydra -l testuser -p wrongpass <SERVER_IP> ssh
+```
+
+Or manually attempt 8 failed logins:
+
+```bash
 ssh wronguser@<SERVER_IP>
 ```
 
@@ -33,8 +41,9 @@ ssh wronguser@<SERVER_IP>
 
 Scans ports to trigger kernel-level port sweep detection:
 
+Fast SYN scan across ports 1-30:
+
 ```bash
-# Fast SYN scan across ports 1-30:
 nmap -Pn -sS -p 1-30 <SERVER_IP>
 ```
 
@@ -50,14 +59,21 @@ Tests the `SCAN_THEN_BRUTE` sequence correlation engine:
 
 Demonstrates line-rate kernel packet dropping:
 
+High-speed TCP SYN flood:
+
 ```bash
-# High-speed TCP SYN flood:
 sudo hping3 -S -p 80 --flood <SERVER_IP>
+```
 
-# Multi-process parallel flood (higher PPS across multiple CPU cores):
+Multi-process parallel flood (higher PPS across multiple CPU cores):
+
+```bash
 for i in {1..8}; do sudo hping3 -S -p 80 --flood <SERVER_IP> & done
+```
 
-# Random IP spoofed botnet flood (tests 1,000,000 IP hash map capacity):
+Random-source spoofed flood (exercises the per-source tracking maps, which hold 262,144 sources each and evict the least recently seen):
+
+```bash
 sudo hping3 -S -p 80 --flood --rand-source <SERVER_IP>
 ```
 

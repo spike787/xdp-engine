@@ -1,0 +1,98 @@
+# ADR 0015: Run as an unprivileged service user
+
+## Status
+Accepted. Builds on ADR-0006 (capability drop), which it completes.
+
+## Context
+
+ADR-0006 made every long-running binary drop the capabilities it no
+longer needed once its privileged setup was done. That left each of them
+running as uid 0 with an empty capability set. Uid 0 still owns every
+root-owned file on the system, and ordinary permission checks let a file's
+owner rewrite it: a bug in log parsing or HTTP handling could still change
+`/etc` or replace the programs in `/opt`.
+
+There was also no supported way to run the stack as services. The one
+unit file started only the engine, as root, and the non-root recipe in
+the docs asked the operator to create users and run `setpriv` by hand.
+
+The engine's control socket was root-only (`0600`), so every `engine-cli`
+command needed `sudo`.
+
+## Decision
+
+**Switch user after setup** (`privdrop.h`). A program given
+`--user NAME` does its privileged setup as root, then:
+
+1. drops the capability bounding set to what it will keep,
+2. sets `PR_SET_KEEPCAPS`, then supplementary groups, gid and uid (real,
+   effective and saved),
+3. shrinks its capabilities to exactly the ones it keeps,
+4. sets `PR_SET_NO_NEW_PRIVS`,
+5. checks that switching back to root fails.
+
+Any failed step stops the program.
+
+| Program | Setup as root | Keeps afterwards |
+|---|---|---|
+| `local-api` | none: started as `xdp-engine` by systemd | nothing |
+| `bouncer-xdp` | load and attach XDP, pin maps | nothing |
+| `bouncer-nft` | none beyond switching user | `CAP_NET_ADMIN` (ambient, for the `nft` it runs) |
+| `engine` | open the pinned maps, create the control socket, hand its database and state folder to the user | `CAP_DAC_READ_SEARCH` |
+
+The engine keeps `CAP_DAC_READ_SEARCH` because auth and web logs are
+usually readable by root only (`/var/log/secure` is `0600` on Fedora) and
+are reopened on rotation. The capability lets it read them, and any
+other file, without being able to change anything.
+
+**Control socket.** `/run/xdp_engine.sock` is owned by root and group
+`xdp-engine`, mode `0660`, when that group exists (otherwise `0600` as
+before). The engine also checks the peer's credentials: root, its own
+user, or a member of the group. `engine-cli` explains whether the engine
+isn't running or the caller lacks access.
+
+**Services** (`deploy/systemd/`): `xdp-engine-api`, `xdp-engine-bouncer`,
+`xdp-engine` and the alternative `xdp-engine-nft`. Each has a
+`CapabilityBoundingSet` limited to its setup needs, `ProtectSystem=strict`
+with only its data paths writable, and the other `Protect*`/`Restrict*`
+options that don't interfere with BPF. Settings live in
+`/etc/xdp-engine/xdp-engine.env`.
+
+**Installer** (`install.sh`): builds as the user who ran `sudo`, never as
+root; creates the `xdp-engine` user and group; installs the programs
+root-owned under `/opt/xdp-engine`, data under `/var/lib/xdp-engine`
+(owned by `xdp-engine`) and settings readable only by root and the group;
+writes the settings file once, with a random Local API token; and adds the
+invoking user to the group.
+
+**Start-up order.** The engine waits up to 20 s for `bouncer-xdp`'s pinned
+link (pinned last, after every map, so its presence means "ready") and
+refuses to start if the link is attached to a different interface.
+`bouncer-xdp` likewise refuses to resume an attachment left on another
+interface.
+
+## Consequences
+
+- Membership of `xdp-engine` is control of the engine: members can block,
+  unblock, allow and switch modes. Treat it as an admin group.
+- `CAP_DAC_READ_SEARCH` is broad for reading. The alternative, adding the
+  service user to log-owning groups, doesn't work where logs are
+  root-only.
+- The engine's database must be in a folder the service user can write
+  (SQLite creates `-wal` and `-shm` files next to it); the engine refuses
+  `--user` with a `--db` it couldn't keep writing.
+- Running from a source checkout as root, without `--user`, still works
+  as before (capabilities dropped, uid 0 kept), which the demo scripts
+  use.
+
+## Verification
+
+Unit tests switch users in a child process (when run as root) and check
+uid, gid, the kept capability, `NO_NEW_PRIVS`, that switching back fails,
+and that a root-only file can be read but not written. The first start
+under real systemd on Fedora found that the engine's bounding set lacked
+`CAP_DAC_OVERRIDE`/`CAP_FOWNER`, which root needs to work inside a folder
+owned by `xdp-engine` before switching; that was fixed and confirmed by
+reproducing the unit's bounding set with `setpriv`. On the same machine
+all three services then ran as `xdp-engine` and `engine-cli` worked for a
+group member without `sudo`.

@@ -7,12 +7,15 @@ import time
 app = Flask(__name__)
 DB_PATH = os.environ.get("ENGINE_DB")
 if not DB_PATH:
-    if os.path.exists("../engine.db"):
+    # ENGINE_DB wins. Otherwise: the installed service's database
+    # (install.sh; readable by members of the xdp-engine group), then one
+    # next to a source checkout.
+    if os.path.exists("/var/lib/xdp-engine/engine.db"):
+        DB_PATH = "/var/lib/xdp-engine/engine.db"
+    elif os.path.exists("../engine.db"):
         DB_PATH = os.path.abspath("../engine.db")
     elif os.path.exists("engine.db"):
         DB_PATH = os.path.abspath("engine.db")
-    elif os.path.exists("/opt/xdp-engine/engine.db"):
-        DB_PATH = "/opt/xdp-engine/engine.db"
     else:
         DB_PATH = os.path.abspath("../engine.db")
 else:

@@ -11,6 +11,19 @@ make local-api
 LOCAL_API_TOKEN=your-secret ./local-api engine.db 8088
 ```
 
+Installed as a service (`xdp-engine-api`), it runs as the `xdp-engine`
+user with no privileges, reads `/var/lib/xdp-engine/engine.db`, and takes
+its token and port from `/etc/xdp-engine/xdp-engine.env`
+(`LOCAL_API_TOKEN`, `LOCAL_API_PORT`). The bouncers' units read the same
+file, so they share the token.
+
+`/decisions` returns each decision's address, which may be an IPv4 or
+IPv6 address or a range (`198.51.100.0/24`, `2001:db8:bad::/48`), and its
+expiry.
+
+Only one `local-api` can listen on a port: a second one fails to start
+and says so.
+
 ## Endpoints
 
 | Endpoint | Purpose |
@@ -49,16 +62,23 @@ in plaintext. Set these environment variables to turn TLS on:
 | `LOCAL_API_TLS_CERT` / `LOCAL_API_TLS_KEY` | Server certificate/key (PEM). Both or neither — setting one alone is a startup error. |
 | `LOCAL_API_TLS_CLIENT_CA` | Optional. Require and verify a client certificate against this CA on every connection (mTLS), on top of — not instead of — the bearer token. |
 
-```bash
-# generate a throwaway dev CA + server cert + client cert:
-tools/gen_dev_certs.sh dev-certs
+Generate a throwaway dev CA + server cert + client cert:
 
-# TLS only:
+```bash
+tools/gen_dev_certs.sh dev-certs
+```
+
+TLS only:
+
+```bash
 LOCAL_API_TOKEN=your-secret \
 LOCAL_API_TLS_CERT=dev-certs/server.pem LOCAL_API_TLS_KEY=dev-certs/server-key.pem \
 ./local-api engine.db 8088
+```
 
-# ...or require a client cert too (mTLS):
+...or require a client cert too (mTLS):
+
+```bash
 LOCAL_API_TOKEN=your-secret \
 LOCAL_API_TLS_CERT=dev-certs/server.pem LOCAL_API_TLS_KEY=dev-certs/server-key.pem \
 LOCAL_API_TLS_CLIENT_CA=dev-certs/ca.pem \
@@ -68,7 +88,11 @@ LOCAL_API_TLS_CLIENT_CA=dev-certs/ca.pem \
 ```bash
 curl --cacert dev-certs/ca.pem -H "Authorization: Bearer your-secret" \
   https://127.0.0.1:8088/healthz
-# with mTLS also required:
+```
+
+With mTLS also required:
+
+```bash
 curl --cacert dev-certs/ca.pem --cert dev-certs/client.pem --key dev-certs/client-key.pem \
   -H "Authorization: Bearer your-secret" https://127.0.0.1:8088/healthz
 ```

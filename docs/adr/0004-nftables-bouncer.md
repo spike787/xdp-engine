@@ -1,7 +1,7 @@
 # ADR 0004: bouncer-nft, a second Remediation Component
 
 ## Status
-Accepted
+Accepted. Updated by [ADR-0014](0014-ipv6-and-ranges.md): the table now has two `interval` sets (`blocked_ips` for IPv4, `blocked_ips6` for IPv6) with a drop rule each, and `bouncer-nft` re-reads the table on every poll and rebuilds anything flushed or deleted. `nft` is run with `posix_spawn` at a fixed path, not through a shell.
 
 ## Context
 

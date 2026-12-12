@@ -97,8 +97,10 @@ regex (`LogParser::parse()`), and the two hand-rolled, byte-level
 `url_decode()`/`sanitize_utf8()` helpers every extracted field goes
 through (`text_util.h`):
 
+Builds all three (needs clang's fuzzer+ASan+UBSan runtime)
+
 ```bash
-make fuzz               # builds all three (needs clang's fuzzer+ASan+UBSan runtime)
+make fuzz
 ./tools/fuzz-url-decode      -max_total_time=60 fuzz/corpus/url_decode
 ./tools/fuzz-sanitize-utf8   -max_total_time=60 fuzz/corpus/sanitize_utf8
 ./tools/fuzz-log-parser      -max_total_time=120 -timeout=5 fuzz/corpus/log_parser
@@ -115,44 +117,59 @@ not a build step.
 lives), which the base `clang`/`llvm` packages don't always pull in as a
 dependency:
 
+Fedora/RHEL:
+
 ```bash
-# Fedora/RHEL
 sudo dnf install -y compiler-rt
-# Ubuntu/Debian — package name's version suffix tracks your installed clang's
+```
+
+Ubuntu/Debian — package name's version suffix tracks your installed clang's:
+
+```bash
 sudo apt install -y libclang-rt-18-dev
 ```
 
-## IPv6 header parsing
+## IPv4 and IPv6 in the kernel
 
-[ADR-0008](adr/0008-ipv6-header-parsing.md) has the full writeup.
-`xdp_prog.bpf.c` recognizes IPv6 traffic (previously it took the same
-silent, uncounted `XDP_PASS` branch as ARP or anything else non-IPv4),
-parses the fixed 40-byte IPv6 header, and classifies TCP/UDP/ICMPv6
-packets into the same `proto_stats` counters IPv4 traffic already uses —
-so `xdp_tcp_packets_total` (etc.) now means "this protocol, either IP
-version", not "IPv4 only". This is visibility, not enforcement: every IPv6
-packet still passes unconditionally. `allowed_ips`/`blocked_ips`/
-`rate_state`/`scan_state`/`icmp_state` remain IPv4-only, `__u32`-keyed
-maps — there is no way to block an IPv6 address with this firewall today
-(see the ADR's known gap).
+`xdp_prog.bpf.c` handles both families with one set of maps
+([ADR-0014](adr/0014-ipv6-and-ranges.md); [ADR-0008](adr/0008-ipv6-header-parsing.md)
+covers the first, count-only version). Every address is 16 bytes, with
+IPv4 stored as `::ffff:a.b.c.d`.
+
+- `allowed_ips` and `blocked_ips` are longest-prefix-match tries, so an
+  entry is an address or a range. The allowlist is checked first and wins.
+  Each block entry carries its expiry; an expired entry no longer drops.
+- IPv6 extension headers (hop-by-hop, routing, fragment, authentication,
+  destination options; up to six) are walked to reach TCP, UDP or ICMPv6.
+  A packet with more, or a truncated one, is counted but not classified.
+- Only first fragments are classified; later fragments carry no ports.
+- Detection state for an IPv6 source is kept per `/64`, so one host can't
+  dodge the per-source limits by rotating addresses inside its own block.
+  Alerts name the `/64`.
+- ICMPv6 echo requests count toward `ICMP_SWEEP`; neighbour discovery is
+  ignored.
+- Findings go to the engine through a 1 MiB ring buffer with a budget per
+  CPU, per kind (1,000 events a second): a flood can't crowd out other
+  kinds of alert, and what doesn't fit is counted rather than queued.
 
 A tool verifies the kernel-side parsing logic itself, without needing a
 NIC:
 
+Needs CAP_BPF to load an XDP-type program - run as root:
+
 ```bash
-make xdp-prog-test          # needs CAP_BPF to load an XDP-type program - run as root
+make xdp-prog-test
 sudo ./tools/xdp-prog-test
 ```
 
 It loads the real, compiled `xdp_prog.bpf.o` and runs synthetic IPv4 and
 IPv6 packets through it via `BPF_PROG_TEST_RUN` (the same mechanism the
 kernel's own BPF selftests use), checking both the returned verdict and
-the counters it bumps — including a packet carrying an IPv6 extension
-header, which demonstrates the one stated parsing limitation (extension
-headers aren't walked; the packet is classified by the extension header's
-own protocol number, not its real TCP/UDP/ICMPv6 payload) rather than just
-asserting it in prose. Not part of `all`/`test`, same reasoning as
-`asan`/`fuzz` being separate opt-in targets.
+the counters it bumps. It covers ranges, allowlist precedence, expiry,
+IPv6 extension headers and fragments, per-`/64` scan detection, ICMPv6
+sweeps versus neighbour discovery, UDP floods and the event budget. Not
+part of `all`/`test`, same reasoning as `asan`/`fuzz` being separate
+opt-in targets.
 
 ---
 
@@ -176,11 +193,12 @@ spoofable rule anyway, BanGuard handles it as below.
 `PlaybookRunner` passes every automatic block through `BanGuard`
 (`ban_guard.h`) first:
 
-1. **Never-block list.** Loopback, the interface's own addresses, the
-   default gateway, IPv4 nameservers from `/etc/resolv.conf` and
-   `/run/systemd/resolve/resolv.conf`, the remote hosts of SSH sessions
-   logged in when the engine starts (from utmp), and `--allow` /
-   `--never-block` addresses. Held in engine memory, so `unallow` can't
+1. **Never-block list.** Loopback, the interface's own addresses and the
+   default gateways (both families), nameservers from `/etc/resolv.conf`
+   and `/run/systemd/resolve/resolv.conf`, the remote hosts of SSH
+   sessions logged in when the engine starts (from utmp and
+   `SSH_CONNECTION`), and `--allow` / `--never-block` entries, which can
+   be ranges. A block that would cover any of these is refused too. Held in engine memory, so `unallow` can't
    remove an entry, and not added to the kernel allowlist, so these
    addresses don't skip XDP rate limiting.
 2. **Scoring for spoofable alerts.** Each adds 1 to the source's score
@@ -189,7 +207,8 @@ spoofable rule anyway, BanGuard handles it as below.
    escalation), and counts against a separate budget of 10 spoofable
    blocks per minute, so spoofed scans can't use up the global
    20-per-minute cap that real blocks rely on.
-3. **Per-/24 cap.** At most 8 automatic blocks per /24 in 10 minutes.
+3. **Per-neighbourhood cap.** At most 8 automatic blocks per `/24`
+   (IPv4) or `/48` (IPv6) in 10 minutes.
 
 Skipped blocks show in the engine log as `result=skipped: <reason>`
 (`never-block`, `scored (n/3)`, `spoof ratecap`, `subnet cap`), and are
@@ -273,9 +292,11 @@ raises the bar and a long flood isn't learned as normal.
 The `limits` map holds the kernel thresholds (index: SYN drop rate, UDP
 alert rate, fast and slow scan ports); 0 keeps the default.
 
-After upgrading, restart bouncer-xdp so the new program is loaded:
-`sudo ./bouncer-xdp cleanup <iface>`, then start it again. The engine
-warns if the loaded program is older than itself.
+After upgrading, reload the XDP program. As services:
+`sudo systemctl restart xdp-engine-bouncer xdp-engine` (stopping the
+bouncer detaches it). By hand: `sudo ./bouncer-xdp cleanup <iface>`, then
+start it again. The engine warns if the loaded program is older than
+itself.
 
 ## SSH and DNS behaviour rules
 

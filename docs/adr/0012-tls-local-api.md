@@ -1,7 +1,7 @@
 # ADR 0012: TLS/mTLS for Local API
 
 ## Status
-Accepted
+Accepted. `bouncer-proxy`, mentioned below as a client, was removed (see [ADR-0014](0014-ipv6-and-ranges.md)); the TLS options apply to `bouncer-xdp` and `bouncer-nft`.
 
 ## Context
 
