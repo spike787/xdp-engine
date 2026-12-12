@@ -173,7 +173,9 @@ what happened to it; click one for the evidence), what is blocked now,
 the busiest sources and rules, and the engine's health.
 `http://127.0.0.1:8088/ui/?view=wall` is a big-screen version with only
 alerts and blocks. The dashboard only reads; times are in your browser's
-time zone. From another machine, use an SSH tunnel
+time zone. Keys: `1`–`4` pick what the feed shows, `/` filters it, `p`
+pauses it, `w` switches to the big-screen view, `Esc` closes a popup.
+From another machine, use an SSH tunnel
 (`ssh -L 8088:127.0.0.1:8088 <host>`).
 
 **3. The engine itself:**
@@ -266,8 +268,8 @@ there.
 
 | Command | Action |
 |---|---|
-| `mode enforce` | Switch to active kernel blocking (dashboard turns red) |
-| `mode detect` | Switch to passive detection only (dashboard turns blue) |
+| `mode enforce` | Switch to active kernel blocking (dashboard shows "enforcing") |
+| `mode detect` | Switch to passive detection only (dashboard shows "detect only") |
 | `mode` | Print the current operating mode |
 | `block <ADDR> [TTL]` | Record a block decision (address or range, IPv4 or IPv6), default TTL 600 s; refused if it overlaps the allowlist |
 | `unblock <ADDR>` | Record an unblock decision |

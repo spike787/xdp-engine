@@ -57,6 +57,8 @@ install -d -m 0755 -o root -g root "$PREFIX/dashboard"
 # Python dashboard's __pycache__) are not part of it.
 find dashboard -maxdepth 1 -type f \( -name '*.html' -o -name '*.css' -o -name '*.js' \) \
     -exec install -m 0644 -o root -g root {} "$PREFIX/dashboard/" \;
+install -d -m 0755 -o root -g root "$PREFIX/dashboard/fonts"
+install -m 0644 -o root -g root dashboard/fonts/*.woff2 dashboard/fonts/*.txt "$PREFIX/dashboard/fonts/"
 # Detection settings: rules, playbooks, parsers and the optional label
 # lists (known_ips.txt, blocklist.txt), as in the source folder's config/.
 rm -rf "$PREFIX/config.new"

@@ -94,7 +94,8 @@ function timeText(ms) {
 }
 function timeTitle(ms) {
     const d = new Date(ms);
-    return d.toLocaleString() + " (" + d.toISOString().replace(".000", "") + ")";
+    return d.toLocaleString([], { dateStyle: "medium", timeStyle: "medium", hourCycle: "h23" }) +
+        " (" + d.toISOString().replace(".000", "") + ")";
 }
 function timeNode(ms) {
     const t = el("time", null, timeText(ms));
@@ -186,10 +187,10 @@ function renderStatus(o) {
     const line = $("status-line");
     line.replaceChildren();
     const [word, cls, tip] = !h.running
-        ? ["Stopped", "state-down", h.last_metrics_ts ? "Last seen " + timeTitle(h.last_metrics_ts * 1000) + ". sudo systemctl start xdp-engine" : "No data from the engine yet"]
+        ? ["stopped", "state-down", h.last_metrics_ts ? "Last seen " + timeTitle(h.last_metrics_ts * 1000) + ". sudo systemctl start xdp-engine" : "No data from the engine yet"]
         : h.engine_mode === "ENFORCE"
-          ? ["Enforcing", "state-enforce", "Alerts that call for a block are blocked"]
-          : ["Detect only", "state-detect", "Alerts only; nothing is blocked automatically"];
+          ? ["enforcing", "state-enforce", "Alerts that call for a block are blocked"]
+          : ["detect only", "state-detect", "Alerts only; nothing is blocked automatically"];
     const state = el("span", "state " + cls, word);
     state.title = tip;
     line.appendChild(state);
@@ -339,18 +340,18 @@ function renderEngine(o) {
         facts.appendChild(dt);
         facts.appendChild(dd);
     };
-    fact("Drops", fmt.format(Math.round(nowRate)) + "/s", "Packets dropped per second now; peak " + fmt.format(Math.round(peak)) + "/s in the last 10 minutes");
-    fact("Dropped", fmt.format(o.totals.packets_dropped), "Since bouncer-xdp started");
-    if (o.health.syn_limit) fact("SYN limit", fmt.format(o.health.syn_limit) + "/s", "Per address; more SYNs per second are dropped");
-    if (c.events_processed !== undefined) fact("Events", fmt.format(c.events_processed), "Handled since the engine started");
+    fact("drops", fmt.format(Math.round(nowRate)) + "/s", "Packets dropped per second now; peak " + fmt.format(Math.round(peak)) + "/s in the last 10 minutes");
+    fact("dropped", fmt.format(o.totals.packets_dropped), "Since bouncer-xdp started");
+    if (o.health.syn_limit) fact("syn limit", fmt.format(o.health.syn_limit) + "/s", "Per address; more SYNs per second are dropped");
+    if (c.events_processed !== undefined) fact("events", fmt.format(c.events_processed), "Handled since the engine started");
     const lost = (c.kernel_events_lost || 0) + (c.kernel_events_suppressed || 0);
-    if (lost) fact("Missed", fmt.format(lost), "Kernel events lost or held back", true);
-    if (c.storage_rows_dropped) fact("Not saved", fmt.format(c.storage_rows_dropped), "Database rows dropped: write queue full", true);
-    if (c.http_lines_unparsed) fact("Bad log lines", fmt.format(c.http_lines_unparsed), "Web log lines in no known format", true);
+    if (lost) fact("missed", fmt.format(lost), "Kernel events lost or held back", true);
+    if (c.storage_rows_dropped) fact("not saved", fmt.format(c.storage_rows_dropped), "Database rows dropped: write queue full", true);
+    if (c.http_lines_unparsed) fact("bad log lines", fmt.format(c.http_lines_unparsed), "Web log lines in no known format", true);
     if (c.webhooks_sent || c.webhooks_failed || c.webhooks_dropped) {
-        fact("Webhooks", fmt.format(c.webhooks_sent || 0) + (c.webhooks_failed ? " / " + fmt.format(c.webhooks_failed) + " failed" : ""), "Sent / failed", !!c.webhooks_failed);
+        fact("webhooks", fmt.format(c.webhooks_sent || 0) + (c.webhooks_failed ? " / " + fmt.format(c.webhooks_failed) + " failed" : ""), "Sent / failed", !!c.webhooks_failed);
     }
-    fact("Database", bytesText(o.health.db_size_bytes));
+    fact("database", bytesText(o.health.db_size_bytes));
 }
 
 // ---- Activity feed -------------------------------------------------------------------------
@@ -368,24 +369,24 @@ function outcomeOf(alert, actions) {
     const has = (fn) => mine.find((a) => fn(a.type));
     const out = (cls, text, tip) => ({ cls, text, tip, used: mine });
     let a;
-    if ((a = has((t) => t === "block"))) return out("blocked", "Blocked", "Blocked in the kernel");
-    if ((a = has((t) => t === "detected"))) return out("would", "Would block", "Detect mode: not blocked");
-    if ((a = has((t) => t.startsWith("pending")))) return out("would", "Pending", "Waiting for approval (engine-cli approve)");
-    if ((a = has((t) => t === "failed"))) return out("not", "Failed", "The block could not be recorded");
-    if ((a = has((t) => t === "deny" || t === "auto-deny"))) return out("not", "Denied", "Block denied");
+    if ((a = has((t) => t === "block"))) return out("blocked", "blocked", "Blocked in the kernel");
+    if ((a = has((t) => t === "detected"))) return out("would", "would block", "Detect mode: not blocked");
+    if ((a = has((t) => t.startsWith("pending")))) return out("would", "pending", "Waiting for approval (engine-cli approve)");
+    if ((a = has((t) => t === "failed"))) return out("not", "failed", "The block could not be recorded");
+    if ((a = has((t) => t === "deny" || t === "auto-deny"))) return out("not", "denied", "Block denied");
     if ((a = has((t) => t.startsWith("skipped: ")))) {
         const why = a.type.slice(9);
         const scored = /^scored \((\d+)\/(\d+)\)$/.exec(why);
         if (scored) return out("not", scored[1] + "/" + scored[2], "Forgeable signal: blocks after " + scored[2] + " in a row");
-        return out("not", "Skipped", "Not blocked: " + (SKIP_REASONS[why] || why));
+        return out("not", "skipped", "Not blocked: " + (SKIP_REASONS[why] || why));
     }
-    return out("not", alert.action === "block" ? "" : "Alert", alert.action === "block" ? "" : "This rule only alerts");
+    return out("not", alert.action === "block" ? "" : "alert", alert.action === "block" ? "" : "This rule only alerts");
 }
 
 function systemText(a) {
-    if (a.type === "mode_change") return a.detail === "ENFORCE" ? "Mode: enforce" : "Mode: detect";
-    if (a.type === "engine_stop") return "Engine stopped";
-    if (a.type === "block") return a.detail === "manual" ? "Blocked by hand" : "Blocked: " + ruleName(a.detail);
+    if (a.type === "mode_change") return a.detail === "ENFORCE" ? "mode: enforce" : "mode: detect";
+    if (a.type === "engine_stop") return "engine stopped";
+    if (a.type === "block") return a.detail === "manual" ? "blocked by hand" : "blocked: " + ruleName(a.detail);
     return plain(a.type) + (a.detail ? " (" + a.detail + ")" : "");
 }
 
@@ -472,7 +473,7 @@ function renderFeed(rows) {
     firstFeed = false;
     const empty = $("feed-empty");
     empty.hidden = items.length > 0;
-    empty.textContent = q ? "No match." : feedFilter === "alert" ? "No alerts." : "Nothing yet.";
+    empty.textContent = q ? "no match" : feedFilter === "alert" ? "no alerts" : "nothing yet";
 }
 
 for (const b of document.querySelectorAll(".filters button")) {
@@ -486,7 +487,7 @@ $("search").addEventListener("input", () => renderFeed(lastFeed));
 $("pause").addEventListener("click", () => {
     paused = !paused;
     $("pause").setAttribute("aria-pressed", String(paused));
-    $("pause").textContent = paused ? "Resume" : "Pause";
+    $("pause-label").textContent = paused ? "resume" : "pause";
     if (!paused) refresh();
 });
 
@@ -523,44 +524,66 @@ async function openAlert(id) {
         tr.appendChild(td);
         table.appendChild(tr);
     };
-    row("Severity", plain(a.severity));
+    row("severity", a.severity);
     if (a.mitre) {
         const link = el("a", null, a.mitre);
         link.href = "https://attack.mitre.org/techniques/" + encodeURIComponent(a.mitre.replace(".", "/")) + "/";
         link.rel = "noopener noreferrer";
         link.target = "_blank";
-        row("MITRE ATT&CK", link);
+        row("mitre att&ck", link);
     }
-    row("Rule action", a.action === "block" ? "Block, " + durationText(a.block_seconds) + " first time" : "Alert only");
-    row("Offences", fmt.format(a.offenses));
-    if (a.label && a.label !== "unknown") row("Known as", a.label);
-    if (a.host) row("Host", a.host);
+    row("rule action", a.action === "block" ? "block, " + durationText(a.block_seconds) + " first time" : "alert only");
+    row("offences", fmt.format(a.offenses));
+    if (a.label && a.label !== "unknown") row("known as", a.label);
+    if (a.host) row("host", a.host);
     body.appendChild(table);
 
-    body.appendChild(el("h3", null, "Evidence (5 min before)"));
+    body.appendChild(el("h3", null, "evidence, 5 min before"));
     if (!d.events.length) {
-        body.appendChild(el("p", "empty", "None stored."));
+        body.appendChild(el("p", "empty", "none stored"));
     } else {
-        const ev = el("table");
+        // Identical events in a row become one line with a count.
+        const runs = [];
         for (const e of d.events) {
+            const what = eventName(e.type);
+            const detail = e.detail || e.user || "";
+            const last = runs[runs.length - 1];
+            if (last && last.what === what && last.detail === detail) {
+                last.n++;
+                last.first = e.ts_ms;
+            } else {
+                runs.push({ what, detail, n: 1, first: e.ts_ms, latest: e.ts_ms });
+            }
+        }
+        const ev = el("table");
+        for (const r of runs) {
             const tr = el("tr");
             const td0 = el("td");
-            td0.appendChild(timeNode(e.ts_ms));
+            td0.appendChild(timeNode(r.latest));
             tr.appendChild(td0);
-            tr.appendChild(el("td", null, eventName(e.type)));
-            tr.appendChild(el("td", null, e.detail || e.user || ""));
+            const what = el("td", null, r.what);
+            if (r.n > 1) what.appendChild(el("span", "count", " ×" + r.n));
+            tr.appendChild(what);
+            tr.appendChild(el("td", "muted", r.detail));
             ev.appendChild(tr);
         }
         body.appendChild(ev);
     }
 
-    body.appendChild(el("h3", null, "Actions"));
+    body.appendChild(el("h3", null, "actions"));
     if (!d.actions.length) {
-        body.appendChild(el("p", "empty", "None."));
+        body.appendChild(el("p", "empty", "none"));
     } else {
-        const ul = el("ul");
-        for (const x of d.actions) ul.appendChild(el("li", null, timeText(x.ts_ms) + ": " + plain(x.action)));
-        body.appendChild(ul);
+        const ev = el("table");
+        for (const x of d.actions) {
+            const tr = el("tr");
+            const td0 = el("td");
+            td0.appendChild(timeNode(x.ts_ms));
+            tr.appendChild(td0);
+            tr.appendChild(el("td", null, x.action));
+            ev.appendChild(tr);
+        }
+        body.appendChild(ev);
     }
 }
 
@@ -585,7 +608,7 @@ async function refresh() {
         $("sign-out").hidden = !token();
     } catch (e) {
         if (e instanceof Unauthorized) {
-            $("status-line").textContent = "Signed out";
+            $("status-line").textContent = "signed out";
             askForToken(signInTried || !!token());
         } else {
             showNotice(e.message);
@@ -597,9 +620,40 @@ async function refresh() {
 
 if (WALL) {
     document.body.classList.add("wall");
-    $("view-switch").textContent = "Normal view";
+    const key = el("kbd", null, "w");
+    $("view-switch").replaceChildren(key, document.createTextNode("normal view"));
     $("view-switch").href = "./";
 }
+
+// Keys, as in a terminal app: 1-4 pick what the feed shows, / filters,
+// p pauses, w switches view, Esc leaves the filter box.
+document.addEventListener("keydown", (ev) => {
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (document.querySelector("dialog[open]")) return;  // dialogs handle their own keys
+    const typing = ev.target instanceof HTMLInputElement;
+    if (typing) {
+        if (ev.key === "Escape") {
+            ev.target.value = "";
+            ev.target.blur();
+            renderFeed(lastFeed);
+        }
+        return;
+    }
+    const tabs = { 1: "alert", 2: "event", 3: "system", 4: "all" };
+    if (tabs[ev.key] && !WALL) {
+        document.querySelector('.filters button[data-filter="' + tabs[ev.key] + '"]').click();
+    } else if (ev.key === "/" && !WALL) {
+        ev.preventDefault();
+        $("search").focus();
+    } else if (ev.key === "p" && !WALL) {
+        $("pause").click();
+    } else if (ev.key === "w") {
+        $("view-switch").click();
+    } else {
+        return;
+    }
+    ev.preventDefault();
+});
 document.addEventListener("visibilitychange", () => {
     if (!document.hidden) refresh();
 });

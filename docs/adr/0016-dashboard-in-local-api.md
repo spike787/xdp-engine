@@ -18,8 +18,10 @@ failed login and every block twice.
 
 local-api serves the dashboard.
 
-- **Files.** `dashboard/` holds one HTML page, one stylesheet and one
-  script, with no build step and nothing fetched from the internet.
+- **Files.** `dashboard/` holds one HTML page, one stylesheet, one
+  script and the IBM Plex Mono font (`dashboard/fonts/`, SIL Open Font
+  License, licence file alongside), with no build step and nothing
+  fetched from the internet.
   local-api serves them at `/ui/` (installed copy in
   `/opt/xdp-engine/dashboard`) with a strict Content-Security-Policy:
   only its own scripts and styles, no inline code, no framing.
