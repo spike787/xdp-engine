@@ -93,7 +93,8 @@ jobs:
         name: fuzz-artifacts
         path: build/fuzz-artifacts/
 
-  # shellcheck for scripts, ruff (errors only) for Python.
+  # shellcheck for scripts, ruff (errors only) for Python, a syntax check
+  # for the dashboard's JavaScript.
   lint:
     runs-on: ubuntu-24.04
     steps:
@@ -107,7 +108,9 @@ jobs:
     - name: shellcheck
       run: git ls-files -z '*.sh' | xargs -0 shellcheck -S warning
     - name: ruff
-      run: ruff check --isolated --select E9,F dashboard testbench tests
+      run: ruff check --isolated --select E9,F testbench tests
+    - name: dashboard script
+      run: node --check dashboard/app.js
 
   # local-api, bouncer-xdp and the engine on a veth pair with a client
   # namespace: connect, block, restart, forged packets.

@@ -13,6 +13,7 @@
 #include <mutex>
 #include <thread>
 #include <variant>
+#include <nlohmann/json.hpp>
 #include "event.h"
 #include "rule_engine.h"
 #include "prometheus_metrics.h"
@@ -119,6 +120,12 @@ public:
 
     // Returns every IP currently under an active, unexpired block decision.
     std::vector<Decision> get_active_decisions();
+
+    // Runs one read-only query and returns its rows as JSON objects
+    // (column name -> value), for local-api's dashboard endpoints. Anything
+    // that would change the database is refused (std::runtime_error).
+    using QueryArg = std::variant<int64_t, std::string>;
+    nlohmann::json query_rows(const std::string& sql, const std::vector<QueryArg>& args = {});
 
     // Exports alerts/events as "csv" or "json", optionally filtered by an
     // ISO-8601 ts range (either bound may be empty to leave it open).

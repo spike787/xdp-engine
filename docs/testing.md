@@ -108,8 +108,8 @@ lab instead:
    ```bash
    sudo ./build/bench_flood 198.51.100.1 198.51.100.2 4 veth-gen 80
    ```
-   Watch the live showcase dashboard at `http://127.0.0.1:5000/?showcase=1`
-   display 1.5M–2.0M+ drops/sec.
+   Watch the dashboard's big-screen view at
+   `http://127.0.0.1:8088/ui/?view=wall` show the drop rate.
 4. **Clean up when finished:**
    ```bash
    ./tools/setup_veth_lab.sh stop

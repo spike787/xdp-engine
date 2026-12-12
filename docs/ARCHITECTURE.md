@@ -18,8 +18,8 @@ flowchart TD
     Net -->|auth, access & DNS logs| Engine["engine<br>parsers → rules → playbooks"]
     Engine -->|block/unblock decisions| DB[("SQLite<br>/var/lib/xdp-engine/engine.db")]
     CLI["engine-cli"] <-->|"/run/xdp_engine.sock<br>root + group xdp-engine"| Engine
-    DB --> API["local-api<br>/decisions, /export, /metrics"]
-    DB --> Dash["Dashboard<br>dashboard/app.py (read-only)"]
+    DB --> API["local-api<br>/decisions, /export, /metrics, /ui/"]
+    API --> Dash["Web dashboard<br>dashboard/ (read-only)"]
     API -->|polled| BX["bouncer-xdp<br>blocked_ips trie"]
     API -->|polled| BN["bouncer-nft<br>nftables sets"]
     BX -->|map updates| XDP
@@ -60,8 +60,12 @@ applied yet (`[pending]` or `[enforced]` in `engine-cli list`).
    without XDP: two nftables sets with a drop rule each, rebuilt if
    anything flushes them. Run one of them per host. See
    [Enforcement](enforcement.md).
-5. **Dashboard (Python/Flask).** Reads the same database and shows health,
-   live events, metrics and active blocks. It cannot change anything.
+5. **Web dashboard.** Plain HTML, CSS and JavaScript in `dashboard/`,
+   served by local-api at `/ui/` and fed by its read-only
+   `/api/dashboard/*` endpoints (`src/api/dashboard_api.cpp`), behind the
+   same token. It shows health, the activity feed, alerts and active
+   blocks, and cannot change anything
+   ([ADR-0016](adr/0016-dashboard-in-local-api.md)).
 
 ## The engine's source files
 

@@ -181,13 +181,8 @@ start() {
     # actual process is what releases it, not the cleanup call itself).
     pkill -9 -f 'build/bouncer-xdp' 2>/dev/null || true
     pkill -9 -f 'build/local-api' 2>/dev/null || true
-    pkill -f 'dashboard/app.py' 2>/dev/null || true
     sleep 1
     ./build/bouncer-xdp cleanup "$IFACE" >/dev/null 2>&1 || true
-
-    echo "[demo] starting dashboard (http://127.0.0.1:5000/?showcase=1)..."
-    (cd dashboard && ENGINE_DB="$(pwd)/../engine.db" python3 app.py) >"$RUN_DIR/dashboard.log" 2>&1 &
-    echo $! > "$RUN_DIR/dashboard.pid"
 
     echo "[demo] starting local-api..."
     LOCAL_API_TOKEN="$TOKEN" ./build/local-api "$(pwd)/engine.db" 8088 >"$RUN_DIR/local-api.log" 2>&1 &
@@ -216,7 +211,7 @@ start() {
         exit 1
     fi
 
-    echo "[demo] dashboard: http://127.0.0.1:5000/?showcase=1"
+    echo "[demo] dashboard: http://127.0.0.1:8088/ui/?view=wall (token: $TOKEN)"
     echo "[demo] everything above is running in the background under $RUN_DIR/*.log."
     echo "[demo] starting engine in ${MODE_FLAG:+ENFORCE}${MODE_FLAG:-DETECT} mode - THIS terminal now shows its live output."
     echo "[demo] open a second terminal and run: ./testbench/run_demo.sh scenario <1-10>"
@@ -323,7 +318,6 @@ stop() {
     pkill -9 -f 'build/engine ' 2>/dev/null || true
     pkill -9 -f 'build/bouncer-xdp' 2>/dev/null || true
     pkill -9 -f 'build/local-api' 2>/dev/null || true
-    pkill -f 'dashboard/app.py' 2>/dev/null || true
     sleep 1
     ./build/bouncer-xdp cleanup "$IFACE" >/dev/null 2>&1 || true
     for ip in "$SPOOF_IP_5" "$SPOOF_IP_6" "$SPOOF_IP_7" "$SPOOF_IP_9"; do

@@ -50,6 +50,10 @@ echo "Installing programs to $PREFIX..."
 install -d -m 0755 -o root -g root "$PREFIX"
 install -m 0755 -o root -g root "${BINARIES[@]/#/build/}" "$PREFIX/"
 install -m 0644 -o root -g root build/xdp_prog.bpf.o "$PREFIX/"
+# The web dashboard, served by local-api at /ui/.
+rm -rf "$PREFIX/dashboard"
+install -d -m 0755 -o root -g root "$PREFIX/dashboard"
+install -m 0644 -o root -g root dashboard/* "$PREFIX/dashboard/"
 # Detection settings: rules, playbooks, parsers and the optional label
 # lists (known_ips.txt, blocklist.txt), as in the source folder's config/.
 rm -rf "$PREFIX/config.new"
@@ -105,6 +109,7 @@ Done.
 Settings: $CONF/xdp-engine.env (interface, engine options such as --enforce)
 Start:    sudo systemctl enable --now xdp-engine-api xdp-engine-bouncer xdp-engine
 Status:   systemctl status xdp-engine     Logs: journalctl -u xdp-engine -f
+Dashboard: http://127.0.0.1:8088/ui/ (your LOCAL_API_PORT; sign in with LOCAL_API_TOKEN from $CONF/xdp-engine.env)
 EOF
 if systemctl is-active --quiet xdp-engine; then
     echo "The services are running; restart them to use what was just installed:"

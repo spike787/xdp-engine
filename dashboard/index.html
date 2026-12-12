@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- The xdp-engine dashboard, served by local-api at /ui/ (read-only).
+     Add ?view=wall for the big-screen version. -->
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>xdp-engine</title>
+    <link rel="stylesheet" href="app.css">
+    <script src="app.js" defer></script>
+</head>
+<body>
+    <header class="top">
+        <div class="status">
+            <p class="status-line" id="status-line">Connecting to local-api…</p>
+            <p class="status-sub" id="status-sub"></p>
+        </div>
+        <nav class="top-links">
+            <a id="view-switch" href="?view=wall">Big screen</a>
+            <button type="button" id="sign-out" hidden>Sign out</button>
+        </nav>
+    </header>
+
+    <div class="notice" id="notice" role="alert" hidden></div>
+
+    <section class="strip-block" aria-labelledby="strip-title">
+        <div class="strip-head">
+            <h2 id="strip-title">Alerts, last 60 minutes</h2>
+            <ul class="legend" aria-label="Severity colours">
+                <li><span class="swatch sev-critical"></span>Critical</li>
+                <li><span class="swatch sev-high"></span>High</li>
+                <li><span class="swatch sev-medium"></span>Medium</li>
+                <li><span class="swatch sev-low"></span>Low</li>
+            </ul>
+        </div>
+        <svg id="strip" class="strip" role="img" aria-label="Alerts per minute over the last hour"
+             viewBox="0 0 600 64" preserveAspectRatio="none"></svg>
+        <div class="strip-axis"><span>60 min ago</span><span>30 min</span><span>now</span></div>
+    </section>
+
+    <main class="grid">
+        <section class="feed" aria-labelledby="feed-title">
+            <div class="feed-head">
+                <h2 id="feed-title">Activity</h2>
+                <div class="filters" role="group" aria-label="Show">
+                    <button type="button" data-filter="all" aria-pressed="true">All</button>
+                    <button type="button" data-filter="alert" aria-pressed="false">Alerts</button>
+                    <button type="button" data-filter="event" aria-pressed="false">Events</button>
+                    <button type="button" data-filter="system" aria-pressed="false">Engine</button>
+                </div>
+                <input type="search" id="search" placeholder="Filter by address or type" aria-label="Filter by address or type">
+                <button type="button" id="pause" aria-pressed="false">Pause</button>
+            </div>
+            <ol class="feed-list" id="feed"></ol>
+            <p class="empty" id="feed-empty" hidden>Nothing yet. Failed logins, web attacks and scans appear here as the engine sees them.</p>
+        </section>
+
+        <aside class="side">
+            <section aria-labelledby="blocks-title">
+                <h2 id="blocks-title">Blocked now</h2>
+                <ul class="blocks" id="blocks"></ul>
+                <p class="empty" id="blocks-empty" hidden>No addresses are blocked.</p>
+            </section>
+
+            <section aria-labelledby="sources-title">
+                <h2 id="sources-title">Most alerts, last 24 hours</h2>
+                <ol class="ranks" id="sources"></ol>
+                <ol class="ranks" id="rules"></ol>
+                <p class="empty" id="ranks-empty" hidden>No alerts in the last 24 hours.</p>
+            </section>
+
+            <section aria-labelledby="engine-title" class="engine">
+                <h2 id="engine-title">Engine</h2>
+                <div class="traffic">
+                    <svg id="spark" class="spark" role="img" aria-label="Packets dropped per second, last 10 minutes"
+                         viewBox="0 0 300 48" preserveAspectRatio="none"></svg>
+                    <p class="traffic-label" id="traffic-label"></p>
+                </div>
+                <div class="protocols" id="protocols" role="img" aria-label="Packets by protocol"></div>
+                <p class="traffic-label" id="proto-label"></p>
+                <dl class="facts" id="facts"></dl>
+            </section>
+        </aside>
+    </main>
+
+    <dialog id="detail" aria-labelledby="detail-title">
+        <form method="dialog" class="detail-close"><button type="submit">Close</button></form>
+        <div id="detail-body"></div>
+    </dialog>
+
+    <dialog id="signin" aria-labelledby="signin-title">
+        <form id="signin-form">
+            <h2 id="signin-title">Sign in</h2>
+            <p>Enter the Local API token. On an installed system it is <code>LOCAL_API_TOKEN</code> in
+                <code>/etc/xdp-engine/xdp-engine.env</code>.</p>
+            <label for="token">Token</label>
+            <input type="password" id="token" autocomplete="current-password" required>
+            <label class="check"><input type="checkbox" id="remember"> Keep me signed in on this browser</label>
+            <p class="error" id="signin-error" hidden>That token was refused.</p>
+            <button type="submit">Sign in</button>
+        </form>
+    </dialog>
+</body>
+</html>
