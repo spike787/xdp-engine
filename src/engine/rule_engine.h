@@ -7,6 +7,7 @@
 #include <vector>
 #include <chrono>
 #include <deque>
+#include <atomic>
 #include <mutex>
 #include <unordered_map>
 #include <yaml-cpp/yaml.h>
@@ -115,7 +116,7 @@ public:
     // process() calls this itself periodically; exposed for tests.
     void sweep(int64_t now_ms);
     std::size_t tracked_sources();
-    uint64_t tracking_overflow() const { return overflow_; }
+    uint64_t tracking_overflow() const { return overflow_.load(std::memory_order_relaxed); }
 
 private:
     std::vector<RuleDef> rules_;
@@ -143,7 +144,7 @@ private:
     int64_t watermark_ms_ = 0;     // latest event time seen
     int64_t last_sweep_ms_ = 0;
     uint64_t since_sweep_ = 0;
-    uint64_t overflow_ = 0;
+    std::atomic<uint64_t> overflow_{0};  // read without the lock by the metrics thread
 
     static const std::string& field_of(const Event& e, const std::string& name);
     Alert make_alert(const RuleDef& rule, const Event& e, int64_t t) const;

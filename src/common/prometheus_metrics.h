@@ -15,6 +15,8 @@
 #include <cstdint>
 #include <sstream>
 #include <string>
+#include <utility>
+#include <vector>
 
 // A snapshot of the most recent row the engine's MetricsMonitor (kernel_events.cpp) wrote to
 // the 'metrics' table: packet counters maintained per-CPU inside the
@@ -38,15 +40,40 @@ struct PacketMetricsSnapshot {
     std::uint64_t icmp = 0;
     std::uint64_t other = 0;
     int syn_limit = 0;
-    std::string xdp_mode; // "ENFORCE" / "DETECT" / "OFFLINE" / ... (case as stored)
+    std::string engine_mode; // "ENFORCE" / "DETECT" / "OFFLINE" / ... (case as stored)
 };
 
 struct MetricsSummary {
     PacketMetricsSnapshot packets;
     long long active_decisions = 0; // storage.get_active_decisions().size()
-    long long alerts_total = 0;     // lifetime COUNT(*) FROM alerts
-    long long events_total = 0;     // lifetime COUNT(*) FROM events
+    long long alerts_total = 0;     // alerts ever recorded (pruning doesn't lower it)
+    long long events_total = 0;     // events ever recorded (pruning doesn't lower it)
+    // The engine's own counters since it last started (engine_counters
+    // table), and when it last wrote them (0: never).
+    std::vector<std::pair<std::string, std::uint64_t>> engine_counters;
+    std::uint64_t engine_counters_ts = 0;
 };
+
+// The engine counters /metrics shows, with their help text. Names not
+// listed here are ignored, so the table can't inject arbitrary metrics.
+inline const std::vector<std::pair<std::string, std::string>>& engine_counter_help() {
+    static const std::vector<std::pair<std::string, std::string>> help = {
+        {"events_processed", "Events the engine handled (log lines that matched a parser, kernel events)."},
+        {"alerts_raised", "Alerts the rules raised."},
+        {"rule_eval_microseconds", "Time spent evaluating rules, in microseconds."},
+        {"kernel_events_suppressed", "Kernel events held back by the XDP program's per-second budget."},
+        {"kernel_events_lost", "Kernel events lost because the ring buffer was full."},
+        {"storage_rows_dropped", "Database rows dropped because the write queue was full."},
+        {"rule_state_overflow", "Times the rules had no room to track another source."},
+        {"http_lines_oversized", "Web log lines skipped for being too long."},
+        {"http_lines_unparsed", "Web log lines that matched no known log format."},
+        {"http_lines_proxy_unattributed", "Web requests from a trusted proxy that didn't name their client (skipped)."},
+        {"webhooks_sent", "Webhook notifications delivered."},
+        {"webhooks_failed", "Webhook notifications given up on after every attempt."},
+        {"webhooks_dropped", "Webhook notifications dropped because the queue was full."},
+    };
+    return help;
+}
 
 // Builds the full GET /metrics response body in Prometheus's classic text
 // exposition format (content type text/plain; version=0.0.4). Always
@@ -67,6 +94,22 @@ inline std::string format_prometheus_metrics(const MetricsSummary& m) {
     out << "# HELP xdp_engine_decisions_active Decisions currently serving an active block (see GET /decisions).\n"
         << "# TYPE xdp_engine_decisions_active gauge\n"
         << "xdp_engine_decisions_active " << m.active_decisions << "\n";
+
+    // The engine's own counters: reset when it restarts, as Prometheus
+    // counters may.
+    for (const auto& [name, help] : engine_counter_help()) {
+        for (const auto& [have, value] : m.engine_counters) {
+            if (have != name) continue;
+            out << "# HELP xdp_engine_" << name << "_total " << help << "\n"
+                << "# TYPE xdp_engine_" << name << "_total counter\n"
+                << "xdp_engine_" << name << "_total " << value << "\n";
+        }
+    }
+    if (m.engine_counters_ts > 0) {
+        out << "# HELP xdp_engine_counters_timestamp_seconds When the engine last wrote its counters.\n"
+            << "# TYPE xdp_engine_counters_timestamp_seconds gauge\n"
+            << "xdp_engine_counters_timestamp_seconds " << m.engine_counters_ts << "\n";
+    }
 
     if (!m.packets.has_data) return out.str();
     const auto& p = m.packets;
@@ -99,8 +142,8 @@ inline std::string format_prometheus_metrics(const MetricsSummary& m) {
     // written at shutdown) reads as neither, which is correct - the
     // engine isn't actively enforcing or detecting in that state.
     std::string mode_lower;
-    mode_lower.reserve(p.xdp_mode.size());
-    for (char c : p.xdp_mode) mode_lower += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    mode_lower.reserve(p.engine_mode.size());
+    for (char c : p.engine_mode) mode_lower += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
 
     out << "# HELP xdp_engine_mode Whether the engine is currently in this enforcement mode (1) or not (0).\n"
         << "# TYPE xdp_engine_mode gauge\n"

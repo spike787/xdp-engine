@@ -36,6 +36,15 @@ std::optional<Options> parse_options(const std::vector<std::string>& args, std::
             const std::string& a = args[++i];
             if (addrpfx::parse(a)) o.never_block_extra.push_back(a);
             else warn << "WARN: --never-block " << a << " is not an address or range, ignored\n";
+        } else if (arg == "--trusted-proxy" && has_value) {
+            // An error, not a warning: a mistyped proxy range means blocking
+            // the proxy, which is blocking everyone behind it.
+            const std::string& a = args[++i];
+            if (!addrpfx::parse(a)) {
+                error = "--trusted-proxy " + a + " is not an address or range";
+                return std::nullopt;
+            }
+            o.trusted_proxies.push_back(a);
         } else if (arg == "--enforce") {
             o.enforce = true;
         } else if ((arg == "--ttl" || arg == "--threshold" || arg == "--window") && has_value) {
@@ -88,7 +97,8 @@ std::optional<Options> parse_options(const std::vector<std::string>& args, std::
 
 void print_usage(const char* argv0) {
     std::cerr << "Usage: sudo " << argv0
-              << " <iface> [--enforce] [--allow IP|RANGE]... [--never-block IP|RANGE]... [--auth-log P|journald] "
+              << " <iface> [--enforce] [--allow IP|RANGE]... [--never-block IP|RANGE]... [--trusted-proxy IP|RANGE]... "
+                 "[--auth-log P|journald] "
                  "[--access-log P] [--dns-log P] [--surge-min-syn N] [--surge-min-udp N] [--state-dir D] [--db FILE] "
                  "[--config-dir D] [--user NAME] [--log-level L] [--log-format text|json]\n";
     std::cerr << "       sudo " << argv0 << " cleanup <iface>\n";

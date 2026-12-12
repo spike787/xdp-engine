@@ -63,10 +63,13 @@
         async function update() {
             try {
                 const pRes = await fetch('/api/panels');
-                if (!pRes.ok) return;
+                if (!pRes.ok) {
+                    const err = await pRes.json().catch(() => ({}));
+                    throw new Error(err.error || ('HTTP ' + pRes.status));
+                }
                 const pData = await pRes.json();
                 
-                const mode = (pData.health && pData.health.xdp_mode) ? pData.health.xdp_mode.toUpperCase() : 'OFFLINE';
+                const mode = (pData.health && pData.health.engine_mode) ? pData.health.engine_mode.toUpperCase() : 'OFFLINE';
                 const isRunning = pData.health && pData.health.running;
                 const badge = document.getElementById('modeBadge');
                 
@@ -147,8 +150,9 @@
                 console.error(e);
                 const badge = document.getElementById('modeBadge');
                 if (badge) {
-                    badge.textContent = 'Loading Mode...';
-                    badge.className = 'px-6 py-2 rounded-full font-bold text-xl uppercase animate-pulse shadow-[0_0_15px_rgba(255,255,255,0.3)] bg-gray-700 text-gray-300';
+                    badge.textContent = 'DATA ERROR';
+                    badge.title = e.message;
+                    badge.className = 'px-6 py-2 rounded-full font-bold text-xl uppercase bg-yellow-600 text-white';
                 }
             }
         }

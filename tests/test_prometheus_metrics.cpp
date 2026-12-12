@@ -76,7 +76,7 @@ TEST(PrometheusMetricsTest, PacketDataEmitsAllPacketMetrics) {
     m.packets.icmp = 40;
     m.packets.other = 10;
     m.packets.syn_limit = 200;
-    m.packets.xdp_mode = "ENFORCE";
+    m.packets.engine_mode = "ENFORCE";
 
     std::string body = format_prometheus_metrics(m);
 
@@ -93,7 +93,7 @@ TEST(PrometheusMetricsTest, PacketDataEmitsAllPacketMetrics) {
 TEST(PrometheusMetricsTest, EnforceModeSetsOnlyEnforceGaugeToOne) {
     MetricsSummary m;
     m.packets.has_data = true;
-    m.packets.xdp_mode = "ENFORCE";
+    m.packets.engine_mode = "ENFORCE";
 
     std::string body = format_prometheus_metrics(m);
 
@@ -104,7 +104,7 @@ TEST(PrometheusMetricsTest, EnforceModeSetsOnlyEnforceGaugeToOne) {
 TEST(PrometheusMetricsTest, DetectModeSetsOnlyDetectGaugeToOne) {
     MetricsSummary m;
     m.packets.has_data = true;
-    m.packets.xdp_mode = "DETECT";
+    m.packets.engine_mode = "DETECT";
 
     std::string body = format_prometheus_metrics(m);
 
@@ -117,7 +117,7 @@ TEST(PrometheusMetricsTest, UnknownModeSetsBothGaugesToZero) {
     // neither enforce nor detect is "currently active" in that state.
     MetricsSummary m;
     m.packets.has_data = true;
-    m.packets.xdp_mode = "OFFLINE";
+    m.packets.engine_mode = "OFFLINE";
 
     std::string body = format_prometheus_metrics(m);
 
@@ -128,7 +128,7 @@ TEST(PrometheusMetricsTest, UnknownModeSetsBothGaugesToZero) {
 TEST(PrometheusMetricsTest, ModeComparisonIsCaseInsensitive) {
     MetricsSummary m;
     m.packets.has_data = true;
-    m.packets.xdp_mode = "enforce"; // lowercase, as if something stored it differently
+    m.packets.engine_mode = "enforce"; // lowercase, as if something stored it differently
 
     std::string body = format_prometheus_metrics(m);
 
@@ -138,7 +138,7 @@ TEST(PrometheusMetricsTest, ModeComparisonIsCaseInsensitive) {
 TEST(PrometheusMetricsTest, EveryMetricHasHelpAndTypeLines) {
     MetricsSummary m;
     m.packets.has_data = true;
-    m.packets.xdp_mode = "ENFORCE";
+    m.packets.engine_mode = "ENFORCE";
     std::string body = format_prometheus_metrics(m);
 
     for (const char* metric : {
@@ -149,4 +149,21 @@ TEST(PrometheusMetricsTest, EveryMetricHasHelpAndTypeLines) {
         EXPECT_NE(body.find(std::string("# HELP ") + metric + " "), std::string::npos) << metric << " missing HELP line";
         EXPECT_NE(body.find(std::string("# TYPE ") + metric + " "), std::string::npos) << metric << " missing TYPE line";
     }
+}
+
+TEST(PrometheusMetricsTest, EngineCountersAreShownAndUnknownNamesIgnored) {
+    MetricsSummary m;
+    m.engine_counters = {{"kernel_events_lost", 7}, {"webhooks_dropped", 1}, {"evil\nxdp_engine_fake 1", 9}};
+    m.engine_counters_ts = 1234;
+    const std::string out = format_prometheus_metrics(m);
+    EXPECT_NE(out.find("xdp_engine_kernel_events_lost_total 7\n"), std::string::npos);
+    EXPECT_NE(out.find("# TYPE xdp_engine_webhooks_dropped_total counter\n"), std::string::npos);
+    EXPECT_NE(out.find("xdp_engine_counters_timestamp_seconds 1234\n"), std::string::npos);
+    EXPECT_EQ(out.find("evil"), std::string::npos);
+    EXPECT_EQ(out.find("xdp_engine_fake"), std::string::npos);
+}
+
+TEST(PrometheusMetricsTest, NoEngineCountersNoTimestamp) {
+    MetricsSummary m;
+    EXPECT_EQ(format_prometheus_metrics(m).find("counters_timestamp"), std::string::npos);
 }

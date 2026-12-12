@@ -125,6 +125,9 @@ curl -H "Authorization: Bearer your-secret" http://127.0.0.1:8088/metrics
 xdp_engine_alerts_total 42
 xdp_engine_events_total 318
 xdp_engine_decisions_active 2
+xdp_engine_events_processed_total 5120
+xdp_engine_kernel_events_lost_total 0
+xdp_engine_counters_timestamp_seconds 1795847265
 xdp_engine_packets_dropped_total 1204
 xdp_engine_packets_passed_total 88213
 xdp_engine_packets_by_protocol_total{protocol="tcp"} 70211
@@ -141,8 +144,28 @@ The packet-counter metrics (everything from `xdp_engine_packets_dropped_total`
 onward) are **omitted entirely** — not reported as zero — until `engine` has
 run at least once against this database; `xdp_engine_alerts_total`,
 `xdp_engine_events_total`, and `xdp_engine_decisions_active` are always
-present, since a real zero is a meaningful answer for those. Sample
-`prometheus.yml` scrape config:
+present, since a real zero is a meaningful answer for those.
+
+`xdp_engine_alerts_total` and `xdp_engine_events_total` count rows ever
+written, so they don't go down when old rows are pruned. The engine also
+writes its own counters every 5 seconds. They start again from zero when it
+restarts, as Prometheus counters may:
+
+| Metric (`xdp_engine_..._total`) | Counts |
+|---|---|
+| `events_processed` | events handled (matched log lines, kernel events) |
+| `alerts_raised` | alerts the rules raised |
+| `rule_eval_microseconds` | time spent in the rules |
+| `kernel_events_suppressed` | kernel events held back by the XDP program's per-second budget |
+| `kernel_events_lost` | kernel events lost to a full ring buffer |
+| `storage_rows_dropped` | database rows dropped because the write queue was full |
+| `rule_state_overflow` | times the rules had no room to track another source |
+| `http_lines_oversized`, `http_lines_unparsed`, `http_lines_proxy_unattributed` | web log lines skipped, and why |
+| `webhooks_sent`, `webhooks_failed`, `webhooks_dropped` | webhook notifications |
+
+`xdp_engine_counters_timestamp_seconds` says when they were last written.
+
+Sample `prometheus.yml` scrape config:
 
 ```yaml
 scrape_configs:

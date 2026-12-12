@@ -42,9 +42,18 @@ public:
     // Per-source SYN rate (packets/s) above which the XDP program drops.
     void set_syn_limit(std::uint32_t limit);
 
+    // Kernel events the XDP program could not send, summed over CPUs and
+    // reasons: held back by the per-second budget, and lost to a full ring
+    // buffer. Zeros if the loaded program has no event_budget map.
+    struct EventLosses {
+        std::uint64_t suppressed = 0;
+        std::uint64_t lost = 0;
+    };
+    EventLosses event_losses() const;
+
 private:
     std::string ifname_;
     int allowed_fd_{-1}, blocked_fd_{-1}, stats_fd_{-1}, events_fd_{-1}, limits_fd_{-1}, proto_stats_fd_{-1},
-        surge_fd_{-1};
+        surge_fd_{-1}, event_budget_fd_{-1};
     int limit_{200};
 };
