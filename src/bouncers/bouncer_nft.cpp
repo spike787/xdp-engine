@@ -236,6 +236,9 @@ int run_cleanup() {
 } // namespace
 
 int main(int argc, char** argv) {
+    // One line at a time, so the journal shows each message when it happens
+    // (stdout to a pipe is otherwise held until a buffer fills).
+    std::setvbuf(stdout, nullptr, _IOLBF, 0);
     // A write to an nft that already exited must be an error we handle,
     // not a signal that kills the bouncer. (libcurl wants this too.)
     std::signal(SIGPIPE, SIG_IGN);

@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <string>
 #include <vector>
 
@@ -680,6 +681,42 @@ int main() {
         bpf_map_update_elem(limits_fd, &zero, &unset, BPF_ANY);
     }
 
+    // --- SYN limit is a sliding window: a full previous second still counts (F26) ---
+    {
+        int rate_fd = bpf_object__find_map_fd_by_name(obj, "rate_state");
+        std::uint32_t zero = 0, lim = 50, unset = 0;
+        bpf_map_update_elem(limits_fd, &zero, &lim, BPF_ANY);
+        auto mono = [] {
+            timespec ts{};
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            return static_cast<std::uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<std::uint64_t>(ts.tv_nsec);
+        };
+        // Start early in a second so "most of the previous second" holds.
+        while (mono() % 1000000000ULL > 200000000ULL) {}
+        const std::uint64_t win = mono() / 1000000000ULL * 1000000000ULL;
+
+        addr16 busy = a16("198.51.104.20");
+        rate_state_record full{};
+        full.window_start_ns = win - 1000000000ULL;   // the second just gone: 100 SYNs
+        full.count = 100;
+        bpf_map_update_elem(rate_fd, &busy, &full, BPF_ANY);
+        PktOpts o; o.src = "198.51.104.20";
+        check(run(prog_fd, make_pkt(o)) == kXdpDrop,
+              "limit 50, 100 SYNs in the second just gone: a SYN early in this one is dropped");
+
+        addr16 idle = a16("198.51.104.21");
+        rate_state_record old = full;
+        old.window_start_ns = win - 2000000000ULL;     // two seconds ago: doesn't count
+        bpf_map_update_elem(rate_fd, &idle, &old, BPF_ANY);
+        PktOpts o2; o2.src = "198.51.104.21";
+        check(run(prog_fd, make_pkt(o2)) == kXdpPass, "limit 50, 100 SYNs two seconds ago: a SYN now passes");
+        rate_state_record now_rec{};
+        bpf_map_lookup_elem(rate_fd, &idle, &now_rec);
+        check(now_rec.window_start_ns == win && now_rec.count == 1 && now_rec.prev == 0,
+              "the window moved on to this second, count 1, nothing carried over");
+        bpf_map_update_elem(limits_fd, &zero, &unset, BPF_ANY);
+    }
+
     // --- flood totals for the engine's surge detector ---
     {
         int surge_fd = bpf_object__find_map_fd_by_name(obj, "surge");
@@ -732,6 +769,26 @@ int main() {
         future.expires_at_ns = ~0ULL;
         bpf_map_update_elem(blocked_fd, &k, &future, BPF_ANY);
         check(run(prog_fd, make_pkt(o)) == kXdpDrop, "block not yet expired: dropped");
+        bpf_map_delete_elem(blocked_fd, &k);
+    }
+
+    // --- drops from a blocked source: counted in steps, reported sparingly (F72) ---
+    {
+        lpm_key k = pk("198.51.104.9");
+        block_record rec{};
+        bpf_map_update_elem(blocked_fd, &k, &rec, BPF_ANY);
+        drain();
+        PktOpts o; o.src = "198.51.104.9"; o.tcp_flags = 0x10;
+        bool all_drop = true;
+        for (int i = 0; i < 300; i++) all_drop = all_drop && run(prog_fd, make_pkt(o)) == kXdpDrop;
+        drain();
+        block_record after{};
+        bpf_map_lookup_elem(blocked_fd, &k, &after);
+        check(all_drop, "300 packets from a blocked source: all XDP_DROP");
+        check(after.hits >= 1 + 3 * 64 && after.hits <= 1 + 5 * 64 && (after.hits - 1) % 64 == 0,
+              "300 drops: hits counted in steps of 64 (one shared write per 64 drops)");
+        check(sink.by_reason[REASON_BLOCKLIST] >= 1 && sink.by_reason[REASON_BLOCKLIST] <= 6,
+              "300 drops: the first is reported, then one event per step");
         bpf_map_delete_elem(blocked_fd, &k);
     }
 

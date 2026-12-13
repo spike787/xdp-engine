@@ -38,7 +38,8 @@ ARCH_INC := $(firstword $(wildcard /usr/include/$(shell uname -m)-linux-gnu))
 # -O2 is REQUIRED (the verifier rejects unoptimized code with function
 # calls), -g emits debug info from which BTF is generated, -target bpf
 # selects the BPF backend.
-BPF_CFLAGS := -g -O2 -Wall -target bpf -Isrc/common
+# -mcpu=v3: atomic fetch-add, exchange and compare-and-swap (kernel 5.12+)
+BPF_CFLAGS := -g -O2 -Wall -target bpf -mcpu=v3 -Isrc/common
 ifneq ($(ARCH_INC),)
 BPF_CFLAGS += -I$(ARCH_INC)
 endif

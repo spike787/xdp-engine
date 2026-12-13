@@ -31,6 +31,18 @@ struct block_record {
     __u64 expires_at_ns; // CLOCK_MONOTONIC (bpf_ktime_get_ns); 0 means permanent
 };
 
+/* Packets per second from one source (rate_state, udp_rate_state), as a
+ * sliding window: the count in the current one-second window plus the
+ * previous window's count weighted by how much of it still lies within the
+ * last second. A fixed window would let 2x the limit through around each
+ * boundary. */
+struct rate_state_record {
+    __u64 window_start_ns;   // start of the current window, a whole second of CLOCK_MONOTONIC
+    __u64 count;             // this window
+    __u64 prev;              // the window before, if it was the one just before
+    __u64 reported_window;   // window_start_ns of the last over-limit event
+};
+
 /* Event sent from XDP to user space: a drop, or something detected */
 struct drop_event {
     __u64 ts_ns;          // Timestamp (bpf_ktime_get_ns)
@@ -62,7 +74,7 @@ struct drop_event {
 #define LIMIT_SYN_PPS        0  // SYNs per second per source before they are dropped (200)
 #define LIMIT_UDP_ALERT_PPS  1  // UDP packets per second per source that raise udp_flood (250)
 #define LIMIT_SCAN_FAST      2  // different ports in 5 s that make a port scan (10)
-#define LIMIT_SCAN_SLOW      3  // different ports in 60 s that make a slow port scan (20)
+#define LIMIT_SCAN_SLOW      3  // different ports in 5 min that make a slow port scan (20)
 #define LIMIT_COUNT          4
 
 /* Per-CPU packet counters the engine reads every second to spot floods

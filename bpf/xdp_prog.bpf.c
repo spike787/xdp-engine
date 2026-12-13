@@ -90,12 +90,7 @@ struct {
     __type(value, struct event_budget);
 } event_budget SEC(".maps");
 
-struct rate_state_record {
-    __u64 window_start_ns;
-    __u64 count;   /* 64-bit: atomic add with result needs it on BPF v1/v2 */
-};
-
-/* SYN rate per source (1 s windows); the excess is dropped */
+/* SYN rate per source; the excess is dropped */
 struct {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, 262144);
@@ -115,12 +110,13 @@ struct {
  * packets and UDP to non-ephemeral ports; each probe sets a bit for its
  * (protocol, port) in a small bitmap, and the count of set bits is the
  * number of different ports probed. Two windows: 5 s catches ordinary
- * scans quickly, 60 s catches scans paced to stay under the short one. */
+ * scans quickly, 5 minutes catches scans paced to stay under the short
+ * one (nmap -T1/-T2, --scan-delay). */
 struct probe_state_record {
     __u64 fast_start_ns;
     __u64 slow_start_ns;
     __u64 fast_bits[2];    // 128-bit bitmap for the 5 s window
-    __u64 slow_bits[4];    // 256-bit bitmap for the 60 s window
+    __u64 slow_bits[4];    // 256-bit bitmap for the 5 min window
     __u16 fast_count;
     __u16 slow_count;
     __u8  fast_reported;
@@ -154,7 +150,7 @@ struct {
     __type(value, struct icmp_sweep_record);
 } icmp_sweep_state SEC(".maps");
 
-/* UDP rate per source (1 s windows), alert only - UDP isn't dropped here */
+/* UDP rate per source (sliding, as for SYN), alert only - UDP isn't dropped here */
 struct {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, 262144);
@@ -177,6 +173,17 @@ struct {
     __type(key, __u32);
     __type(value, __u64);
 } proto_stats SEC(".maps");
+
+/* Blocked packets dropped on this CPU since load. A blocked entry's shared
+ * `hits` counter is only written every HITS_STEP of these, so a flood from
+ * one source doesn't make every CPU write the same cache line per packet. */
+#define HITS_STEP 64
+struct {
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, __u64);
+} drop_ticks SEC(".maps");
 
 static __always_inline void bump(__u32 idx)
 {
@@ -252,7 +259,7 @@ static __always_inline void record_probe(const struct addr16 *key, __u32 flags, 
         ps->fast_count = 0;
         ps->fast_reported = 0;
     }
-    if (now - ps->slow_start_ns >= 60000000000ULL) {
+    if (now - ps->slow_start_ns >= 300000000000ULL) {
         ps->slow_start_ns = now;
         ps->slow_bits[0] = 0;
         ps->slow_bits[1] = 0;
@@ -312,6 +319,35 @@ static __always_inline void record_echo(const struct addr16 *key, __u32 flags, _
     }
 }
 
+#define NS_PER_SEC 1000000000ULL
+
+/* Counts one packet in `rs` and says whether the sliding-window rate is
+ * now over `limit`. One CPU moves the window on (compare-and-swap on its
+ * start), taking the old count atomically, so a source spread over several
+ * CPUs is neither double-reset nor undercounted. Returns the new count in
+ * this window through `count_out`. */
+static __always_inline int rate_over(struct rate_state_record *rs, __u64 now, __u64 limit, __u64 *count_out)
+{
+    __u64 win = now - (now % NS_PER_SEC);
+    __u64 start = rs->window_start_ns;
+    if (start != win && __sync_val_compare_and_swap(&rs->window_start_ns, start, win) == start) {
+        __u64 old = __sync_lock_test_and_set(&rs->count, 0);
+        rs->prev = (win - start == NS_PER_SEC) ? old : 0;
+    }
+    __u64 count = __sync_fetch_and_add(&rs->count, 1) + 1;
+    *count_out = count;
+    /* prev * (part of the previous window still in the last second) +
+     * count > limit, in nanosecond units to avoid rounding */
+    __u64 into = now - win;
+    return rs->prev * (NS_PER_SEC - into) + count * NS_PER_SEC > limit * NS_PER_SEC;
+}
+
+static __always_inline void new_rate_record(struct rate_state_record *n, __u64 now)
+{
+    n->window_start_ns = now - (now % NS_PER_SEC);
+    n->count = 1;
+}
+
 /* UDP to a non-ephemeral port: scan probe, per-source rate, flood totals. */
 static __always_inline void record_udp(const struct addr16 *key, __u32 flags, const struct addr16 *src,
                                        __u16 dport, __u64 now)
@@ -326,19 +362,15 @@ static __always_inline void record_udp(const struct addr16 *key, __u32 flags, co
     struct rate_state_record *ur = bpf_map_lookup_elem(&udp_rate_state, key);
     if (!ur) {
         struct rate_state_record n = {};
-        n.window_start_ns = now;
-        n.count = 1;
+        new_rate_record(&n, now);
         bpf_map_update_elem(&udp_rate_state, key, &n, BPF_ANY);
         return;
     }
-    if (now - ur->window_start_ns >= 1000000000ULL) {
-        ur->window_start_ns = now;
-        ur->count = 1;
-        return;
-    }
-    __u64 c = __sync_fetch_and_add(&ur->count, 1) + 1;
-    if (c == limit_or(LIMIT_UDP_ALERT_PPS, 250) + 1)   /* once per window, on crossing */
+    __u64 c;
+    if (rate_over(ur, now, limit_or(LIMIT_UDP_ALERT_PPS, 250), &c) && ur->reported_window != ur->window_start_ns) {
+        ur->reported_window = ur->window_start_ns;   /* once per window */
         emit(key, REASON_UDPFLOOD, c, flags, now);
+    }
 }
 
 /* TCP: stealth probes, SYN probes, SYN rate limit. Returns 1 to drop. */
@@ -361,31 +393,25 @@ static __always_inline int record_tcp(const struct addr16 *key, __u32 flags, con
         sc->syn++;
         sc->last_syn_src = *src;
     }
-    struct rate_state_record *rs = bpf_map_lookup_elem(&rate_state, key);
-    __u64 count = 1;
-    if (!rs) {
-        struct rate_state_record n = {};
-        n.window_start_ns = now;
-        n.count = 1;
-        bpf_map_update_elem(&rate_state, key, &n, BPF_ANY);
-    } else if (now - rs->window_start_ns >= 1000000000ULL) {
-        rs->window_start_ns = now;
-        rs->count = 1;
-    } else {
-        /* atomic: one source's flows can be spread over several CPUs (F26) */
-        count = __sync_fetch_and_add(&rs->count, 1) + 1;
-    }
     /* An ARRAY map always exists and starts zeroed, so "unset" reads as 0:
      * 0 means "use the default", or every first SYN would be dropped. */
     __u32 limit_val = limit_or(LIMIT_SYN_PPS, DEFAULT_SYN_LIMIT);
-    if (count > limit_val) {
-        /* one event when a source first goes over the limit in a window,
-         * then one per 4096 drops */
-        if (count == limit_val + 1 || (count % 4096) == 0)
-            emit(key, REASON_RATELIMIT, count, flags, now);
-        return 1;
+    struct rate_state_record *rs = bpf_map_lookup_elem(&rate_state, key);
+    if (!rs) {
+        struct rate_state_record n = {};
+        new_rate_record(&n, now);
+        bpf_map_update_elem(&rate_state, key, &n, BPF_ANY);
+        return 0;
     }
-    return 0;
+    __u64 count;
+    if (!rate_over(rs, now, limit_val, &count)) return 0;
+    /* one event when a source first goes over the limit in a window, then
+     * one per 4096 packets */
+    if (rs->reported_window != rs->window_start_ns || (count % 4096) == 0) {
+        rs->reported_window = rs->window_start_ns;
+        emit(key, REASON_RATELIMIT, count, flags, now);
+    }
+    return 1;
 }
 
 SEC("xdp")
@@ -496,10 +522,20 @@ int xdp_firewall(struct xdp_md *ctx)
     __u64 now = bpf_ktime_get_ns();
     struct block_record *rec = bpf_map_lookup_elem(&blocked_ips, &lk);
     if (rec && (rec->expires_at_ns == 0 || now <= rec->expires_at_ns)) {
-        __u64 old_hits = __sync_fetch_and_add(&rec->hits, 1);
         bump(0);
-        if ((old_hits % 64) == 0)   /* sample, so a flood doesn't flood user space */
-            emit(&src, REASON_BLOCKLIST, old_hits + 1, 0, now);
+        /* The first drop of an entry counts and reports at once. After
+         * that, `hits` moves in steps of HITS_STEP, one write per
+         * HITS_STEP drops on a CPU, and each step reports (the event budget
+         * and user space thin these out further). */
+        __u32 zero = 0;
+        __u64 *tick = bpf_map_lookup_elem(&drop_ticks, &zero);
+        if (rec->hits == 0) {
+            if (__sync_fetch_and_add(&rec->hits, 1) == 0)
+                emit(&src, REASON_BLOCKLIST, 1, 0, now);
+        } else if (tick && (++(*tick) % HITS_STEP) == 0) {
+            __u64 hits = __sync_fetch_and_add(&rec->hits, HITS_STEP) + HITS_STEP;
+            emit(&src, REASON_BLOCKLIST, hits, 0, now);
+        }
         return XDP_DROP;
     }
     /* An expired entry passes; bouncer-xdp deletes it (review F29). */
