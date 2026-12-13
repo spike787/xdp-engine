@@ -133,8 +133,16 @@ int main(int argc, char** argv) {
         std::cerr << "usage: " << argv[0] << " <path-to-engine.db> [port]\n";
         return 1;
     }
-    const std::string db_path = argv[1];
-    const int port = argc >= 3 ? std::stoi(argv[2]) : 8088;
+    const std::string db_path = std::filesystem::absolute(argv[1]).lexically_normal().string();
+    int port = 8088;
+    if (argc >= 3) {
+        const std::string p = argv[2];
+        port = (!p.empty() && p.size() <= 5 && p.find_first_not_of("0123456789") == std::string::npos) ? std::stoi(p) : 0;
+        if (port < 1 || port > 65535) {
+            std::cerr << "[local-api] port must be 1 to 65535, not \"" << p << "\"\n";
+            return 1;
+        }
+    }
 
     // Loopback by default: /decisions tells anyone who can reach it which
     // IPs are blocked, and /export hands out the whole event history. Bouncers

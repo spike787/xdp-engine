@@ -17,7 +17,7 @@ public:
     using Reply = std::function<void(const std::string&)>;
 
     // `syn_limit` reports the kernel SYN limit for the metrics row written
-    // on a mode change. `running` is cleared by `quit`. `export` writes into
+    // on a mode change. `running` is cleared by `shutdown`. `export` writes into
     // `export_dir` unless given an absolute path.
     CommandHandler(Storage& storage, BlockList& blocklist, PlaybookRunner& runner, std::atomic<bool>& enforce_mode,
                    std::atomic<bool>& running, std::function<int()> syn_limit, std::string export_dir)
@@ -29,8 +29,14 @@ public:
           syn_limit_(std::move(syn_limit)),
           export_dir_(std::move(export_dir)) {}
 
+    // Where a command came from: the terminal the engine runs in, or
+    // engine-cli over the control socket.
+    enum class From { Socket, Console };
+    // What the console should do next.
+    enum class Next { Continue, CloseConsole };
+
     // One command line; each reply line goes to `out`.
-    void handle(const std::string& line, const Reply& out);
+    Next handle(const std::string& line, const Reply& out, From from = From::Socket);
 
 private:
     void set_mode(bool enforce, const Reply& out);

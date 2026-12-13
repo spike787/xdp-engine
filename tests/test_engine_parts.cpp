@@ -279,10 +279,24 @@ TEST_F(CommandFixture, ExportNeverOverwritesOrFollowsLinks) {
 
 TEST_F(CommandFixture, OtherCommands) {
     EXPECT_EQ(run("approve x"), std::vector<std::string>{"error: invalid approval id"});
-    EXPECT_EQ(run("bogus"), std::vector<std::string>{"unknown command"});
+    EXPECT_EQ(run("bogus"), std::vector<std::string>{"unknown command (try: help)"});
     EXPECT_TRUE(run("").empty());
     EXPECT_EQ(run("stats"), std::vector<std::string>{"Stats: dropped=0 passed=0 | Proto: TCP=0 UDP=0 ICMP=0 Other=0"});
     EXPECT_EQ(run("allow not-an-ip")[0].find("invalid address"), 0u);
-    EXPECT_EQ(run("quit"), std::vector<std::string>{"shutting down engine"});
+    EXPECT_EQ(run("help").size(), 1u);
+    EXPECT_EQ(run("shutdown"), std::vector<std::string>{"stopping the engine"});
+    EXPECT_FALSE(running);
+}
+
+// quit closes a console; it never stops the engine. shutdown does.
+TEST_F(CommandFixture, QuitLeavesTheEngineRunning) {
+    std::vector<std::string> out;
+    auto reply = [&](const std::string& s) { out.push_back(s); };
+    EXPECT_EQ(commands->handle("quit", reply), CommandHandler::Next::Continue);
+    EXPECT_TRUE(running);
+    EXPECT_NE(out.back().find("engine-cli shutdown"), std::string::npos);
+    EXPECT_EQ(commands->handle("exit", reply, CommandHandler::From::Console), CommandHandler::Next::CloseConsole);
+    EXPECT_TRUE(running);
+    EXPECT_EQ(commands->handle("shutdown", reply, CommandHandler::From::Console), CommandHandler::Next::Continue);
     EXPECT_FALSE(running);
 }

@@ -175,7 +175,7 @@ void print_banner(const Options& o, const std::vector<std::string>& allow, const
     diag << "Interface: " << o.iface << "\n";
     diag << "XDP:       " << xdp_attach_mode(o.iface) << "\n";
     diag << "Mode:      " << (o.enforce ? "ENFORCE" : "DETECT") << "\n";
-    diag << "Config:    " << paths::config("") << " (rules.yaml, playbooks.yaml, parsers/; see --check-config)\n";
+    diag << "Config:    " << paths::config_dir_ref() << " (rules.yaml, playbooks.yaml, parsers/; see --check-config)\n";
     diag << "State dir: " << o.state_dir << "\n";
     diag << "Database:  " << o.db_path << "\n";
     diag << "Runs as:   " << (o.run_as.empty() ? "root, no capabilities (use --user to switch user)" : o.run_as) << "\n";
@@ -187,6 +187,6 @@ void print_banner(const Options& o, const std::vector<std::string>& allow, const
     for (const auto& a : allow) diag << a << " ";
     diag << "\nNeverBlock:";
     for (const auto& a : never_block) diag << " " << a;
-    diag << "\nDashboard: http://127.0.0.1:5000/?showcase=1\n";
+    diag << "\nDashboard: http://127.0.0.1:8088/ui/ (served by local-api from this database)\n";
     diag << "=============================\n";
 }

@@ -19,6 +19,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <filesystem>
+
 #include <atomic>
 #include <ctime>
 #include <iostream>
@@ -56,6 +58,16 @@ namespace {
 
 std::atomic<bool> g_running{true};
 
+// The folder a database file is in.
+std::string db_folder(const std::string& db_path) {
+    const auto slash = db_path.rfind('/');
+    return slash == std::string::npos ? std::string(".") : db_path.substr(0, slash == 0 ? 1 : slash);
+}
+
+// exports/ in the database's folder: a private place the engine can write
+// (the service's /var/lib/xdp-engine), unlike the current folder or /tmp.
+std::string export_dir_for(const std::string& db_path) { return db_folder(db_path) + "/exports"; }
+
 // `engine cleanup|report|init-db|--check-config`. nullopt if argv[1] isn't one
 // of them (it's then the interface to run on).
 std::optional<int> run_subcommand(int argc, char** argv) {
@@ -84,9 +96,17 @@ std::optional<int> run_subcommand(int argc, char** argv) {
         return 0;
     }
     if (cmd == "report") {
-        Storage storage{"engine.db"};
-        storage.generate_report("report.md");
-        std::cout << "Report written to report.md\n";
+        // engine report [DB]: report.md next to the database
+        const std::string db = argc > 2 ? argv[2] : "engine.db";
+        if (access(db.c_str(), R_OK) != 0) {
+            std::cerr << "report: no database at " << std::filesystem::absolute(db).string()
+                      << " (as a service: engine report /var/lib/xdp-engine/engine.db)\n";
+            return 1;
+        }
+        Storage storage{db};
+        const std::string out = db_folder(db) + "/report.md";
+        storage.generate_report(out);
+        std::cout << "Report written to " << std::filesystem::absolute(out).string() << "\n";
         std::cout << "=== Last 10 Alerts ===\n";
         storage.print_last_alerts(10, [](const std::string& msg) { std::cout << msg << "\n"; });
         return 0;
@@ -94,12 +114,6 @@ std::optional<int> run_subcommand(int argc, char** argv) {
     return std::nullopt;
 }
 
-// exports/ in the database's folder: a private place the engine can write
-// (the service's /var/lib/xdp-engine), unlike the current folder or /tmp.
-std::string export_dir_for(const std::string& db_path) {
-    const auto slash = db_path.rfind('/');
-    return (slash == std::string::npos ? std::string(".") : db_path.substr(0, slash == 0 ? 1 : slash)) + "/exports";
-}
 
 // Kernel allowlist: loopback, this interface's addresses, the default
 // gateways, then --allow.
@@ -314,7 +328,17 @@ int main(int argc, char** argv) {
         std::cerr << "error: " << error << "\n";
         return 1;
     }
-    if (!opt->config_dir.empty()) paths::init_config_dir(opt->config_dir);
+    // Absolute from here on, so the banner, the logs and local-api all name
+    // the same files whatever folder the engine was started in.
+    auto absolute = [](std::string& p) {
+        if (!p.empty() && p != "journald") p = std::filesystem::absolute(p).lexically_normal().string();
+    };
+    for (std::string* p : {&opt->db_path, &opt->state_dir, &opt->config_dir, &opt->auth_log, &opt->access_log,
+                           &opt->dns_log}) {
+        absolute(*p);
+    }
+    paths::init_config_dir(opt->config_dir);
+    absolute(paths::config_dir_ref());
     xlog::Logger::get().configure(opt->log_level, opt->log_json, isatty(STDOUT_FILENO));
     return run_engine(*opt);
 }

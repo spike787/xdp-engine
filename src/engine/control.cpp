@@ -144,11 +144,13 @@ void run_until_stopped(CommandHandler& commands, const std::atomic<bool>& runnin
     std::string line;
     if (isatty(STDIN_FILENO)) {
         while (running && std::getline(std::cin, line)) {
-            commands.handle(line, [](const std::string& msg) { log_info(msg); });
+            auto next = commands.handle(line, [](const std::string& msg) { log_info(msg); },
+                                        CommandHandler::From::Console);
+            if (next == CommandHandler::Next::CloseConsole) break;
         }
     }
     if (running) {
-        log_info("running in daemon mode, control via engine-cli");
+        log_info("running without a console, control via engine-cli");
         while (running) std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }
 }
