@@ -169,24 +169,36 @@ std::string xdp_attach_mode(const std::string& iface) {
     }
 }
 
+// The full path of `p`, for showing only: the files are opened by the path
+// as given. After the capability drop, root can't pass through a home
+// folder only its owner may enter (/home/you is 0700), but a path relative
+// to a working folder inside it still opens.
+static std::string full_path(const std::string& p) {
+    if (p.empty()) return p;
+    std::error_code ec;
+    auto a = std::filesystem::absolute(p, ec);
+    return ec ? p : a.lexically_normal().string();
+}
+
 void print_banner(const Options& o, const std::vector<std::string>& allow, const std::vector<std::string>& never_block,
                   std::ostream& diag) {
     diag << "=== ENGINE STARTUP BANNER ===\n";
     diag << "Interface: " << o.iface << "\n";
     diag << "XDP:       " << xdp_attach_mode(o.iface) << "\n";
     diag << "Mode:      " << (o.enforce ? "ENFORCE" : "DETECT") << "\n";
-    diag << "Config:    " << paths::config("") << " (rules.yaml, playbooks.yaml, parsers/; see --check-config)\n";
-    diag << "State dir: " << o.state_dir << "\n";
-    diag << "Database:  " << o.db_path << "\n";
+    paths::config("");  // picks the folder if nothing has yet
+    diag << "Config:    " << full_path(paths::config_dir_ref()) << " (rules.yaml, playbooks.yaml, parsers/; see --check-config)\n";
+    diag << "State dir: " << full_path(o.state_dir) << "\n";
+    diag << "Database:  " << full_path(o.db_path) << "\n";
     diag << "Runs as:   " << (o.run_as.empty() ? "root, no capabilities (use --user to switch user)" : o.run_as) << "\n";
     diag << "Logging:   " << xlog::level_name(o.log_level) << ", " << (o.log_json ? "json" : "text") << "\n";
-    diag << "Auth Log:  " << o.auth_log << "\n";
-    diag << "Access Log:" << o.access_log << "\n";
+    diag << "Auth Log:  " << (o.auth_log == "journald" ? o.auth_log : full_path(o.auth_log)) << "\n";
+    diag << "Access Log:" << full_path(o.access_log) << "\n";
     diag << "DNS Log:   " << (o.dns_log.empty() ? "(none; --dns-log enables DNS_TUNNEL)" : o.dns_log) << "\n";
     diag << "Allowed:   ";
     for (const auto& a : allow) diag << a << " ";
     diag << "\nNeverBlock:";
     for (const auto& a : never_block) diag << " " << a;
-    diag << "\nDashboard: http://127.0.0.1:5000/?showcase=1\n";
+    diag << "\nDashboard: http://127.0.0.1:8088/ui/ (served by local-api from this database)\n";
     diag << "=============================\n";
 }

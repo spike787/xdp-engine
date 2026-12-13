@@ -280,7 +280,9 @@ there.
 | `alerts` | The 10 most recent alerts |
 | `approve <id>` / `deny <id>` | Answer a block waiting for approval (rules with `approval: true`; cancelled after 2 minutes) |
 | `export [events\|alerts\|all] [prefix]` | Write CSV files: `events` (default), `alerts` (with MITRE IDs) or both. A relative prefix goes into `exports/` next to the database (as a service, `/var/lib/xdp-engine/exports/`; default name `export_<time>`), readable by the owner and the `xdp-engine` group only. An existing file is never overwritten. The database keeps events for 24 hours and alerts, actions and old decisions for 7 days |
-| `quit` | Stop the engine (from `engine-cli` too). Blocks already in the kernel stay; nothing new is detected until it starts again. As a service, systemd doesn't restart it after a clean `quit`: use `sudo systemctl restart xdp-engine` |
+| `help` | List the commands |
+| `quit` | In the engine's own terminal: stop reading commands there; the engine keeps running. From `engine-cli` it does nothing |
+| `shutdown` | Stop the engine. Blocks already in the kernel stay; nothing new is detected until it starts again. As a service, systemd doesn't restart it after a clean `shutdown`: use `sudo systemctl restart xdp-engine` |
 
 ## Configuration files
 
@@ -292,6 +294,13 @@ there.
 | `config/blocklist.txt` | Optional. One address or range per line (from a threat feed, say): alerts from them are labelled `in_public_blocklist`. It doesn't block by itself |
 | `config/parsers/s01-parse/*.yaml` | Per-log-source parsers — see [Detection internals](docs/detection.md) |
 | `/etc/xdp-engine/xdp-engine.env` | Service settings: interface, Local API token, engine options (`install.sh` writes it) |
+
+As a service, every path is absolute (`/opt/xdp-engine/config`,
+`/var/lib/xdp-engine/engine.db`, `/var/lib/xdp-engine/state`). Run by
+hand, relative paths (`--db`, `--state-dir`, `--config-dir`, the logs)
+are taken from the folder you start in. The start-up banner prints them
+in full, so you can check local-api reads the same database
+(`local-api` prints its own on start).
 
 ## Documentation
 

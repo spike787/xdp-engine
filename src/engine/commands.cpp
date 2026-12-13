@@ -17,14 +17,24 @@
 #include "addr_prefix.h"
 #include "engine_log.h"
 
-void CommandHandler::handle(const std::string& line, const Reply& out) {
+CommandHandler::Next CommandHandler::handle(const std::string& line, const Reply& out, From from) {
     std::istringstream iss{line};
     std::string cmd, arg, arg2;
     iss >> cmd >> arg >> arg2;
 
-    if (cmd == "quit") {
+    if (cmd == "shutdown") {
         running_ = false;
-        out("shutting down engine");
+        out("stopping the engine");
+    } else if (cmd == "quit" || cmd == "exit") {
+        // Leaves the engine running: only `shutdown` stops it.
+        if (from == From::Console) {
+            out("console closed; the engine keeps running (stop it with Ctrl+C or engine-cli shutdown)");
+            return Next::CloseConsole;
+        }
+        out("the engine keeps running; to stop it: engine-cli shutdown");
+    } else if (cmd == "help") {
+        out("mode [detect|enforce], block ADDR [SECONDS], unblock ADDR, allow ADDR, unallow ADDR, list, stats, "
+            "alerts, approve ID, deny ID, export [events|alerts|all] [PREFIX], shutdown");
     } else if (cmd == "mode") {
         if (arg == "enforce") set_mode(true, out);
         else if (arg == "detect") set_mode(false, out);
@@ -75,8 +85,9 @@ void CommandHandler::handle(const std::string& line, const Reply& out) {
             out("error: invalid approval id");
         }
     } else if (!cmd.empty()) {
-        out("unknown command");
+        out("unknown command (try: help)");
     }
+    return Next::Continue;
 }
 
 // Records the switch (actions table and a metrics row, which is what the

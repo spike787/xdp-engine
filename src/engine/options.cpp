@@ -102,7 +102,7 @@ void print_usage(const char* argv0) {
                  "[--access-log P] [--dns-log P] [--surge-min-syn N] [--surge-min-udp N] [--state-dir D] [--db FILE] "
                  "[--config-dir D] [--user NAME] [--log-level L] [--log-format text|json]\n";
     std::cerr << "       sudo " << argv0 << " cleanup <iface>\n";
-    std::cerr << "       sudo " << argv0 << " report\n";
+    std::cerr << "       sudo " << argv0 << " report [DB]   (report.md next to the database)\n";
     std::cerr << "       " << argv0 << " init-db [FILE]\n";
     std::cerr << "       " << argv0 << " --check-config [rules.yaml] [playbooks.yaml]\n";
 }

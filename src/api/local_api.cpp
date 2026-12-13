@@ -134,7 +134,15 @@ int main(int argc, char** argv) {
         return 1;
     }
     const std::string db_path = argv[1];
-    const int port = argc >= 3 ? std::stoi(argv[2]) : 8088;
+    int port = 8088;
+    if (argc >= 3) {
+        const std::string p = argv[2];
+        port = (!p.empty() && p.size() <= 5 && p.find_first_not_of("0123456789") == std::string::npos) ? std::stoi(p) : 0;
+        if (port < 1 || port > 65535) {
+            std::cerr << "[local-api] port must be 1 to 65535, not \"" << p << "\"\n";
+            return 1;
+        }
+    }
 
     // Loopback by default: /decisions tells anyone who can reach it which
     // IPs are blocked, and /export hands out the whole event history. Bouncers
@@ -454,7 +462,9 @@ int main(int argc, char** argv) {
     if (auto e = syscall_filter::install(); !e.empty()) {
         std::cerr << "[local-api] warning: system call filter not installed: " << e << "\n";
     }
-    std::cout << "[local-api] listening on " << bind_addr << ":" << port << " (db=" << db_path << ", tls="
+    std::error_code abs_ec;
+    const auto db_shown = std::filesystem::absolute(db_path, abs_ec).lexically_normal().string();
+    std::cout << "[local-api] listening on " << bind_addr << ":" << port << " (db=" << (abs_ec ? db_path : db_shown) << ", tls="
               << (tls_enabled ? (tls_client_ca.empty() ? "server-only" : "mutual") : "off")
               << ")" << std::endl;
     return svr.listen_after_bind() ? 0 : 1;
