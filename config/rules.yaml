@@ -71,11 +71,47 @@
   block_seconds: 600
   cooldown_seconds: 300
 
-# http_scanner was a valid match_type with no rule ever using it - HTTP
-# requests from known vulnerability-scanning/recon tools (identified by
-# User-Agent; see HttpClassifier::classify) went completely unflagged.
-# Lower severity/shorter block than an actual exploit attempt: this is
-# reconnaissance, not a confirmed attack.
+# Log4Shell (CVE-2021-44228): a JNDI lookup anywhere Log4j might log it,
+# including lookups hidden inside other lookups ("${${lower:j}ndi:").
+- name: HTTP_JNDI
+  type: threshold
+  match_type: http_jndi
+  threshold: 1
+  window_seconds: 60
+  severity: critical
+  mitre: T1190
+  action: block
+  block_seconds: 600
+  cooldown_seconds: 300
+
+# Shellshock (CVE-2014-6271): a header or argument that starts with a bash
+# function definition, "() {".
+- name: HTTP_SHELLSHOCK
+  type: threshold
+  match_type: http_shellshock
+  threshold: 1
+  window_seconds: 60
+  severity: critical
+  mitre: T1190
+  action: block
+  block_seconds: 600
+  cooldown_seconds: 300
+
+# Server-side request forgery aimed at the cloud metadata service, which
+# hands out the machine's cloud credentials.
+- name: HTTP_METADATA_SSRF
+  type: threshold
+  match_type: http_ssrf
+  threshold: 1
+  window_seconds: 60
+  severity: high
+  mitre: T1552.005
+  action: block
+  block_seconds: 600
+  cooldown_seconds: 300
+
+# Requests from known scanning tools, by User-Agent. Reconnaissance rather
+# than a confirmed attack, so a lower severity and a shorter block.
 - name: HTTP_SCANNER
   type: threshold
   match_type: http_scanner

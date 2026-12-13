@@ -36,6 +36,7 @@
 #include "bouncer_diff.h"
 #include "capdrop.h"
 #include "privdrop.h"
+#include "syscall_filter.h"
 #include "lapi_client.h"
 #include "nft_bouncer_core.h"
 
@@ -248,7 +249,9 @@ int main(int argc, char** argv) {
     }
 
     std::string lapi_url = getenv_or("LOCAL_API_URL", "http://127.0.0.1:8088");
-    std::string lapi_token = getenv_or("LOCAL_API_TOKEN", "");
+    // The read-only bouncer token when there is one (local-api.md).
+    std::string lapi_token = getenv_or("LOCAL_API_BOUNCER_TOKEN", "");
+    if (lapi_token.empty()) lapi_token = getenv_or("LOCAL_API_TOKEN", "");
     int poll_interval_s = 2;
     std::string iface;
     std::string run_as;  // --user: switch to this user, keeping CAP_NET_ADMIN
@@ -335,6 +338,9 @@ int main(int argc, char** argv) {
         std::cerr << "[bouncer-nft] warning: could not raise CAP_NET_ADMIN into the ambient "
                      "set (" << std::strerror(errno) << ") - nft invocations below may fail "
                      "if this process isn't running as plain root\n";
+    }
+    if (auto e = syscall_filter::install(); !e.empty()) {
+        std::cerr << "[bouncer-nft] warning: system call filter not installed: " << e << "\n";
     }
 
     struct sigaction sa{};

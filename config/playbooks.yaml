@@ -33,6 +33,21 @@ HTTP_TRAVERSAL:
   - step: notify
   - step: record
 
+HTTP_JNDI:
+  - step: enrich
+  - step: block
+  - step: notify
+  - step: record
+HTTP_SHELLSHOCK:
+  - step: enrich
+  - step: block
+  - step: notify
+  - step: record
+HTTP_METADATA_SSRF:
+  - step: enrich
+  - step: block
+  - step: notify
+  - step: record
 HTTP_SCANNER:
   - step: enrich
   - step: block

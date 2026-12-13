@@ -13,6 +13,13 @@
 //                   "../" to a known system file, or an absolute path into
 //                   system directories
 //   http_scanner    the User-Agent matches the HTTP_SCANNER rule's patterns
+//   http_jndi       a Log4j JNDI lookup ("${jndi:", also nested or
+//                   obfuscated) in the path, an argument, the User-Agent or
+//                   the Referer
+//   http_shellshock a function definition "() {" opening the User-Agent,
+//                   the Referer or an argument (CVE-2014-6271)
+//   http_ssrf       an argument or the path names a cloud metadata address
+//                   (169.254.169.254 in its spellings, metadata.google.internal, ...)
 //
 // `patterns:` on an http_* rule in rules.yaml add matches on top of the
 // built-in checks (RE2, case-insensitive, on the decoded path, query and
@@ -35,7 +42,7 @@ extern "C" {
 }
 
 struct HttpFinding {
-    std::string type;    // http_sqli, http_xss, http_traversal, http_scanner
+    std::string type;    // http_sqli, http_xss, ... (see the list above)
     std::string where;   // "arg id", "path", "user-agent", ...
     std::string detail;  // libinjection fingerprint or what matched
 };
@@ -92,6 +99,39 @@ public:
             if (is_xss(req.path_decoded)) add("http_xss", "path", "");
             if (is_xss(req.referer)) add("http_xss", "referer", "");
         }
+        if (enabled("http_jndi")) {
+            if (has_jndi(req.user_agent)) add("http_jndi", "user-agent", "${jndi:");
+            else if (has_jndi(req.referer)) add("http_jndi", "referer", "${jndi:");
+            else if (has_jndi(req.path_decoded)) add("http_jndi", "path", "${jndi:");
+            else {
+                for (const auto& [name, value] : req.args) {
+                    if (has_jndi(value) || has_jndi(name)) {
+                        add("http_jndi", "arg " + name, "${jndi:");
+                        break;
+                    }
+                }
+            }
+        }
+        if (enabled("http_shellshock")) {
+            if (is_shellshock(req.user_agent)) add("http_shellshock", "user-agent", "() {");
+            else if (is_shellshock(req.referer)) add("http_shellshock", "referer", "() {");
+            else {
+                for (const auto& [name, value] : req.args) {
+                    if (is_shellshock(value)) {
+                        add("http_shellshock", "arg " + name, "() {");
+                        break;
+                    }
+                }
+            }
+        }
+        if (enabled("http_ssrf")) {
+            std::string what = metadata_address(req.path_decoded);
+            if (!what.empty()) add("http_ssrf", "path", what);
+            for (const auto& [name, value] : req.args) {
+                what = metadata_address(value);
+                if (!what.empty()) add("http_ssrf", "arg " + name, what);
+            }
+        }
         // extra patterns from rules.yaml
         for (const auto& x : extra_) {
             if (x.type == "http_scanner") {
@@ -106,10 +146,11 @@ public:
 
     // Older interface: `target` is a request path (with any query string),
     // `user_agent` the User-Agent. Returns the first finding's type in the
-    // order traversal, sqli, xss, scanner, or "".
+    // order traversal, sqli, xss, jndi, shellshock, ssrf, scanner, or "".
     std::string classify(const std::string& target, const std::string& user_agent) const {
         auto found = classify(make_http_request("GET", target, 0, user_agent, ""));
-        for (const char* t : {"http_traversal", "http_sqli", "http_xss", "http_scanner"}) {
+        for (const char* t : {"http_traversal", "http_sqli", "http_xss", "http_jndi", "http_shellshock",
+                              "http_ssrf", "http_scanner"}) {
             for (const auto& f : found) {
                 if (f.type == t) return f.type;
             }
@@ -209,7 +250,92 @@ public:
         return "";
     }
 
+    // Log4j lookups: "${jndi:ldap://...}", and the same hidden with nested
+    // lookups that Log4j evaluates first: "${${lower:j}ndi:", "${${::-j}ndi:",
+    // "${j${env:X:-n}di:", "${${date:'j'}ndi:". Innermost lookups are
+    // replaced by what Log4j would turn them into until none are left.
+    static bool has_jndi(const std::string& s) {
+        if (s.find("${") == std::string::npos) return false;
+        std::string v;
+        v.reserve(s.size());
+        for (unsigned char c : s) v += static_cast<char>(std::tolower(c));
+        for (int round = 0; round < 64; round++) {
+            // innermost "${...}": a "${" with no other "${" before its "}"
+            std::size_t open = std::string::npos;
+            std::size_t close = std::string::npos;
+            for (std::size_t i = 0; i < v.size(); i++) {
+                if (v[i] == '$' && i + 1 < v.size() && v[i + 1] == '{') open = i;
+                else if (v[i] == '}' && open != std::string::npos) {
+                    close = i;
+                    break;
+                }
+            }
+            if (open == std::string::npos || close == std::string::npos) return false;
+            const std::string inner = v.substr(open + 2, close - open - 2);
+            if (inner.rfind("jndi:", 0) == 0) return true;
+            std::string value;  // what the lookup becomes
+            auto dflt = inner.find(":-");
+            if (inner.rfind("lower:", 0) == 0 || inner.rfind("upper:", 0) == 0) {
+                value = inner.substr(6);
+            } else if (dflt != std::string::npos) {
+                value = inner.substr(dflt + 2);
+            } else if (inner.rfind("date:", 0) == 0) {
+                value = inner.substr(5);
+                value.erase(std::remove(value.begin(), value.end(), '\''), value.end());
+            }
+            // any other lookup (${env:USER}, ${hostname}) becomes text an
+            // attacker doesn't control; drop it
+            v.replace(open, close - open + 1, value);
+        }
+        return false;
+    }
+
+    // Shellshock: bash imports an environment variable whose value starts
+    // with "() {" as a function and runs what follows it. CGI copies headers
+    // and arguments into the environment.
+    static bool is_shellshock(const std::string& s) {
+        std::size_t i = 0;
+        auto skip_space = [&] {
+            while (i < s.size() && (s[i] == ' ' || s[i] == '\t')) i++;
+        };
+        skip_space();
+        if (i >= s.size() || s[i] != '(') return false;
+        i++;
+        skip_space();
+        if (i >= s.size() || s[i] != ')') return false;
+        i++;
+        skip_space();
+        return i < s.size() && s[i] == '{';
+    }
+
+    // Which cloud metadata address a value names, or "". Requests that make
+    // a server fetch one of these steal the machine's cloud credentials.
+    static std::string metadata_address(const std::string& s) {
+        if (s.size() < 7) return "";
+        std::string v;
+        v.reserve(s.size());
+        for (unsigned char c : s) v += static_cast<char>(std::tolower(c));
+        for (const char* a : kMetadataAddresses) {
+            if (v.find(a) != std::string::npos) return a;
+        }
+        // 169.254.169.254 written as one number, decimal or hex, as the
+        // host of a URL
+        for (const char* a : {"//2852039166", "@2852039166", "//0xa9fea9fe", "@0xa9fea9fe"}) {
+            if (v.find(a) != std::string::npos) return a + (a[0] == '@' ? 1 : 2);
+        }
+        return "";
+    }
+
 private:
+    static constexpr const char* kMetadataAddresses[] = {
+        "169.254.169.254",          // AWS, Azure, GCP, OpenStack, DigitalOcean, Oracle
+        "169.254.170.2",            // AWS ECS task metadata
+        "fd00:ec2::254",            // AWS over IPv6
+        "metadata.google.internal", // GCP
+        "100.100.100.200",          // Alibaba Cloud
+        "0251.0376.0251.0376",      // 169.254.169.254 in octal
+        "0xa9.0xfe.0xa9.0xfe",      // and in dotted hex
+    };
     static constexpr const char* kSensitiveFiles[] = {
         "etc/passwd", "etc/shadow", "etc/group", "etc/hosts", "etc/issue", "proc/self/", "proc/version",
         "win.ini", "boot.ini", "system32/", ".ssh/", "id_rsa", ".htpasswd", "web.config", "wp-config.php",

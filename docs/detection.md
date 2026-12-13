@@ -205,13 +205,18 @@ spoofable rule anyway, BanGuard handles it as below.
    (10-minute window). Under 3, nothing is blocked. At 3 or more the block
    lasts at most 60s, is not recorded as an offense (no ladder
    escalation), and counts against a separate budget of 10 spoofable
-   blocks per minute, so spoofed scans can't use up the global
-   20-per-minute cap that real blocks rely on.
+   blocks per minute, so spoofed scans can't use up the per-rule caps
+   that real blocks rely on (below).
 3. **Per-neighbourhood cap.** At most 8 automatic blocks per `/24`
    (IPv4) or `/48` (IPv6) in 10 minutes.
 
+Each rule may also cause at most `max_blocks_per_minute` automatic blocks
+(default 20). The cap is per rule, so many sources tripping one rule
+(decoys, say) don't stop another rule from blocking. Past it the block is
+skipped as `ratecap`.
+
 Skipped blocks show in the engine log as `result=skipped: <reason>`
-(`never-block`, `scored (n/3)`, `spoof ratecap`, `subnet cap`), and are
+(`never-block`, `scored (n/3)`, `spoof ratecap`, `subnet cap`, `ratecap`), and are
 recorded in the actions table with that reason instead of `block`.
 Manual `block` commands are not affected. The thresholds are the defaults
 in `BanGuardConfig`.
@@ -247,6 +252,7 @@ and fire at `threshold`. Options:
 | `status: [404]` | only HTTP requests with these status codes |
 | `reset_on: [ssh_success]` | these events clear the count for that key |
 | `cooldown_seconds: N` | after an alert, none for the same key for N seconds |
+| `max_blocks_per_minute: N` | most automatic blocks this rule may cause per minute (default 20) |
 
 ## HTTP detection
 
@@ -266,6 +272,15 @@ that (`http_classifier.h`):
   reaches a known system file, or is an absolute path into system
   directories. One `../` (a relative link) is not flagged.
 - `http_scanner`: the User-Agent matches `HTTP_SCANNER`'s patterns.
+- `http_jndi`: a Log4j JNDI lookup (`${jndi:`) in the path, an argument,
+  the User-Agent or the Referer, also when hidden inside other lookups
+  (`${${lower:j}ndi:`, `${${::-j}ndi:`). Rule `HTTP_JNDI`.
+- `http_shellshock`: the User-Agent, Referer or an argument starts with
+  `() {`. Rule `HTTP_SHELLSHOCK`.
+- `http_ssrf`: the path or an argument names a cloud metadata address
+  (`169.254.169.254` also in octal, hex and as one number,
+  `169.254.170.2`, `fd00:ec2::254`, `metadata.google.internal`,
+  `100.100.100.200`). Rule `HTTP_METADATA_SSRF`.
 - `http_request`: every request (not stored), for `HTTP_RECON` (20+
   different 404 paths per minute), `HTTP_FLOOD` (300+ requests in 10 s
   from one source) and `HTTP_FLOOD_DISTRIBUTED` (300+ requests to one path
