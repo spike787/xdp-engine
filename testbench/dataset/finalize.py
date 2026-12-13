@@ -566,7 +566,7 @@ def write_manifest(out, plan, run, fstats, nrows, t_begin):
         if name.endswith(".py"):
             gen_src.append({"file": name, "sha256": sha256(os.path.join(here, name))})
     m = {
-        "what": "xdp-engine labeled connection dataset, generated from real traffic on this machine",
+        "what": "xdp-engine labeled connection dataset, generated from traffic on this machine (Python servers, real clients and packets)",
         "run": run,
         "plan_summary": {"seed": plan["seed"], "rows_target": plan["rows"], "attack_ratio": plan["attack_ratio"],
                          "duration_s": plan["duration_s"], "incidents": len(plan["incidents"])},

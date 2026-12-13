@@ -4,8 +4,8 @@
 by hand against a real deployed box. This is different: `testbench/` is
 scripted and repeatable, captures a measured pass/fail per scenario
 instead of "go look at the dashboard," and reports the scenarios
-expected to partially evade detection honestly, rather than a testbench that quietly only demonstrates the
-wins.
+expected to partially evade detection honestly, rather than a testbench
+that quietly only demonstrates the wins.
 
 ## Two closed detection gaps, found while building this
 
@@ -53,7 +53,10 @@ Run via `./testbench/run_log_scenarios.sh`, which regenerates the log
 fixtures (`testbench/generate_logs.sh`) and feeds each through
 `build/replay-cli` — pure userspace, the exact `LogParser` →
 `HttpClassifier` → `RuleEngine` path the live `engine` uses, no root or
-kernel involved:
+kernel involved. The log lines are written by `generate_logs.sh` in
+exactly the format the parsers expect, so these results show the rules
+fire on well-formed lines; they don't show that every line real sshd or
+nginx writes parses (the parser tests and fuzzers cover more shapes):
 
 ```
 === Attack testbench: log-replay scenarios (1,2,3,4,8) ===

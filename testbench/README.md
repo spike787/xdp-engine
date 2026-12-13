@@ -141,7 +141,10 @@ Scenarios 1/2/3/4/8 detect off parsed *log lines* (`SshDetector`/
 exact same `LogParser` → `HttpClassifier` → `RuleEngine` path the live
 `engine` process uses, so there's nothing
 kernel-specific to verify for these; a clean userspace test is just as
-good evidence here, not a lesser one.
+good evidence here, not a lesser one. One limit: `generate_logs.sh`
+writes the log lines itself, in the format the parsers expect, so these
+scenarios show the rules fire, not that every line real sshd or nginx
+writes parses.
 
 Scenarios 5/6/7/9/10 detect off `bouncer-xdp`'s kernel-side ring-buffer
 telemetry (`scan_state`/`icmp_state`/`rate_state`), which genuinely cannot
