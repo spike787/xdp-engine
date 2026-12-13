@@ -298,9 +298,9 @@ there.
 As a service, every path is absolute (`/opt/xdp-engine/config`,
 `/var/lib/xdp-engine/engine.db`, `/var/lib/xdp-engine/state`). Run by
 hand, relative paths (`--db`, `--state-dir`, `--config-dir`, the logs)
-are taken from the folder you start in and turned into full paths at
-once; the start-up banner prints them, so you can check local-api reads
-the same database (`local-api` prints its own on start).
+are taken from the folder you start in. The start-up banner prints them
+in full, so you can check local-api reads the same database
+(`local-api` prints its own on start).
 
 ## Documentation
 

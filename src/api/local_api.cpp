@@ -133,7 +133,7 @@ int main(int argc, char** argv) {
         std::cerr << "usage: " << argv[0] << " <path-to-engine.db> [port]\n";
         return 1;
     }
-    const std::string db_path = std::filesystem::absolute(argv[1]).lexically_normal().string();
+    const std::string db_path = argv[1];
     int port = 8088;
     if (argc >= 3) {
         const std::string p = argv[2];
@@ -462,7 +462,9 @@ int main(int argc, char** argv) {
     if (auto e = syscall_filter::install(); !e.empty()) {
         std::cerr << "[local-api] warning: system call filter not installed: " << e << "\n";
     }
-    std::cout << "[local-api] listening on " << bind_addr << ":" << port << " (db=" << db_path << ", tls="
+    std::error_code abs_ec;
+    const auto db_shown = std::filesystem::absolute(db_path, abs_ec).lexically_normal().string();
+    std::cout << "[local-api] listening on " << bind_addr << ":" << port << " (db=" << (abs_ec ? db_path : db_shown) << ", tls="
               << (tls_enabled ? (tls_client_ca.empty() ? "server-only" : "mutual") : "off")
               << ")" << std::endl;
     return svr.listen_after_bind() ? 0 : 1;

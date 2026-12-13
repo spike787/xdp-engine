@@ -328,17 +328,7 @@ int main(int argc, char** argv) {
         std::cerr << "error: " << error << "\n";
         return 1;
     }
-    // Absolute from here on, so the banner, the logs and local-api all name
-    // the same files whatever folder the engine was started in.
-    auto absolute = [](std::string& p) {
-        if (!p.empty() && p != "journald") p = std::filesystem::absolute(p).lexically_normal().string();
-    };
-    for (std::string* p : {&opt->db_path, &opt->state_dir, &opt->config_dir, &opt->auth_log, &opt->access_log,
-                           &opt->dns_log}) {
-        absolute(*p);
-    }
-    paths::init_config_dir(opt->config_dir);
-    absolute(paths::config_dir_ref());
+    if (!opt->config_dir.empty()) paths::init_config_dir(opt->config_dir);
     xlog::Logger::get().configure(opt->log_level, opt->log_json, isatty(STDOUT_FILENO));
     return run_engine(*opt);
 }
