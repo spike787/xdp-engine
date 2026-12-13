@@ -145,28 +145,18 @@ bool run_nft_script(const std::string& script) {
 
 // --- Local API client (lapi_client.h) -------------------------------------
 
-// Fetches GET {lapi_url}/decisions into `out_ips` (canonical addresses and
-// ranges). False on any network/auth/parse failure: the caller then keeps
-// what is enforced (fail static).
-bool fetch_decisions(LapiClient& lapi, std::unordered_set<std::string>& out_ips) {
-    std::string response, error;
-    if (!lapi.get_decisions(response, error)) {
+// GET /decisions as a set of canonical addresses and ranges (nft sets
+// carry no expiry; the next poll drops what Local API no longer lists).
+bool fetch_decision_set(LapiClient& lapi, std::unordered_set<std::string>& out_ips) {
+    std::unordered_map<std::string, long long> decisions;
+    std::string error;
+    if (!fetch_decisions(lapi, decisions, error)) {
         std::cerr << "[bouncer-nft] " << error << "\n";
         return false;
     }
-
-    try {
-        auto arr = nlohmann::json::parse(response);
-        out_ips.clear();
-        for (const auto& d : arr) {
-            // Address or range, either family (canonical text).
-            if (auto c = addrpfx::canonical(d.value("ip", ""))) out_ips.insert(*c);
-        }
-        return true;
-    } catch (const std::exception& e) {
-        std::cerr << "[bouncer-nft] failed to parse decisions JSON: " << e.what() << "\n";
-        return false;
-    }
+    out_ips.clear();
+    for (const auto& [addr, expiry] : decisions) out_ips.insert(addr);
+    return true;
 }
 
 // --- setup / resume / cleanup --------------------------------------------
@@ -387,7 +377,7 @@ int main(int argc, char** argv) {
         }
 
         std::unordered_set<std::string> desired;
-        if (state.complete() && fetch_decisions(lapi, desired)) {
+        if (state.complete() && fetch_decision_set(lapi, desired)) {
             auto diff = diff_decisions(state.elements, drop_covered(desired));
             std::string script = build_diff_script(NFT_TABLE, NFT_SET, NFT_SET6, diff);
             if (run_nft_script(script)) {

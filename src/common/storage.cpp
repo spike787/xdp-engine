@@ -118,13 +118,15 @@ void Storage::prepare_statements() {
         "INSERT INTO events(ts, source, type, src_ip, user, severity, ts_ms, detail, host) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)"));
 
     insert_alert_stmt_.reset(prepare(
-        "INSERT INTO alerts(ts, rule, src_ip, severity, mitre, action, block_seconds, label, ts_ms, host) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+        "INSERT INTO alerts(ts, rule, src_ip, severity, mitre, action, block_seconds, label, ts_ms, host) "
+        "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
 
     insert_action_stmt_.reset(prepare(
         "INSERT INTO actions(ts, src_ip, action, reason, ts_ms) VALUES(?, ?, ?, ?, ?)"));
 
     get_alerts_stmt_.reset(prepare(
-        "SELECT a.ts, a.rule, a.src_ip, a.action, a.label, o.offense_count FROM alerts a LEFT JOIN offenders o ON a.src_ip = o.ip ORDER BY a.id DESC LIMIT ?"));
+        "SELECT a.ts, a.rule, a.src_ip, a.action, a.label, o.offense_count FROM alerts a "
+        "LEFT JOIN offenders o ON a.src_ip = o.ip ORDER BY a.id DESC LIMIT ?"));
 
     insert_metrics_stmt_.reset(prepare(
         "INSERT INTO metrics(ts, dropped, passed, tcp, udp, icmp, other, syn_limit, engine_mode) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)"));
@@ -135,7 +137,8 @@ void Storage::prepare_statements() {
         "SELECT offense_count, last_offense FROM offenders WHERE ip = ?"));
 
     record_offense_stmt_.reset(prepare(
-        "INSERT INTO offenders(ip, offense_count, last_offense) VALUES(?, 1, ?) ON CONFLICT(ip) DO UPDATE SET offense_count = offense_count + 1, last_offense = ?"));
+        "INSERT INTO offenders(ip, offense_count, last_offense) VALUES(?, 1, ?) "
+        "ON CONFLICT(ip) DO UPDATE SET offense_count = offense_count + 1, last_offense = ?"));
 
     reset_offense_stmt_.reset(prepare("UPDATE offenders SET offense_count = 0 WHERE ip = ?"));
 
@@ -458,7 +461,8 @@ void Storage::print_last_alerts(int limit, std::function<void(const std::string&
     }
 }
 
-void Storage::insert_metrics(uint64_t ts, uint64_t dropped, uint64_t passed, uint64_t tcp, uint64_t udp, uint64_t icmp, uint64_t other, int syn_limit, const std::string& engine_mode) {
+void Storage::insert_metrics(uint64_t ts, uint64_t dropped, uint64_t passed, uint64_t tcp, uint64_t udp,
+                             uint64_t icmp, uint64_t other, int syn_limit, const std::string& engine_mode) {
     std::lock_guard<std::mutex> lock(db_mutex_);
     
     // Insert new metrics
@@ -666,7 +670,10 @@ void Storage::generate_report(const std::string& path) {
     out << "## Top Attackers\n";
     out << "| IP | Alerts | Offense Count | Label |\n";
     out << "|---|---|---|---|\n";
-    if (sqlite3_prepare_v2(db_.get(), "SELECT a.src_ip, count(*), o.offense_count, a.label FROM alerts a LEFT JOIN offenders o ON a.src_ip = o.ip GROUP BY a.src_ip ORDER BY count(*) DESC LIMIT 10", -1, &stmt, nullptr) == SQLITE_OK) {
+    if (sqlite3_prepare_v2(db_.get(),
+                           "SELECT a.src_ip, count(*), o.offense_count, a.label FROM alerts a "
+                           "LEFT JOIN offenders o ON a.src_ip = o.ip GROUP BY a.src_ip ORDER BY count(*) DESC LIMIT 10",
+                           -1, &stmt, nullptr) == SQLITE_OK) {
         while (sqlite3_step(stmt) == SQLITE_ROW) {
             const unsigned char* ip = sqlite3_column_text(stmt, 0);
             int count = sqlite3_column_int(stmt, 1);
