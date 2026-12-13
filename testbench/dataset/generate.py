@@ -14,7 +14,7 @@ What happens:
   3. two local routes make 198.18.0.0/15 and 203.0.113.0/24 local on lo
   4. every packet of the run is captured (capture.py, transmit side of lo,
      i.e. before the XDP hook, so packets the firewall drops are included)
-  5. real SSH/HTTP/DNS/NTP servers start; client workers run benign traffic
+  5. the Python SSH/HTTP/DNS/NTP servers start; client workers run benign traffic
      and attack incidents together for --duration-min minutes
   6. everything is stopped and the routes are removed
   7. finalize.py builds dataset.csv, incidents.csv, metrics_report.md and

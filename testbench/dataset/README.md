@@ -1,12 +1,21 @@
 # Dataset generator: labeled connections from local traffic
 
 Generates a large labeled dataset (default 500,000 rows, about 140 MB of
-CSV) entirely on your own machine. Every row is one real network
-connection that actually happened on the machine while the generator ran,
-measured from captured packets. Nothing is synthesized or written by hand:
-the SSH, HTTP, DNS and NTP servers are real servers, the clients are real
-clients, the scans are run by real `nmap`, and the floods are real
-packets.
+CSV) entirely on your own machine. Every row is one network connection
+that actually happened on the machine while the generator ran, measured
+from captured packets. The clients make real connections, the scans are
+run by real `nmap`, and the floods are real packets.
+
+The servers are not sshd and nginx. They are small Python servers in
+`servers.py`: an SSH server built on paramiko (real key exchange and
+password checks) and a Python HTTP server, each writing log lines in the
+sshd and nginx format themselves. So the logs the engine reads are tidy:
+they have none of what real servers also write, such as PAM and
+`preauth` lines from sshd, `\x` escapes and `"-"` request lines from
+nginx, or HTTP/1.0 clients. A detection score from this dataset says the
+rules work on well-formed lines. How the parsers cope with real logs is
+checked separately, by the parser tests (`tests/`) and the fuzzers
+(`fuzz/`); a run against real sshd and nginx would close the gap.
 
 Each run produces evidence of how it was made: the full packet capture,
 the server logs the engine read, every client's own record of every

@@ -7,8 +7,10 @@ correlates log and traffic signals into decisions, and independent
 host — in the kernel driver (XDP) or in netfilter (nftables).
 
 The core firewall path (`xdp_prog.bpf.c`) attaches at the network driver
-and can drop traffic at line rate, before it reaches the kernel's normal
-networking stack. Detection runs in two places: in the kernel (port
+and drops blocked traffic there, before it reaches the kernel's normal
+networking stack. On a virtual (veth) test link it dropped 1–2 million
+packets per second from one source; it hasn't been measured on a physical
+network card. Detection runs in two places: in the kernel (port
 scans, ICMP sweeps, SYN and UDP floods) and in user space against SSH, web
 and DNS logs (brute force, SQL injection, XSS, path traversal, scanners,
 DNS tunnelling, multi-stage attacks). Responses are driven by declarative
@@ -308,7 +310,7 @@ under [`docs/`](docs/):
 - [Local API](docs/local-api.md) — decisions, evidence export, Prometheus metrics
 - [Enforcement (bouncers)](docs/enforcement.md) — bouncer-xdp, bouncer-nft, privileges and the services
 - [Detection internals](docs/detection.md) — the kernel detectors, the parser pipeline, rules, replay-cli, parser fuzzing
-- [Testing & attack simulation lab](docs/testing.md) — commands to exercise every detection path, plus the 1-2M drops/sec benchmark
+- [Testing & attack simulation lab](docs/testing.md) — commands to exercise every detection path, plus a drop-rate benchmark on a veth pair
 - [Attack testbench](docs/testbench.md) — 10 scripted attack scenarios with measured results (`testbench/`)
 - [Multi-host lab](docs/multihost-lab.md) — proving one shared Local API driving several independently-enforcing bouncers across real namespace/network boundaries
 - [Troubleshooting & FAQ](docs/troubleshooting.md)

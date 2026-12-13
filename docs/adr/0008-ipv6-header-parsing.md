@@ -114,7 +114,8 @@ needs the user's real hardware to confirm end to end.
 - `proto_stats`'s TCP/UDP/ICMP buckets now mean "this L4 protocol, across
   either IP version" rather than "this L4 protocol, IPv4 only" - worth a
   line in the Prometheus/dashboard-facing docs so an operator reading
-  `xdp_tcp_packets_total` (or equivalent) knows it includes IPv6 TCP too.
+  `xdp_engine_packets_by_protocol_total{protocol="tcp"}` knows it includes
+  IPv6 TCP too.
   No metric name or shape changed, so nothing downstream breaks - the
   numbers just became more complete.
 - `stats[passed]` will visibly increase on any dual-stack host that was

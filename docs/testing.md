@@ -57,7 +57,8 @@ Tests the `SCAN_THEN_BRUTE` sequence correlation engine:
 
 ## 5. Volumetric SYN flood (DDoS mitigation)
 
-Demonstrates line-rate kernel packet dropping:
+Floods the server with SYN packets so you can watch the kernel drop the
+excess:
 
 High-speed TCP SYN flood:
 
@@ -71,18 +72,21 @@ Multi-process parallel flood (higher PPS across multiple CPU cores):
 for i in {1..8}; do sudo hping3 -S -p 80 --flood <SERVER_IP> & done
 ```
 
-Random-source spoofed flood (exercises the per-source tracking maps, which hold 262,144 sources each and evict the least recently seen):
+Random-source spoofed flood (exercises the per-source tracking maps, which hold up to 262,144 sources each, fewer on machines with little memory (`--state-entries`), and forget the least recently seen):
 
 ```bash
 sudo hping3 -S -p 80 --flood --rand-source <SERVER_IP>
 ```
 
-## 6. High-speed benchmark (1–2 million drops/sec)
+## 6. Drop-rate benchmark on a veth pair
 
-Physical Wi-Fi radio channels are capped around 30k–80k frames/sec due to
-802.11 airtime and ACK overhead. To demonstrate XDP's full
-1,000,000–2,000,000+ packets/sec capability, use the in-memory virtual
-lab instead:
+Wi-Fi tops out around 30k–80k frames/sec (802.11 airtime and ACKs), far
+below what XDP can drop. To see the drop rate without that limit, use the
+in-memory virtual lab. Where this was written it dropped 1–2 million
+packets per second. Read that number for what it is: a veth pair (no
+network-card driver), one source address, and limited by the generator.
+It says little about a physical card; at 10 Gbit/s, full speed with the
+smallest packets is 14.88 million packets per second.
 
 1. **Start the virtual lab interface:**
    ```bash
@@ -104,9 +108,10 @@ lab instead:
    it to show `[enforced]` (bouncer-xdp's next poll, ≤2s) before starting
    the flood below, or the first couple seconds of packets will pass
    through before enforcement catches up.
-3. **Launch the multi-thread batch generator (another terminal):**
+3. **Launch the multi-thread batch generator (another terminal)**, from
+   the lab's `attacker` namespace, where `veth-gen` is:
    ```bash
-   sudo ./build/bench_flood 198.51.100.1 198.51.100.2 4 veth-gen 80
+   sudo ip netns exec attacker ./build/bench_flood 198.51.100.1 198.51.100.2 4 veth-gen 80
    ```
    Watch the dashboard's big-screen view at
    `http://127.0.0.1:8088/ui/?view=wall` show the drop rate.

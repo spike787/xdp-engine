@@ -34,7 +34,7 @@ mainstream distro kernel built in the last several years. A host where
 only advertises generic (not native) XDP but under a constrained CAP set,
 a container without the right capabilities, an older kernel - can still
 run `bouncer-nft` and get the same decisions enforced, just without the
-line-rate drop. That tradeoff (universal compatibility vs. raw pps) is
+drop in the driver. That tradeoff (universal compatibility vs. raw pps) is
 exactly the "pluggable enforcement" claim of the architecture (ADR-0001),
 and until a second bouncer actually exists and is tested, that claim is
 unverified.

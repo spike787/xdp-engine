@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Real servers the generated traffic talks to.
+"""The servers the generated traffic talks to (Python, not sshd or nginx).
 
 - SSH: a paramiko server speaking the real SSH protocol (key exchange,
   password auth). It is not the system sshd; it writes sshd-format lines to
