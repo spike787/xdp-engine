@@ -91,9 +91,6 @@ PreflightResult run_preflight(const Options& o, std::ostream& diag) {
     if (uname(&buffer) == 0) diag << "PASS: Kernel " << buffer.release << "\n";
     else check_fail("uname failed");
 
-    if (access("/sys/kernel/btf/vmlinux", R_OK) == 0) diag << "PASS: BTF file found\n";
-    else check_fail("BTF file missing. Fix: install kernel headers");
-
     const unsigned int ifindex = if_nametoindex(o.iface.c_str());
     if (ifindex > 0) diag << "PASS: Interface " << o.iface << " exists\n";
     else check_fail("Interface " + o.iface + " not found");

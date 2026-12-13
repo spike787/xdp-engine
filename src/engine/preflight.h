@@ -15,7 +15,7 @@ struct PreflightResult {
     std::optional<privdrop::Target> drop_target;  // set when --user was given and is usable
 };
 
-// Checks root, kernel, BTF, the interface, the logs, the state folder and
+// Checks root, kernel, the interface, the logs, the state folder and
 // --user, then waits up to 20 s for bouncer-xdp on this interface. PASS and
 // WARN lines go to `diag`, FAIL lines to stderr.
 PreflightResult run_preflight(const Options& o, std::ostream& diag);

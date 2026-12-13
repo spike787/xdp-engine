@@ -81,7 +81,8 @@ next to its own folder (`build/../config`), then inside it (the installed
 
 ## Requirements
 
-- Linux kernel 5.8+, with BTF enabled at `/sys/kernel/btf/vmlinux`.
+- Linux kernel 5.12+ (the XDP program uses BPF atomic instructions from
+  that release). Kernel BTF (`/sys/kernel/btf/vmlinux`) is not needed.
 - Root for setup: loading XDP and editing nftables need it. Installed as
   services, every program then switches to an unprivileged `xdp-engine`
   user (see [Installing as a service](#installing-as-a-service)); run by

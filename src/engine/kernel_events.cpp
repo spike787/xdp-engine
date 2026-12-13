@@ -57,7 +57,7 @@ std::optional<Event> KernelEventDecoder::decode(const drop_event& d, std::int64_
         if (detail & SCAN_KIND_STEALTH) add("FIN/NULL/XMAS");
         if (detail & SCAN_KIND_UDP) add("UDP");
         e.detail = kinds + ", " + std::to_string(d.total_hits) + " ports" +
-                   ((detail & SCAN_SLOW) ? " in 60 s (slow)" : " in 5 s");
+                   ((detail & SCAN_SLOW) ? " in 5 min (slow)" : " in 5 s");
     } else if (d.reason == REASON_UDPFLOOD) {
         e.type = "udp_flood";
         e.detail = "UDP " + std::to_string(d.total_hits) + "/s";

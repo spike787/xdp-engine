@@ -141,7 +141,7 @@ TEST(EngineKernelEvents, DecodesEachKind) {
     ASSERT_TRUE(e);
     EXPECT_EQ(e->type, "port_scan");
     EXPECT_EQ(e->src_ip, "198.51.100.7");
-    EXPECT_EQ(e->detail, "SYN+UDP, 20 ports in 60 s (slow)");
+    EXPECT_EQ(e->detail, "SYN+UDP, 20 ports in 5 min (slow)");
     EXPECT_EQ(e->source, "xdp");
 
     e = dec.decode(make_drop("2001:db8:1:2::", REASON_ICMPSWEEP, EVENT_SRC_PREFIX64, 5, 1), 0);

@@ -9,7 +9,7 @@ host:
 | | `bouncer-xdp` | `bouncer-nft` |
 |---|---|---|
 | Where it drops | In the network driver, before the kernel's network stack | netfilter `input` hook |
-| Needs | XDP support, BTF | `nf_tables` and `nft` |
+| Needs | XDP support, kernel 5.12+ | `nf_tables` and `nft` |
 | Also runs | the kernel detectors (scans, sweeps, floods) | nothing else |
 | IPv4 / IPv6 / ranges | yes / yes / yes | yes / yes / yes |
 | Service | `xdp-engine-bouncer` | `xdp-engine-nft` |

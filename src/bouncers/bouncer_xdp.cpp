@@ -27,6 +27,7 @@
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <cstdio>
 #include <string>
 #include <thread>
 #include <ctime>
@@ -258,6 +259,9 @@ int run_cleanup(const std::string& iface) {
 } // namespace
 
 int main(int argc, char** argv) {
+    // One line at a time, so the journal shows each message when it happens
+    // (stdout to a pipe is otherwise held until a buffer fills).
+    std::setvbuf(stdout, nullptr, _IOLBF, 0);
     if (argc < 2) {
         std::cerr << "Usage: sudo " << argv[0]
                   << " <iface> [--lapi-url URL] [--lapi-token TOKEN] [--poll-interval SEC]\n"

@@ -339,9 +339,9 @@ be forged: these rules alert and never block.
 
 | rule | what the XDP program counts |
 |---|---|
-| `PORT_SCAN` | per source, different (protocol, port) pairs probed: 10+ in 5 s, or 20+ in 60 s for slow scans. Probes are SYN-only packets, stealth TCP (FIN, NULL, XMAS, SYN+FIN, SYN+RST - flag combinations no real connection uses) and UDP to ports below 32768. The alert's detail says which kinds. |
+| `PORT_SCAN` | per source, different (protocol, port) pairs probed: 10+ in 5 s, or 20+ in 5 minutes for slow scans (nmap `-T1`/`-T2`, `--scan-delay`). Probes are SYN-only packets, stealth TCP (FIN, NULL, XMAS, SYN+FIN, SYN+RST - flag combinations no real connection uses) and UDP to ports below 32768. The alert's detail says which kinds. |
 | `ICMP_SWEEP` | echo requests to 5+ different addresses from one source in 60 s (monitoring pings the same few) |
-| `SYN_FLOOD` | a source over the SYN rate limit (200/s); the excess is dropped |
+| `SYN_FLOOD` | a source over the SYN rate limit (200/s, a sliding one-second window, so no double burst at window edges); the excess is dropped |
 | `UDP_FLOOD` | a source over 250 UDP packets/s to ports below 32768; alert only |
 | `TRAFFIC_SURGE` | total SYN or UDP rate over a floor (`--surge-min-syn` 300, `--surge-min-udp` 250 per second) and 4x its usual level: a flood from many addresses |
 
