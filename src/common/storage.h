@@ -101,7 +101,8 @@ public:
     // Deletes history older than the retention policy. Returns rows deleted.
     // Called by the writer thread about once a minute; public for tests.
     long long prune(int64_t now_ms);
-    void insert_metrics(uint64_t ts, uint64_t dropped, uint64_t passed, uint64_t tcp, uint64_t udp, uint64_t icmp, uint64_t other, int syn_limit, const std::string& engine_mode);
+    void insert_metrics(uint64_t ts, uint64_t dropped, uint64_t passed, uint64_t tcp, uint64_t udp, uint64_t icmp,
+                        uint64_t other, int syn_limit, const std::string& engine_mode);
 
     // The engine's own counters (name -> value since it started), replaced
     // as a set at `ts`. Shown by local-api's /metrics.

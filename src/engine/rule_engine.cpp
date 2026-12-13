@@ -217,12 +217,6 @@ bool is_spoofable_event_type(const std::string& type) {
            type == "traffic_surge" || type == "rate_limit_exceeded" || type == "xdp_drop";
 }
 
-// IP validation: NEVER trust logs when passing strings to a system
-// An address of either family, or a range (kernel events for IPv6 name
-// the /64 they came from).
-static bool is_valid_ip(const std::string& ip) {
-    return addrpfx::parse(ip).has_value();
-}
 // The event field a rule groups or counts by.
 const std::string& RuleEngine::field_of(const Event& e, const std::string& name) {
     static const std::string global = "*";
@@ -256,7 +250,9 @@ std::vector<Alert> RuleEngine::process(const Event& e) {
     std::vector<Alert> generated_alerts;
 
     // Strict IP validation
-    if (!is_valid_ip(e.src_ip)) return generated_alerts;
+    // An address of either family, or a range (kernel events for IPv6 name
+    // the /64 they came from). Anything else is not acted on.
+    if (!addrpfx::parse(e.src_ip)) return generated_alerts;
 
     // Event time: when the log line / kernel says it happened.
     const int64_t t = e.event_time_ms > 0 ? e.event_time_ms : evtime::now_ms();

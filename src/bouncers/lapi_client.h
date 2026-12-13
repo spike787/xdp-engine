@@ -13,6 +13,11 @@
 #include <random>
 #include <string>
 #include <thread>
+#include <unordered_map>
+
+#include <nlohmann/json.hpp>
+
+#include "addr_prefix.h"
 
 struct LapiTlsConfig {
     std::string ca_cert;                // --lapi-ca-cert / LAPI_CA_CERT
@@ -128,3 +133,41 @@ private:
     CURL* curl_ = nullptr;
     curl_slist* headers_ = nullptr;
 };
+
+// GET /decisions' JSON -> what to block now: canonical address or range
+// (addr_prefix.h) -> expiry (Unix seconds, 0 = permanent), IPv4 and IPv6
+// alike. Entries that aren't an address or range are skipped. The same
+// address twice: the later expiry, or permanent, wins. False with `error`
+// set if the body isn't the expected JSON.
+inline bool parse_decisions(const std::string& body, std::unordered_map<std::string, long long>& out,
+                            std::string& error) {
+    try {
+        auto arr = nlohmann::json::parse(body);
+        if (!arr.is_array()) {
+            error = "decisions JSON is not a list";
+            return false;
+        }
+        std::unordered_map<std::string, long long> parsed;
+        for (const auto& d : arr) {
+            if (!d.is_object()) continue;
+            auto canon = addrpfx::canonical(d.value("ip", ""));
+            if (!canon) continue;
+            long long exp = d.value("expires_at_unix", 0LL);
+            auto it = parsed.find(*canon);
+            if (it == parsed.end()) parsed[*canon] = exp;
+            else if (it->second != 0 && (exp == 0 || exp > it->second)) it->second = exp;
+        }
+        out = std::move(parsed);
+        return true;
+    } catch (const std::exception& e) {
+        error = std::string("failed to parse decisions JSON: ") + e.what();
+        return false;
+    }
+}
+
+// Fetches and parses GET /decisions. False on any network, auth or parse
+// failure: the caller then keeps what it enforces (fail static).
+inline bool fetch_decisions(LapiClient& lapi, std::unordered_map<std::string, long long>& out, std::string& error) {
+    std::string body;
+    return lapi.get_decisions(body, error) && parse_decisions(body, out, error);
+}

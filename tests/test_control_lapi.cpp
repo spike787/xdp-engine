@@ -211,3 +211,26 @@ TEST(LapiClientTest, UnreachableIsAnError) {
     EXPECT_FALSE(client.get_decisions(body, error));
     EXPECT_EQ(error.rfind("Local API unreachable", 0), 0u) << error;
 }
+
+// GET /decisions' body -> canonical address or range -> expiry, shared by
+// both bouncers.
+TEST(LapiClient, ParsesDecisions) {
+    std::unordered_map<std::string, long long> out;
+    std::string error;
+    ASSERT_TRUE(parse_decisions(R"([
+        {"ip": "198.51.100.7", "expires_at_unix": 100},
+        {"ip": "198.51.100.7", "expires_at_unix": 200},
+        {"ip": "2001:DB8::1", "expires_at_unix": 0},
+        {"ip": "2001:db8::1", "expires_at_unix": 50},
+        {"ip": "10.0.0.0/8"},
+        {"ip": "not an address"},
+        "junk"
+    ])", out, error)) << error;
+    EXPECT_EQ(out.size(), 3u);
+    EXPECT_EQ(out["198.51.100.7"], 200);   // the later expiry wins
+    EXPECT_EQ(out["2001:db8::1"], 0);       // permanent wins
+    EXPECT_EQ(out["10.0.0.0/8"], 0);
+    EXPECT_FALSE(parse_decisions("{\"ip\": 1}", out, error));
+    EXPECT_FALSE(parse_decisions("nope", out, error));
+    EXPECT_EQ(out.size(), 3u);  // a failed parse leaves what was there
+}

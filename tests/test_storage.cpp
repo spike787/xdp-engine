@@ -197,14 +197,10 @@ TEST(StorageExportTest, CsvExportNeutralizesFormulaInjectionInUserField) {
 // which is a *different process* from the one (the engine) actually
 // writing packet-counter rows - exactly the two-connections-one-file
 // shape this test builds directly, without needing two real processes.
-// get_metrics_summary() used to leave its prepared statements parked in
-// SQLITE_ROW state after reading their one row, only resetting them at
-// the top of the *next* call - which in WAL mode can leave a connection's
-// implicit read transaction pinned to a stale snapshot indefinitely,
-// since that transaction only truly ends once every participating
-// statement has been reset or drained. The fix resets each statement
-// immediately after use, not just before reuse - this test fails without
-// that fix and passes with it.
+// get_metrics_summary() must reset each prepared statement right after
+// reading its row. A statement left in SQLITE_ROW keeps the connection's
+// implicit read transaction open, and in WAL mode that pins it to an old
+// snapshot: later rows written by another connection would never show.
 TEST(StorageMetricsTest, SummaryReflectsEachNewRowAcrossSeparateConnections) {
     auto path = fresh_db_path();
     std::filesystem::remove(path);

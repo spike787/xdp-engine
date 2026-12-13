@@ -3,6 +3,7 @@
 #include "logger.h"
 #include "http_events.h"
 #include "addr_prefix.h"
+#include "log_tailer.h"
 #include <fstream>
 #include <iostream>
 #include <unordered_map>
@@ -10,10 +11,6 @@
 #include <chrono>
 #include <ctime>
 
-// IPv4 or IPv6: a client the detector used to drop silently.
-static bool is_valid_ip(const std::string& ip) {
-    return addrpfx::canonical_addr(ip).has_value();
-}
 HttpDetector::HttpDetector(const std::string& log_file, const RuleEngine& rule_engine, EventCallback cb,
                            std::string state_dir, TrustedProxies trusted)
     : log_file_{log_file},
@@ -29,11 +26,19 @@ HttpDetector::~HttpDetector() {
     if (watcher_.joinable()) watcher_.join();
 }
 
-#include "log_tailer.h"
-
 void HttpDetector::watch_loop(std::stop_token st) {
     LogTailer tailer(log_file_, [this](const std::string& line) {
-        try { process_line(line); } catch(const std::exception& e) { static auto last_warn = std::chrono::steady_clock::time_point{}; auto now = std::chrono::steady_clock::now(); if (now - last_warn > std::chrono::seconds(5)) { xlog::warn("HTTP", std::string("exception in http_detector: ") + e.what()); last_warn = now; } }
+        try {
+            process_line(line);
+        } catch (const std::exception& e) {
+            // at most one warning per 5 s, so a stream of bad lines can't flood the log
+            static auto last_warn = std::chrono::steady_clock::time_point{};
+            auto now = std::chrono::steady_clock::now();
+            if (now - last_warn > std::chrono::seconds(5)) {
+                xlog::warn("HTTP", std::string("exception in http_detector: ") + e.what());
+                last_warn = now;
+            }
+        }
     }, state_dir_);
     tailer.run(st);
 }
@@ -66,7 +71,7 @@ void HttpDetector::process_line(const std::string& line) {
         return;
     }
     auto ip_it = parsed.fields.find("ip");
-    if (ip_it == parsed.fields.end() || !is_valid_ip(ip_it->second)) return;
+    if (ip_it == parsed.fields.end() || !addrpfx::canonical_addr(ip_it->second)) return;  // a client address, IPv4 or IPv6
     if (!trusted_.empty()) {
         auto xff = parsed.fields.find("xff");
         auto client = client_address(ip_it->second, xff == parsed.fields.end() ? "" : xff->second, trusted_);

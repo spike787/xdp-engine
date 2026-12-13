@@ -4,17 +4,10 @@ SSH_BRUTE_FORCE:
   - step: notify
   - step: record
 
-# HTTP_SQLI / HTTP_TRAVERSAL / HTTP_SCANNER replace the old catch-all
-# HTTP_ATTACK rule (see rules.yaml) now that detection is split by
-# match_type. Each needs its own playbook entry here - PlaybookRunner
-# looks up a playbook by exact alert.rule name (playbook_runner.cpp's
-# execute()), so a rule with no matching key here alerts but never
-# reaches block_cb, i.e. it never actually enforces. That's exactly
-# the bug this split surfaced: rules.yaml grew these new rule names
-# but this file was never updated to match, so PORT_SCAN/ICMP_SWEEP/
-# HTTP_SQLI/HTTP_TRAVERSAL/HTTP_SCANNER all alerted correctly and
-# silently never blocked, confirmed on real hardware during the
-# attack testbench run.
+# One entry per rule name in rules.yaml: PlaybookRunner looks a playbook up
+# by the exact rule name, so a rule without an entry here alerts but never
+# blocks. The engine refuses to start if a rule with `action: block` has no
+# block step here, or an entry matches no rule (--check-config shows both).
 HTTP_SQLI:
   - step: enrich
   - step: block

@@ -61,38 +61,6 @@ std::string getenv_or(const char* name, const std::string& fallback) {
 
 // --- Local API client -------------------------------------------------
 
-// Fetches GET {lapi_url}/decisions and fills `out` with what should be
-// blocked right now: canonical address or range (addr_prefix.h) ->
-// expiry (Unix seconds, 0 = permanent). IPv4 and IPv6 alike. Returns
-// false on any network/auth/parse failure, in which case the caller
-// leaves the previous enforced state untouched rather than blocking
-// everyone or no one.
-bool fetch_decisions(LapiClient& lapi, std::unordered_map<std::string, long long>& out) {
-    std::string response, error;
-    if (!lapi.get_decisions(response, error)) {
-        std::cerr << "[bouncer-xdp] " << error << "\n";
-        return false;
-    }
-
-    try {
-        auto arr = nlohmann::json::parse(response);
-        out.clear();
-        for (const auto& d : arr) {
-            auto canon = addrpfx::canonical(d.value("ip", ""));
-            if (!canon) continue;
-            long long exp = d.value("expires_at_unix", 0LL);
-            auto it = out.find(*canon);
-            // the same address twice: the later expiry (or permanent) wins
-            if (it == out.end()) out[*canon] = exp;
-            else if (it->second != 0 && (exp == 0 || exp > it->second)) it->second = exp;
-        }
-        return true;
-    } catch (const std::exception& e) {
-        std::cerr << "[bouncer-xdp] failed to parse decisions JSON: " << e.what() << "\n";
-        return false;
-    }
-}
-
 // --- map/link pinning ---------------------------------------------------
 
 // Pins every map the loaded object defines under XDP_ENGINE_PIN_DIR, one
@@ -513,7 +481,8 @@ int main(int argc, char** argv) {
 
     while (g_running) {
         std::unordered_map<std::string, long long> desired;
-        if (fetch_decisions(lapi, desired)) {
+        std::string fetch_error;
+        if (fetch_decisions(lapi, desired, fetch_error)) {
             for (const auto& [k, exp] : desired) {
                 auto have = enforced.find(k);
                 if (have != enforced.end() && have->second == exp) continue;   // unchanged
@@ -539,6 +508,8 @@ int main(int argc, char** argv) {
                 if (!desired.count(k)) gone.push_back(k);
             }
             for (const auto& k : gone) remove_entry(k, "no longer listed");
+        } else {
+            std::cerr << "[bouncer-xdp] " << fetch_error << "\n";
         }
         // Whether or not Local API answered: delete what has expired. If it
         // is down, blocks still end on time instead of lasting until it

@@ -378,7 +378,7 @@ int main() {
     auto proto_count = [&](int idx) { return sum_percpu(proto_fd, static_cast<std::uint32_t>(idx), ncpus); };
     auto passed_count = [&]() { return sum_percpu(stats_fd, kStatsPassedIdx, ncpus); };
 
-    // --- IPv4 regression: confirms this PR didn't change the existing path ---
+    // --- IPv4 TCP: passed and counted ---
     {
         std::uint64_t tcp_before = proto_count(kProtoTcpIdx), passed_before = passed_count();
         auto pkt = make_eth_ipv4_tcp(/*syn=*/false);
@@ -388,14 +388,14 @@ int main() {
         check(passed_count() == passed_before + 1, "IPv4 TCP: stats[passed] +1");
     }
 
-    // --- IPv6 TCP: new path, classified correctly, now counted as passed ---
+    // --- IPv6 TCP: classified as TCP and counted as passed ---
     {
         std::uint64_t tcp_before = proto_count(kProtoTcpIdx), passed_before = passed_count();
         auto pkt = make_eth_ipv6(IPPROTO_TCP, /*include_tcp_header=*/true);
         std::uint32_t verdict = run(prog_fd, pkt);
         check(verdict == kXdpPass, "IPv6 TCP: XDP_PASS");
         check(proto_count(kProtoTcpIdx) == tcp_before + 1, "IPv6 TCP: proto_stats[tcp] +1 (shared w/ IPv4)");
-        check(passed_count() == passed_before + 1, "IPv6 TCP: stats[passed] +1 (previously uncounted)");
+        check(passed_count() == passed_before + 1, "IPv6 TCP: stats[passed] +1");
     }
 
     // --- IPv6 UDP ---
@@ -451,7 +451,7 @@ int main() {
         auto pkt = make_eth_arp();
         std::uint32_t verdict = run(prog_fd, pkt);
         check(verdict == kXdpPass, "ARP: XDP_PASS");
-        check(passed_count() == passed_before, "ARP: no stats[passed] bump (unchanged pre-existing behavior)");
+        check(passed_count() == passed_before, "ARP: no stats[passed] bump");
     }
 
 
