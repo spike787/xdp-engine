@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// libFuzzer harness for text_util.h's url_decode() (ROADMAP.md Phase 3,
-// "parser fuzzing" - see docs/adr/0007-parser-fuzzing.md). This is one of
+// libFuzzer harness for text_util.h's url_decode() (parser fuzzing,
+// docs/adr/0007-parser-fuzzing.md). This is one of
 // two hand-rolled, byte-level string functions LogParser::parse() runs
 // every url_decode-flagged field (e.g. nginx-access.yaml's `path`) through
 // - exactly the kind of manual index arithmetic fuzzing is good at

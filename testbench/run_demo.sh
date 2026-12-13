@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 # run_demo.sh - single-host live demo runner for all 10 attack testbench
-# scenarios (ROADMAP.md Phase 4 / testbench/).
+# scenarios (testbench/).
 #
 # The multi-host lab (tools/multihost_lab.sh) exists to PROVE this project's
 # distributed, multi-bouncer architecture across real namespace/network

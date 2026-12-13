@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// libFuzzer harness for text_util.h's sanitize_utf8() (ROADMAP.md Phase 3,
-// "parser fuzzing" - see docs/adr/0007-parser-fuzzing.md). Every field
+// libFuzzer harness for text_util.h's sanitize_utf8() (parser fuzzing,
+// docs/adr/0007-parser-fuzzing.md). Every field
 // LogParser::parse() extracts from a raw, attacker-reachable log line is
 // passed through this before anything else sees it - it's the one
 // function in this codebase doing manual UTF-8 byte-sequence validation

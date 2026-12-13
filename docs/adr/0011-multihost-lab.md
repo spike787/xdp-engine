@@ -5,8 +5,8 @@ Accepted. Since [ADR-0014](0014-ipv6-and-ranges.md) the lab has no `host-proxy` 
 
 ## Context
 
-ROADMAP.md's Phase 4 names a "multi-host lab (2-3 nodes sharing one Local
-API)" as the proof the architecture's central claim needed: that
+A multi-host lab (2-3 nodes sharing one Local API) is the proof the
+architecture's central claim needs: that
 `local-api` genuinely decouples detection from enforcement well enough
 for several independent bouncers, on several independent hosts, to all
 enforce the same decision correctly without any of them knowing the
@@ -33,7 +33,7 @@ namespace, and independently converged on enforcing (and later releasing)
 a decision inserted directly into the shared SQLite database — verified
 not just by each bouncer's own report but by directly inspecting
 `host-nft`'s own netfilter state (`nft list set`) and by exercising
-`host-proxy`'s actual HTTP path end to end. This is the thing Phase 4 set
+`host-proxy`'s actual HTTP path end to end. This is what the lab set
 out to prove, for two of the three bouncers, and it held under a genuine
 network/namespace boundary, not just on loopback.
 
@@ -65,9 +65,8 @@ ends, documented in full in [docs/multihost-lab.md](../multihost-lab.md):
    `host-xdp` namespace was used with the bpffs-mount fix on real
    hardware, so it looks specific to whatever sandboxed environment first
    surfaced it, not to namespaces or to `bouncer-xdp` itself - but since it
-   was never independently root-caused the way (1) was, ROADMAP.md's
-   environment note is left exactly as strict as it already was: a clean
-   attach and a correctly-updated map are still not, by themselves,
+   was never independently root-caused the way (1) was, the rule stays
+   as strict as it was: a clean attach and a correctly-updated map are still not, by themselves,
    sufficient evidence that enforcement works; confirm actual
    packet-level effects.
 

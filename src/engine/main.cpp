@@ -34,7 +34,6 @@
 #include "capdrop.h"
 #include "check_config.h"
 #include "commands.h"
-#include "config_check.h"
 #include "control.h"
 #include "engine_log.h"
 #include "event_sink.h"

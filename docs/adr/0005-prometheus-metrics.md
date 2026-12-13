@@ -5,9 +5,8 @@ Accepted
 
 ## Context
 
-ROADMAP.md Phase 3 names "Prometheus metrics" as a hardening/observability
-item, and the target architecture diagram already draws an "Observability"
-box downstream of the Local API ("metrics + alerts"). Two kinds of metric
+Prometheus metrics are the observability piece downstream of the Local
+API ("metrics + alerts" in ADR-0001's architecture). Two kinds of metric
 already exist in the codebase, in two different places:
 
 - **Packet-level kernel counters** (`dropped`, `passed`, and a `tcp`/`udp`/

@@ -5,7 +5,6 @@
 #include <iostream>
 #include <memory>
 
-#include "config_check.h"
 #include "event.h"
 #include "log_parser.h"
 #include "paths.h"

@@ -51,7 +51,7 @@ struct ipv6_frag_hdr_min {
 
 /* ---------- allow / block: LPM tries over 128-bit addresses ----------
  * Exact addresses and ranges, IPv4 (as ::ffff:a.b.c.d) and IPv6 alike.
- * Lookup takes the longest matching prefix. (Review F47, F18.) */
+ * Lookup takes the longest matching prefix. */
 struct {
     __uint(type, BPF_MAP_TYPE_LPM_TRIE);
     __uint(max_entries, 65536);
@@ -538,7 +538,7 @@ int xdp_firewall(struct xdp_md *ctx)
         }
         return XDP_DROP;
     }
-    /* An expired entry passes; bouncer-xdp deletes it (review F29). */
+    /* An expired entry passes; bouncer-xdp deletes it. */
 
     /* ---- detection: first fragments only (later ones carry no L4 header) ---- */
     if (!first_fragment) {

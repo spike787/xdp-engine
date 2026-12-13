@@ -1,6 +1,6 @@
-# Multi-host lab (ROADMAP.md Phase 4)
+# Multi-host lab
 
-ROADMAP.md's Phase 4 calls for proving the architecture's central claim —
+This lab proves the architecture's central claim —
 one shared Local API, multiple independent enforcement nodes — against
 something more convincing than a single process on localhost. This lab
 uses Linux network namespaces to simulate several separate hosts on one
@@ -77,7 +77,7 @@ namespaces, independently converged on enforcing it:
 Deleting the decision and waiting one more poll interval: ping succeeded
 again, `curl` returned `200` again, and the nft set was back to empty.
 Neither bouncer was told about the other, and neither talked to anything
-except the one shared `local-api` instance. This is the thing Phase 4 set
+except the one shared `local-api` instance. This is what the lab set
 out to prove, and it held.
 
 ## bouncer-xdp and network namespaces
@@ -127,7 +127,7 @@ cleanly, and actually enforced the fan-out this lab set out to prove —
 - After deleting the decision: ping succeeded again (`0%` loss), and the
   proxy returned `200` again.
 
-That's the real thing Phase 4 asks for — actual packet drops at the
+That's the real test — actual packet drops at the
 kernel level, not just a log line saying a decision was processed — and
 all three bouncers (`bouncer-nft`, `bouncer-proxy`, `bouncer-xdp`) now
 have it, independently, from one shared `local-api`.
@@ -149,52 +149,10 @@ looking correct. That specific failure did not reproduce in the real
 `host-xdp` namespace test above, so it looks like it was particular to
 that one sandboxed environment's generic-XDP path rather than a general
 risk — but since the cause was never root-caused the way the bpffs issue
-was, ROADMAP.md's environment note still stands as written: a clean
+was, the rule stands: a clean
 attach plus a correctly-updated map is not, by itself, sufficient
 evidence that enforcement works. Confirm packet-level effects (like the
 ping/curl results above), not just the attach call succeeding.
-
-## IPv6 dual-stack verification (bouncer-proxy, ADR-0013; historical)
-
-ADR-0013 gave `bouncer-proxy` the ability to enforce IPv6 decisions and
-an opt-in `--listen-addr ::` to actually dual-stack its listening socket,
-but one thing couldn't be verified in the agent's own sandbox (no IPv6
-stack present at all): whether that dual-stack socket really works, and
-specifically whether a decision recorded for one address family ever
-leaks onto a client of the other family sharing the same socket. The
-`fd99::/64` subnet above exists to test exactly that, on real hardware.
-
-**What was actually run:** with the lab up (`client` and `host-proxy`
-each carrying both a `10.99.0.0/24` and an `fd99::/64` address),
-`bouncer-proxy` was started inside `host-proxy` with `--listen-addr ::`.
-`ss -tlnp` confirmed it bound `:::8080` (dual-stack), not `0.0.0.0:8080`.
-With no decisions recorded, both `curl -4 http://10.99.0.13:8080/` and
-`curl -g -6 'http://[fd99::13]:8080/'` from `client` returned `200` on
-the same socket.
-
-A block decision for the IPv4 client address (`10.99.0.2`) was inserted
-directly into the SQLite `decisions` table (same technique as the
-IPv4/nft/xdp run above). After one poll interval:
-
-- `curl -4` from `client` got `403` ("Blocked by xdp-engine
-  (bouncer-proxy)"), and the backend's own terminal logged nothing for
-  that request — it never reached the backend.
-- `curl -6` from the same host kept getting `200`, logged on the backend
-  as normal.
-- `bouncer-proxy`'s own log showed exactly one line, `[ENFORCE] blocking
-  10.99.0.2` — not two, and nothing naming the IPv6 address.
-
-Deleting that decision restored `200` on both. The same test was then
-run in reverse — a block decision for the IPv6 client address
-(`fd99::2`) produced `[ENFORCE] blocking fd99::2`, blocked `curl -6`
-while leaving `curl -4` at `200`, and deleting it produced `[RELEASE]
-unblocking fd99::2` and restored `200` on both.
-
-That's the two things ADR-0013 needed confirmed: the dual-stack listen
-itself works, and — the actual risk worth checking, not just a box to
-tick — a decision for one address family does not bleed onto a client of
-the other family sharing the same listening socket, in either direction.
-See [ADR-0013](adr/0013-ipv6-proxy-blocking.md) for the full writeup.
 
 ## IPv6 with the current bouncers (not yet run)
 
@@ -208,11 +166,9 @@ working; delete the decision and confirm both work again. In `host-nft`,
 
 ## Conclusion
 
-**Proven**, on real hardware as well as in this lab's nft/proxy run: each
-bouncer (`bouncer-nft`, `bouncer-xdp`, and at the time `bouncer-proxy`)
-correctly enforced decisions from one shared `local-api` instance while
+**Proven**, on real hardware as well as in this lab's nft run: each
+bouncer (`bouncer-nft` and `bouncer-xdp`) correctly enforced decisions from one shared `local-api` instance while
 running in genuinely separate Linux network namespaces, with no
-communication between them. That is ROADMAP.md Phase 4's central
-architectural claim. The one condition for `bouncer-xdp`: run it via
+communication between them. That is the architecture's central claim. The one condition for `bouncer-xdp`: run it via
 `tools/multihost_lab.sh exec <namespace> <cmd>` rather than raw `ip netns
 exec`, so bpffs is mounted before it tries to pin its maps.

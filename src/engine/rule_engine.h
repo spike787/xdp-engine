@@ -66,7 +66,7 @@ struct RuleDef {
     // (is_spoofable_event_type()).
     bool spoofable = false;
     
-    // Threshold-rule options (Phase C):
+    // Threshold-rule options:
     //   group_by   what a window is kept per: src_ip (default), user,
     //              target (request path) or global (one window for all)
     //   distinct   count different values of src_ip / user / target in the
@@ -106,7 +106,7 @@ public:
     // Upper bound on sources tracked per rule (threshold windows or
     // sequence states). Past it, new sources are not tracked until the
     // sweep frees room, and tracking_overflow() counts the misses: memory
-    // stays bounded even under a flood of spoofed addresses (review F15).
+    // stays bounded even under a flood of spoofed addresses.
     static constexpr std::size_t kDefaultMaxTrackedPerRule = 200000;
 
     RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per_rule = kDefaultMaxTrackedPerRule);
@@ -127,7 +127,7 @@ private:
     std::size_t max_tracked_;
     // All times are event-time Unix milliseconds (Event::event_time_ms, or
     // the wall clock when an event has none), so windows mean the same thing
-    // live and in replay (review F21).
+    // live and in replay.
     // rule_name -> (ip -> sorted event times inside the window). A vector,
     // not a deque: thresholds are small, and an empty-ish deque costs ~600 B.
     std::unordered_map<std::string, std::unordered_map<std::string, std::vector<int64_t>>> windows_;

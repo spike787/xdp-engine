@@ -159,7 +159,7 @@ void PlaybookRunner::execute(Alert& alert) {
             alert.label = label_for(alert.src_ip);
         } else if (step == "block") {
             if (alert.action != "block") {
-                // rules.yaml says this rule only alerts (review F37).
+                // rules.yaml says this rule only alerts.
                 result = "skipped: action=" + alert.action;
                 record_action = "alert";
                 xlog::info("PLAYBOOK", alert.rule + " step=" + step + " result=" + result,
@@ -266,7 +266,7 @@ void PlaybookRunner::approve(int id) {
     }
     xlog::info("PLAYBOOK", "approved block for " + alert.src_ip, {{"ip", alert.src_ip}, {"rule", alert.rule}});
 
-    // Same length and escalation as an automatic block (review F37).
+    // Same length and escalation as an automatic block.
     int count = 0;
     int duration = alert.block_seconds;
     if (!alert.spoofable) {

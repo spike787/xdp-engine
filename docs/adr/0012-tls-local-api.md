@@ -8,8 +8,8 @@ Accepted. `bouncer-proxy`, mentioned below as a client, was removed (see [ADR-00
 `local_api.cpp` has carried this comment since it was first written:
 
 > Constant-time-ish compare to avoid the most obvious timing side channel
-> on the bearer token check. Not a substitute for TLS/mTLS (see
-> ROADMAP.md phase 3), but cheap to get right now.
+> on the bearer token check. Not a substitute for TLS/mTLS, but cheap to
+> get right now.
 
 That gap was real: every deployment so far runs `local-api` and its
 bouncers in plaintext HTTP. `THREAT_MODEL.md` already names the bearer
@@ -121,8 +121,8 @@ approach.
   code here reloads a cert without a process restart), and TLS for
   `bouncer-proxy`'s own front-facing listener (the one serving the
   protected application) — that's a different, deliberately out-of-scope
-  surface; ADR-0010 already frames `bouncer-proxy` as typically sitting
-  behind a TLS-terminating load balancer, not as a TLS terminator itself.
+  surface; `bouncer-proxy` (since removed) was meant to sit behind a
+  TLS-terminating load balancer, not to terminate TLS itself.
 
 ## Alternatives considered
 

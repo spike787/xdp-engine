@@ -37,7 +37,7 @@
 //
 // If a `ts` field (or the field named under `timestamp:`) is captured, it is
 // parsed into event_time_ms so rule windows run on the time the log line
-// says the event happened, not the time it was read (review F21).
+// says the event happened, not the time it was read.
 
 struct FieldCapture {
     std::string name;
@@ -88,7 +88,7 @@ public:
     bool parse_line(const std::string& line, ParsedLine& out, int64_t ref_ms = 0) const {
         if (line.size() > kMaxLineLength) return false;
         // RE2: linear time and no recursion, so a hostile or huge line
-        // can't make matching slow or overflow the stack (review F40).
+        // can't make matching slow or overflow the stack.
         for (const auto& p : patterns_) {
             const int ngroups = p.re->NumberOfCapturingGroups();
             std::vector<re2::StringPiece> m(static_cast<std::size_t>(ngroups) + 1);

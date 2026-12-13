@@ -2,7 +2,7 @@
 #ifndef LOG_TAILER_H
 #define LOG_TAILER_H
 
-// LogTailer follows a log file the way fail2ban / Filebeat do (review F23):
+// LogTailer follows a log file the way fail2ban / Filebeat do:
 //
 //  * Registry: with a state directory, the tailer persists (device, inode,
 //    offset) of what it has consumed. On restart it resumes from there, so
@@ -15,7 +15,7 @@
 //  * Truncation (copytruncate): the file shrinking below the offset means
 //    it was truncated; reading restarts at 0.
 //  * Only complete lines are delivered; a line still being written is held
-//    until its newline arrives (review F22).
+//    until its newline arrives.
 
 #include <dirent.h>
 #include <fcntl.h>

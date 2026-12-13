@@ -19,19 +19,3 @@ leak-*
 timeout-*
 fuzz/corpus/*/[0-9a-f]*
 testbench/logs/*.log
-
-# old build outputs from before build/ existed, if still lying around
-/engine
-/engine-cli
-/local-api
-/bouncer-xdp
-/bouncer-nft
-/engine_asan
-/test_logic
-/xdp_prog.bpf.o
-/tools/bench_flood
-/tools/replay-cli
-/tools/fuzz-*
-/tools/xdp-prog-test
-third_party/libinjection/*.o
-third_party/libinjection/libinjection.a

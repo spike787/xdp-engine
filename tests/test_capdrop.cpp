@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Unit tests for capdrop.h (ROADMAP.md Phase 3, ADR-0006).
+// Unit tests for capdrop.h (ADR-0006).
 //
 // These tests deliberately do NOT assume the test process is root, has
 // CAP_NET_ADMIN/CAP_BPF, or runs in any particular container privilege

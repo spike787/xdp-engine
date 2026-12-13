@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Shared definitions for the v2 dataset generator.
+"""Shared definitions for the dataset generator.
 
 Address space
 -------------

@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 # run_log_scenarios.sh - runs the log-replay half of the attack testbench
-# (ROADMAP.md Phase 4) through build/replay-cli, entirely in userspace -
+# through build/replay-cli, entirely in userspace -
 # no root, no kernel, no BPF/XDP, so this runs anywhere including this
 # agent's own sandbox. See testbench/lab_scenarios/ for the other half
 # (port scan, scan-then-brute, SYN flood, ICMP sweep, spoofed flood),

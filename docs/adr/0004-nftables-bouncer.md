@@ -14,7 +14,7 @@ decisions. It explicitly called this out as additive work for later:
 > additive: it reads the same `/decisions` feed and enforces by its own
 > mechanism, with no engine.cpp changes required.
 
-ROADMAP.md Phase 2 names that second bouncer. The motivation isn't "XDP
+This ADR adds that second bouncer. The motivation isn't "XDP
 is bad" - `bouncer-xdp` drops packets in the driver before the kernel even
 allocates an `sk_buff`, which `bouncer-nft` cannot match for raw packets-
 per-second throughput (see `docs/THREAT_MODEL.md`'s performance section
@@ -35,9 +35,9 @@ only advertises generic (not native) XDP but under a constrained CAP set,
 a container without the right capabilities, an older kernel - can still
 run `bouncer-nft` and get the same decisions enforced, just without the
 line-rate drop. That tradeoff (universal compatibility vs. raw pps) is
-exactly the "pluggable enforcement" claim the target architecture diagram
-in ROADMAP.md makes with its three parallel bouncer boxes, and until a
-second bouncer actually exists and is tested, that claim is unverified.
+exactly the "pluggable enforcement" claim of the architecture (ADR-0001),
+and until a second bouncer actually exists and is tested, that claim is
+unverified.
 
 ## Decision
 
@@ -123,9 +123,8 @@ optional enforcement surface rather than a required component.
 
 - A host can now run `bouncer-nft` instead of `bouncer-xdp` with zero
   changes to `engine`, `local-api`, or anything upstream of
-  `GET /decisions` - the "pluggable enforcement" claim in ROADMAP.md's
-  architecture diagram is now true for two of its three bouncer boxes,
-  not just asserted.
+  `GET /decisions` - the "pluggable enforcement" claim is now true for two
+  bouncers, not just asserted.
 - `bouncer-nft` cannot match `bouncer-xdp`'s packets-per-second ceiling:
   nftables enforcement happens later in the kernel's networking stack
   (after `sk_buff` allocation) than an XDP hook does, which is a

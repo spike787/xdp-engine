@@ -23,7 +23,7 @@ std::string this_host() {
 
 } // namespace
 
-// Exercises the Local API's data layer directly (ROADMAP.md phase 1):
+// Exercises the Local API's data layer directly:
 // decisions (what bouncers poll) and export (the CSV/JSON evidence dump).
 
 TEST(StorageDecisionsTest, ActiveBlockIsServed) {
@@ -231,7 +231,7 @@ TEST(StorageMetricsTest, SummaryReflectsEachNewRowAcrossSeparateConnections) {
     std::filesystem::remove(path);
 }
 
-// ---------------- Phase B4: integer timestamps, indexes, retention, writer ----------------
+// ---------------- integer timestamps, indexes, retention, writer ----------------
 #include <sqlite3.h>
 
 namespace {

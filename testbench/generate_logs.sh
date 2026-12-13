@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 # generate_logs.sh - synthetic log lines for the log-replay scenarios
-# (ROADMAP.md Phase 4's attack testbench). Regenerated fresh into
+# of the attack testbench. Regenerated fresh into
 # testbench/logs/ every run rather than committed, same reason engine.db
 # isn't committed - deterministic, reproducible from this script, and
 # nothing to go stale in git.
@@ -11,8 +11,7 @@
 # level events (xdp_prog.bpf.c's ringbuf), not log lines, so replay-cli
 # can't exercise them at all. See testbench/lab_scenarios/ for those -
 # they need a real interface and (for 7/9/10) must only ever run inside
-# the isolated multi-host lab, never against a real public IP, per
-# ROADMAP.md.
+# the isolated multi-host lab, never against a real public IP.
 set -e
 
 OUT_DIR="$(dirname "$0")/logs"

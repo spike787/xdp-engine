@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Phase B6: logger.h (review F39).
+// logger.h: levels, text lines and JSON lines.
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 #include <cstdio>

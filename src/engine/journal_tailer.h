@@ -2,7 +2,7 @@
 #ifndef JOURNAL_TAILER_H
 #define JOURNAL_TAILER_H
 
-// Reads sshd's records from the systemd journal (review F23/F24), for
+// Reads sshd's records from the systemd journal, for
 // systems where sshd logs only to journald (no /var/log/secure).
 //
 // It runs `journalctl --follow --output=json` filtered to the sshd

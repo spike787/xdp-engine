@@ -1,12 +1,12 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# multihost_lab.sh - Multi-Host Lab (ROADMAP.md Phase 4)
+# multihost_lab.sh - Multi-Host Lab (docs/multihost-lab.md)
 #
 # Simulates several independent hosts sharing one Local API, using Linux
 # network namespaces instead of separate physical/cloud machines. Each
 # namespace has its own, fully independent kernel network stack - its own
 # routing table, its own nftables state, and (since generic-mode XDP
-# attaches to any netdev, not just hardware NICs - see ROADMAP.md) its own
+# attaches to any netdev, not just hardware NICs) its own
 # independent XDP attachment. They are bridged together into one L2
 # network, the same way separate machines on a LAN would be.
 #

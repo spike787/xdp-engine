@@ -14,7 +14,7 @@ struct Event {
     std::string user;     // Username (if applicable, e.g., for SSH)
     int severity;         // 1 to 5 (or similar scale)
     // When it happened, Unix ms, from the log line / journald / kernel.
-    // 0 = unknown: the rule engine then uses the wall clock (review F21).
+    // 0 = unknown: the rule engine then uses the wall clock.
     int64_t event_time_ms = 0;
     // What matched, e.g. "arg id: s&1UE" (libinjection fingerprint) or
     // "path: climbs above the web root". Shown and stored with the event.

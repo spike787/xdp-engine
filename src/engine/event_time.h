@@ -5,7 +5,7 @@
 // Event time: when something happened according to the log line itself,
 // as Unix milliseconds. Rule windows are measured in event time, so a log
 // replayed offline produces the same alerts as it did live, and a backlog
-// processed in a burst doesn't look like an attack burst (review F21).
+// processed in a burst doesn't look like an attack burst.
 //
 // Formats understood:
 //   syslog     "Dec  9 17:23:01"                      (local time, no year)

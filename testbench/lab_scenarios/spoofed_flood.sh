@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # spoofed_flood.sh - scenario 10 (spoofed-source distributed flood). Run
 # from inside the 'client' namespace, against host-xdp, ISOLATED LAB ONLY -
-# never against a real public IP (ROADMAP.md). See
+# never against a real public IP. See
 # testbench/lab_scenarios/README.md.
 #
 # tools/bench_flood.c already builds raw packets with an arbitrary spoofed
@@ -10,8 +10,8 @@
 # instances in parallel, each spoofing a DIFFERENT source IP, to spread one
 # flood thin across many fake sources instead of one real one.
 #
-# THIS IS THE ONE SCENARIO EXPECTED TO PARTIALLY EVADE (ROADMAP.md says so
-# explicitly - report this honestly, it is not a bug): bouncer-xdp's
+# THIS IS THE ONE SCENARIO EXPECTED TO PARTIALLY EVADE (report this
+# honestly, it is not a bug): bouncer-xdp's
 # rate_state map is keyed per-source-IP (ADR-0008's documented scope), so a
 # flood spread across N spoofed sources needs roughly N times the total
 # packet rate before ANY single source crosses rate_state's own threshold

@@ -5,7 +5,7 @@ Accepted
 
 ## Context
 
-ROADMAP.md Phase 3 names "parser fuzzing" directly. The part of this
+The part of this
 codebase most worth fuzzing isn't hard to identify: `LogParser::parse()`
 (`log_parser.h`) runs an operator-authored `std::regex` against a raw log
 line, and anything it extracts - most notably `path`/`user_agent` for

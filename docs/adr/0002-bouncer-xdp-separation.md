@@ -6,8 +6,8 @@ Accepted
 ## Context
 
 ADR-0001 set the direction: a Local API as the source of truth for
-decisions, with separate bouncer processes enforcing them. Phase 1 landed
-the Local API and had `engine` persist decisions (`insert_decision`) — but
+decisions, with separate bouncer processes enforcing them. The first step
+landed the Local API and had `engine` persist decisions (`insert_decision`) — but
 `engine` was still the only thing that ever touched the BPF maps. In
 practice:
 

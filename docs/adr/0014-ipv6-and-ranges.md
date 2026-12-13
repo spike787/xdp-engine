@@ -1,14 +1,15 @@
 # ADR 0014: IPv6 and address ranges end to end
 
 ## Status
-Accepted. Supersedes the "known gap" in ADR-0008 and replaces ADR-0010
-(bouncer-proxy) and ADR-0013 (IPv6 blocking in bouncer-proxy).
+Accepted. Supersedes the "known gap" in ADR-0008, and removes
+`bouncer-proxy`, an HTTP reverse proxy that blocked at the application
+layer (earlier ADR-0010 and ADR-0013, deleted).
 
 ## Context
 
 ADR-0008 taught `xdp_prog.bpf.c` to parse IPv6 headers, but only for
 counting: every enforcement and detection map was keyed by a 32-bit IPv4
-address, and `bouncer-nft`'s set was typed `ipv4_addr`. ADR-0013 worked
+address, and `bouncer-nft`'s set was typed `ipv4_addr`. An earlier ADR worked
 around that by making `bouncer-proxy`, a userspace HTTP proxy, the one
 bouncer that could block IPv6. That covered one web backend, not the
 host.

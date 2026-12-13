@@ -3,7 +3,7 @@
 
 Run after finalize.py, on the same directory:
 
-    python3 testbench/dataset/v2/score.py --out ~/xdp_dataset
+    python3 testbench/dataset/score.py --out ~/xdp_dataset
 
 Two sets of alerts are scored the same way:
 
@@ -48,7 +48,7 @@ GRACE_S = 60.0
 NOT_IN_LOGS = {"port_scan", "icmp_sweep", "syn_flood", "udp_flood"}
 PREVALENCES = (0.5, 0.1, 0.01)
 
-REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
+REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
 
 def parse_iso(s):

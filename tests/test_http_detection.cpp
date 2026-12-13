@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Phase C1/C2: request decoding (http_request.h) and detection on the
+// Request decoding (http_request.h) and detection on the
 // decoded request (http_classifier.h, libinjection).
 #include <gtest/gtest.h>
 #include <unistd.h>
@@ -234,7 +234,7 @@ TEST(HttpEvents, HugeHostileLineDoesNotCrash) {
     }
 }
 
-// ---------------- Phase C3: rule options ----------------
+// ---------------- rule options ----------------
 namespace {
 std::unique_ptr<RuleEngine> engine_with(const std::string& yaml) {
     static int n = 0;
@@ -368,7 +368,7 @@ TEST(HttpAnomaly, ScoresOddRequestsNotNormalOnes) {
     EXPECT_EQ(http_anomaly_score(make_http_request("TRACE", "/", 405, "curl/8", "-")).first, 3 + 1);
 }
 
-// ---------------- Phase C6: DNS ----------------
+// ---------------- DNS ----------------
 #include "dns_events.h"
 
 TEST(DnsEvents, DnsmasqAndIsoLinesParse) {
@@ -471,7 +471,7 @@ TEST(RuleOptions, DistributedFloodCountsPerPathAcrossSources) {
     EXPECT_EQ(q, 0u);
 }
 
-// ---------------- Phase D: addresses and ranges for the kernel maps ----------------
+// ---------------- addresses and ranges for the kernel maps ----------------
 #include "addr_prefix.h"
 
 TEST(AddrPrefix, ParsesAndPrintsBothFamiliesAndRanges) {

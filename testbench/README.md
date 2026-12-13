@@ -1,9 +1,9 @@
-# Attack testbench (ROADMAP.md Phase 4)
+# Attack testbench
 
 Ten scripted attack scenarios against this project's own detection and
 enforcement, with measured results reported honestly — including the ones
-expected to partially evade detection, which ROADMAP.md calls out
-explicitly rather than letting a testbench quietly only show the wins.
+expected to partially evade detection, rather than a testbench that
+quietly only shows the wins.
 
 | # | Scenario | How it's tested | Expected result |
 |---|---|---|---|
@@ -11,11 +11,11 @@ explicitly rather than letting a testbench quietly only show the wins.
 | 2 | Credential stuffing (distributed/slow) | log replay | Detected — `SSH_CREDENTIAL_STUFFING` |
 | 3 | SQL injection | log replay | Detected — `HTTP_SQLI` |
 | 4 | Path traversal | log replay | Detected — `HTTP_TRAVERSAL` |
-| 5 | Port scan | real packets, isolated lab | **Confirmed** — `PORT_SCAN` fired (alert only since Phase C: the source can be forged) |
+| 5 | Port scan | real packets, isolated lab | **Confirmed** — `PORT_SCAN` fired (alert only: the source can be forged) |
 | 6 | Scan-then-brute correlation | real packets + log line, isolated lab | **Confirmed** — `SCAN_THEN_BRUTE` fired, offense escalated |
 | 7 | Volumetric SYN flood | real packets, isolated lab | **Confirmed** — dropped in-kernel by the per-source rate limiter, no decision ever created |
 | 8 | Web recon/scanner | log replay | Detected — `HTTP_SCANNER` |
-| 9 | ICMP sweep | real packets, isolated lab | **Confirmed** — `ICMP_SWEEP` fired (alert only since Phase C) |
+| 9 | ICMP sweep | real packets, isolated lab | **Confirmed** — `ICMP_SWEEP` fired (alert only) |
 | 10 | Spoofed-source distributed flood | real packets, isolated lab | Ran — didn't demonstrate the expected gap this time (see below) |
 
 See [docs/testbench.md](../docs/testbench.md) for the full methodology and
@@ -139,7 +139,7 @@ live `bouncer-xdp`.
 Scenarios 1/2/3/4/8 detect off parsed *log lines* (`SshDetector`/
 `HttpDetector`) — `build/replay-cli` already feeds a log file through the
 exact same `LogParser` → `HttpClassifier` → `RuleEngine` path the live
-`engine` process uses (ROADMAP.md Phase 2), so there's nothing
+`engine` process uses, so there's nothing
 kernel-specific to verify for these; a clean userspace test is just as
 good evidence here, not a lesser one.
 

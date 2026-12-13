@@ -193,7 +193,7 @@ std::unordered_map<std::string, block_record> read_enforced(int blocked_fd) {
 
 // Unix expiry -> CLOCK_MONOTONIC nanoseconds, the clock bpf_ktime_get_ns()
 // reads, so the kernel stops dropping at the right time even if nothing
-// in user space is running then (review F29). 0 stays 0 (permanent);
+// in user space is running then. 0 stays 0 (permanent);
 // an expiry already past returns 1 (expired).
 std::uint64_t unix_to_mono_ns(long long expires_unix) {
     if (expires_unix == 0) return 0;
@@ -226,7 +226,7 @@ int run_cleanup(const std::string& iface) {
         return 1;
     }
     // The program is attached through a pinned bpf_link: detach the link
-    // itself (review F30). bpf_xdp_detach() can't remove a link-based
+    // itself. bpf_xdp_detach() can't remove a link-based
     // attachment and is only the fallback for an old netlink attachment.
     int link_fd = bpf_obj_get(pin_path("link_xdp_firewall").c_str());
     if (link_fd >= 0) {

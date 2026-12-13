@@ -7,7 +7,7 @@ replay. These 5 are different: `port_scan`, `icmp_seen`, and
 kernel-side telemetry (`xdp_prog.bpf.c`'s `scan_state`/`icmp_state`/
 `rate_state` maps), so there's no way to exercise detection for them
 without a real interface and a real `engine` process consuming that
-telemetry. Per ROADMAP.md: **run these only inside the isolated multi-host
+telemetry. **Run these only inside the isolated multi-host
 lab, never against a real public IP.**
 
 This reuses `tools/multihost_lab.sh` exactly as set up for the earlier

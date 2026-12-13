@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// replay-cli - ROADMAP.md Phase 2's "replay/backtest CLI": feed a captured
+// replay-cli - replay/backtest CLI: feed a captured
 // log file through a parser (parsers/s01-parse/*.yaml) and a rules.yaml,
 // and report what would have fired, without touching XDP, Local API, or
 // anything root-privileged. See replay_core.h for the actual replay logic
