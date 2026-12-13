@@ -426,17 +426,9 @@ int main(int argc, char** argv) {
         maybe_chgrp_pins(obj);
     }
 
-    // ADR-0006: everything above this line - loading+verifying the XDP
-    // program, attaching it to the interface, and pinning the result - is
-    // the only part of bouncer-xdp's life that genuinely needs CAP_BPF and
-    // CAP_NET_ADMIN (or, on the resume path above, nothing privileged at
-    // all: open_pinned_map()/read_enforced_ips() open and walk an existing
-    // pinned *map*, which the kernel gates with ordinary bpffs file
-    // permissions, not a capability). From here on the poll loop only ever
-    // calls bpf_map_update_elem()/delete_elem() on the fd already in hand,
-    // which needs no capability either - so we drop everything now rather
-    // than carrying full root privilege for a process that polls an HTTP
-    // endpoint in a loop for the rest of its life.
+    // Loading, attaching and pinning (above) need CAP_BPF and
+    // CAP_NET_ADMIN. From here on the poll loop only updates maps through
+    // the fds already open, which needs no capability, so all are dropped.
     if (drop_target) {
         if (auto e = privdrop::drop_to(*drop_target, {}, "[bouncer-xdp]"); !e.empty()) {
             std::cerr << "[bouncer-xdp] could not switch to user " << run_as << ": " << e << "\n";

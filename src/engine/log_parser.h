@@ -79,7 +79,9 @@ public:
         }
     }
 
-    static constexpr std::size_t kMaxLineLength = 16384;
+    // nginx writes each non-printable byte as \xHH, so one request with
+    // ordinary header limits can log a line of 100 KB; this leaves room.
+    static constexpr std::size_t kMaxLineLength = kMaxLogLine;
 
     // Tries each pattern in order; on the first match fills `out`. Field
     // values are url-decoded if asked, then always passed through

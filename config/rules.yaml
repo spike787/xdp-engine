@@ -173,7 +173,8 @@
 # Anomaly scoring: each request gets points for things ordinary clients
 # almost never do (double URL encoding 3, overlong UTF-8 5, NUL byte 5,
 # backslash 2, invalid % encoding 2, unusual method 3, no User-Agent 2,
-# rejected by the server 1, query over 1 KB 1; http_events.h). One odd
+# rejected by the server 1, query over 1 KB 1, User-Agent or Referer over
+# 2 KB 3; http_events.h). One odd
 # request means little; 15 points from one source within a minute is
 # probing or evasion. Alert only.
 - name: HTTP_ANOMALY
@@ -181,6 +182,19 @@
   match_type: http_anomaly
   sum: score
   threshold: 15
+  window_seconds: 60
+  cooldown_seconds: 300
+  severity: medium
+  mitre: T1027
+  action: alert
+
+# A web log line too long to inspect (over 256 KB; ordinary requests,
+# even with every byte escaped by nginx, stay far below). Its content isn't
+# checked, so it's reported. Alert only.
+- name: HTTP_OVERSIZED
+  type: threshold
+  match_type: http_oversized
+  threshold: 1
   window_seconds: 60
   cooldown_seconds: 300
   severity: medium
@@ -283,11 +297,14 @@
   action: alert
   spoofable: true
 
+# A port scan, then a failed SSH login from the same source within 5
+# minutes. The scan can be forged "from" anyone, so this alerts and never
+# blocks (an admin's one typo after a forged scan would otherwise lock them
+# out); SSH_BRUTE_FORCE blocks the real attack.
 - name: SCAN_THEN_BRUTE
   type: sequence
   steps: [port_scan, ssh_failed]
   within_seconds: 300
-  severity: critical
+  severity: high
   mitre: [T1046, T1110]
-  action: block
-  block_seconds: 3600
+  action: alert

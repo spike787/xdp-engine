@@ -24,8 +24,9 @@ public:
 
     void process_line(const std::string& line);
 
-    static constexpr std::size_t kMaxLineBytes = 16384;
-    // Lines longer than kMaxLineBytes that were not classified.
+    static constexpr std::size_t kMaxLineBytes = kMaxLogLine;
+    // Lines longer than kMaxLineBytes: not classified, but each raises an
+    // http_oversized event for its source (rule HTTP_OVERSIZED).
     std::uint64_t oversized_dropped() const { return oversized_dropped_.load(std::memory_order_relaxed); }
 
     // Lines from a trusted proxy that don't say which client they were for.
@@ -45,17 +46,11 @@ private:
     EventCallback cb_;
     TrustedProxies trusted_;
 
-    // Envelope parsing (ip/path/user_agent extraction) moved to
-    // parsers/s01-parse/nginx-access.yaml, loaded through LogParser - see
-    // docs/adr/0003-staged-parser-pipeline.md.
+    // Splits a line into fields (parsers/s01-parse/nginx-access.yaml).
     LogParser parser_{paths::config("parsers/s01-parse/nginx-access.yaml")};
 
-    // Classification of the extracted path/user_agent against rules.yaml's
-    // http_traversal/http_sqli/http_scanner pattern lists - pulled out into
-    // HttpClassifier so replay-cli (tools/replay_cli.cpp) classifies
-    // against the exact same code path instead of a second copy of this
-    // loop. No default constructor, so it's built in HttpDetector's own
-    // constructor init list rather than here.
+    // Decides what a request is (http_classifier.h); replay-cli uses the
+    // same class. Built in the constructor, from the rules.
     HttpClassifier classifier_;
 
     // Declared LAST on purpose: members are destroyed in reverse order, so

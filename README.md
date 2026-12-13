@@ -215,6 +215,8 @@ Useful options:
   another folder.
 - `--surge-min-syn N` / `--surge-min-udp N`: the lowest total rate (per
   second, all sources) that can count as a flood from many addresses.
+- `--db-max-mb N` (default 1024): past this the oldest events, actions and
+  alerts are removed; decisions never are.
 - `--log-level debug|info|warn|error` and `--log-format text|json`. Every
   line is flushed as it's written; with `json`, stdout is one JSON object
   per line and the startup checks go to stderr.

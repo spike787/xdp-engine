@@ -49,7 +49,8 @@ nmap -Pn -sS -p 1-30 <SERVER_IP>
 
 ## 4. Multi-stage attack correlation (the "killshot")
 
-Tests the `SCAN_THEN_BRUTE` sequence correlation engine:
+Tests the `SCAN_THEN_BRUTE` sequence correlation engine (it alerts; it
+never blocks, because the scan can be forged):
 
 1. First, run a port scan: `nmap -Pn -sS -p 1-25 <SERVER_IP>`
 2. Within 5 minutes, attempt an SSH login failure: `ssh fakeuser@<SERVER_IP>`

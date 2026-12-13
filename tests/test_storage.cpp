@@ -495,3 +495,65 @@ TEST(StorageExport, PagesByIdAndLimit) {
     storage.export_events("csv", "", "", page.last_id, 10, &page);
     EXPECT_EQ(page.rows, 0);
 }
+
+// Past max_bytes the oldest history goes, whatever its age; decisions stay.
+TEST(StorageLimits, TrimsOldestHistoryToTheSizeLimit) {
+    const std::string path = tmp_path("size_cap_") + std::to_string(getpid()) + ".db";
+    std::filesystem::remove(path);
+    {
+        Storage storage(path);
+        const long long later = std::time(nullptr) + 3600;
+        storage.insert_decision({"203.0.113.9", "block", "test", "R", later, 3600, "h"});
+        for (int i = 0; i < 6000; i++) {
+            Event e;
+            e.ts_iso = evtime::to_iso(evtime::now_ms());
+            e.source = "xdp_ringbuf";
+            e.type = "port_scan";
+            e.src_ip = "198.51.100." + std::to_string(i % 250);
+            e.detail = std::string(200, 'x');
+            storage.insert_event(e);
+        }
+        storage.flush();
+        RetentionPolicy r;
+        r.max_bytes = 512 * 1024;
+        storage.set_retention(r);
+        EXPECT_GT(storage.prune(evtime::now_ms()), 0);
+        auto events = nlohmann::json::parse(storage.export_events("json", "", ""));
+        EXPECT_LT(events.size(), 6000u);
+        EXPECT_GT(events.size(), 0u);
+        // the newest rows are the ones kept
+        EXPECT_EQ(events.back()["src_ip"], "198.51.100." + std::to_string(5999 % 250));
+        EXPECT_EQ(storage.get_active_decisions().size(), 1u);
+    }
+    for (const char* suffix : {"", "-wal", "-shm"}) std::filesystem::remove(path + suffix);
+}
+
+// With less free space than min_free_bytes, events and alerts are skipped
+// and counted; actions (and decisions) are still written.
+TEST(StorageLimits, NearlyFullDiskSkipsEventsAndAlerts) {
+    const std::string path = tmp_path("low_disk_") + std::to_string(getpid()) + ".db";
+    std::filesystem::remove(path);
+    {
+        Storage storage(path);
+        RetentionPolicy r;
+        r.min_free_bytes = INT64_MAX;  // "the disk is always too full"
+        storage.set_retention(r);
+        EXPECT_TRUE(storage.low_disk());
+        Event e;
+        e.ts_iso = evtime::to_iso(evtime::now_ms());
+        e.type = "port_scan";
+        e.src_ip = "198.51.100.1";
+        storage.insert_event(e);
+        Alert a;
+        a.rule = "PORT_SCAN";
+        a.src_ip = "198.51.100.1";
+        storage.insert_alert(a);
+        EXPECT_EQ(storage.skipped_rows(), 2u);
+        EXPECT_TRUE(storage.insert_decision({"203.0.113.10", "block", "test", "R", std::time(nullptr) + 600, 600, "h"}));
+        EXPECT_EQ(storage.get_active_decisions().size(), 1u);
+        r.min_free_bytes = 0;
+        storage.set_retention(r);
+        EXPECT_FALSE(storage.low_disk());
+    }
+    for (const char* suffix : {"", "-wal", "-shm"}) std::filesystem::remove(path + suffix);
+}

@@ -22,6 +22,8 @@ const std::vector<std::string>& known_event_types() {
         "http_request",
         // http_events.h, a request with protocol/encoding oddities, scored
         "http_anomaly",
+        // http_events.h, a log line too long to inspect
+        "http_oversized",
         // dns_events.h, one per DNS query (not stored)
         "dns_query",
         // XDP ring buffer (kernel_events.cpp)
@@ -192,10 +194,11 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
             if (node["spoofable"]) {
                 r.spoofable = node["spoofable"].as<bool>();
             } else if (r.type == "sequence") {
-                // A sequence is only as forgeable as its strongest step: one
-                // handshake-backed step (e.g. ssh_failed) makes it real.
-                r.spoofable = !r.steps.empty();
-                for (const auto& step : r.steps) r.spoofable = r.spoofable && is_spoofable_event_type(step);
+                // A sequence is as forgeable as its weakest step: forge the
+                // scan "from" an admin and their next password typo would
+                // complete it.
+                r.spoofable = false;
+                for (const auto& step : r.steps) r.spoofable = r.spoofable || is_spoofable_event_type(step);
             } else {
                 r.spoofable = is_spoofable_event_type(r.match_type);
             }

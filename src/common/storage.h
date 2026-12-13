@@ -58,6 +58,14 @@ struct RetentionPolicy {
     int64_t alerts_ms = 7LL * 24 * 3600 * 1000;
     int64_t actions_ms = 7LL * 24 * 3600 * 1000;
     int64_t decisions_ms = 7LL * 24 * 3600 * 1000;
+    // The history (events, then alerts and actions, oldest first) is cut
+    // back when the data in the file passes this, whatever its age.
+    // Decisions are never removed for size.
+    int64_t max_bytes = 1024LL * 1024 * 1024;
+    // Below this much free space on the database's file system, events and
+    // alerts are no longer stored (counted in skipped_rows()); decisions and
+    // actions still are, so blocking keeps working.
+    int64_t min_free_bytes = 256LL * 1024 * 1024;
 };
 
 struct ExportPage {
@@ -95,9 +103,18 @@ public:
     // so the same process always sees its own writes.
     void flush();
     uint64_t dropped_rows() const { return dropped_.load(); }
+    // Events and alerts not stored because the disk was nearly full.
+    uint64_t skipped_rows() const { return skipped_.load(); }
+    bool low_disk() const { return low_disk_.load(); }
     uint64_t written_rows() const { return written_.load(); }
 
-    void set_retention(const RetentionPolicy& r) { std::lock_guard<std::mutex> l(db_mutex_); retention_ = r; }
+    void set_retention(const RetentionPolicy& r) {
+        {
+            std::lock_guard<std::mutex> l(db_mutex_);
+            retention_ = r;
+        }
+        check_free_space();
+    }
     // Deletes history older than the retention policy. Returns rows deleted.
     // Called by the writer thread about once a minute; public for tests.
     long long prune(int64_t now_ms);
@@ -121,8 +138,9 @@ public:
     // --- Local API support: decisions and export ---
 
     // Records a decision (block or unblock). The most recent row per IP
-    // determines whether get_active_decisions() currently serves it.
-    void insert_decision(const Decision& d);
+    // determines whether get_active_decisions() currently serves it. False
+    // if it couldn't be written (disk full, say): nothing is enforced then.
+    bool insert_decision(const Decision& d);
 
     // Returns every IP currently under an active, unexpired block decision.
     std::vector<Decision> get_active_decisions();
@@ -167,6 +185,8 @@ private:
     void writer_loop();
     void write_row_locked(const QueuedRow& row);
     long long prune_locked(int64_t now_ms);
+    long long trim_to_size_locked();
+    void check_free_space();
     std::string run_export(const std::string& sql, const std::vector<int64_t>& binds, const std::string& format,
                            ExportPage* page);
 
@@ -190,6 +210,9 @@ private:
     StmtPtr get_counters_stmt_;
 
     RetentionPolicy retention_;
+    std::string dir_;  // the database's folder, for the free-space check
+    std::atomic<uint64_t> skipped_{0};
+    std::atomic<bool> low_disk_{false};
 
     // writer thread state
     std::size_t queue_limit_;

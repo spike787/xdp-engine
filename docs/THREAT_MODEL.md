@@ -87,6 +87,18 @@ who is a member of the `xdp-engine` group.
 - **Floods can't drown the pipeline.** The kernel sends findings through a
   ring buffer with a per-CPU, per-kind budget per second; excess is
   counted, not queued.
+- **Forged traffic can't fill the disk.** The engine stores at most 60
+  forgeable kernel events per type and 30 alerts per rule built on them
+  each minute; the rest still feed the rules but aren't stored or acted
+  on, and the count is logged. The database's history is cut back, oldest
+  first, past `--db-max-mb` (1024), and below 256 MB free on its file
+  system events and alerts stop being stored while decisions still are.
+- **sshd entries from journald are checked.** Only entries journald itself
+  records as written by root processes named `sshd` or `sshd-session` are
+  read; the name a sender gives itself (`logger -t sshd`) is ignored.
+- **Web logs are inspected in full.** Lines up to 256 KB are parsed whole,
+  however much nginx's `\xHH` escaping lengthens them; longer ones raise
+  `HTTP_OVERSIZED` for their client.
 - **Expiry in two places.** Local API lists only decisions that are still
   active, and each kernel block entry also carries its expiry:
   `bouncer-xdp` removes expired entries every poll even when Local API is
@@ -110,6 +122,10 @@ who is a member of the `xdp-engine` group.
   blocks one site can draw.
 - **No encrypted-payload inspection.** TLS traffic is only seen through
   application logs.
+- **Log files can be forged by local users.** Where sshd logs to a file
+  through rsyslog, any local user can write lines in its format with
+  `logger`, and get an address blocked. Prefer journald (the default when
+  there is no `/var/log/secure`), where the sender is checked.
 - **`CAP_DAC_READ_SEARCH` is broad.** The engine can read any file. It is
   kept because auth logs are often root-only.
 - **One decision store.** Several hosts' bouncers can share one Local API

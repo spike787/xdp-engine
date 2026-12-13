@@ -231,7 +231,7 @@ inline HttpRequest make_http_request(const std::string& method, const std::strin
             if (value.find('\\') != std::string::npos) r.backslash = true;
             r.args.emplace_back(std::move(name), std::move(value));
         }
-        if (end == std::string::npos || r.args.size() >= 256) break;
+        if (end == std::string::npos) break;
         start = end + 1;
     }
     return r;

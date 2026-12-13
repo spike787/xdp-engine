@@ -98,7 +98,7 @@ int main(int argc, char** argv) {
             std::cout << "  lines matched:    " << result.lines_matched << "\n";
             if (needs_classifier) {
                 std::cout << "  lines classified: " << result.lines_classified
-                          << " (matched an http_traversal/http_sqli/http_scanner pattern)\n";
+                          << " (raised at least one web event)\n";
             }
             if (result.lines_without_time > 0) {
                 std::cout << "  lines without a parseable timestamp: " << result.lines_without_time

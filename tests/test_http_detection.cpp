@@ -140,6 +140,18 @@ TEST(HttpDetect, Log4ShellLookupsAlsoWhenHidden) {
     EXPECT_FALSE(HttpClassifier::has_jndi("price ${amount} jndi: none"));
 }
 
+// Neither a long run of harmless lookups nor a long list of arguments can
+// push a payload out of reach.
+TEST(HttpDetect, NoCountLimitsToHideBehind) {
+    std::string many;
+    for (int i = 0; i < 200; i++) many += "${a}";
+    EXPECT_TRUE(HttpClassifier::has_jndi(many + "${jndi:ldap://x/a}"));
+    std::string q = "/s?";
+    for (int i = 0; i < 400; i++) q += "a" + std::to_string(i) + "=1&";
+    q += "id=1%20UNION%20SELECT%20password%20FROM%20users--";
+    EXPECT_TRUE(has(types(q), "http_sqli"));
+}
+
 TEST(HttpDetect, Shellshock) {
     EXPECT_TRUE(has(types("/cgi-bin/status", "() { :; }; /bin/bash -c 'id'"), "http_shellshock"));
     EXPECT_TRUE(has(types("/cgi-bin/status", "Mozilla/5.0", " (){ :;}; echo x"), "http_shellshock"));

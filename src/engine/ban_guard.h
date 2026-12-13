@@ -8,11 +8,9 @@
 // bouncer-xdp's kernel-side port_scan and icmp_seen events (and the SYN
 // rate-limit events) come from bare packets: a SYN or an ICMP echo needs
 // no handshake, so the source address is whatever the sender wrote into
-// the IP header. Before this guard, one spoofed SYN scan "from" the
-// host's DNS resolver or a monitoring box was enough for PORT_SCAN to
-// block it for 300s, and a stream of spoofed scans from random sources
-// used up PlaybookRunner's global 20-blocks-per-minute cap, so real
-// blocks (SSH brute force, SQLi) were skipped while the cap was full.
+// the IP header. Blocking on them would let anyone get the host's DNS
+// resolver or monitoring box blocked with one forged scan, and use up the
+// block budget that real attacks need.
 //
 // What it does, per automatic block request:
 //   1. never-block: addresses the engine must never block automatically

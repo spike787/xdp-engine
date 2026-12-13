@@ -189,8 +189,26 @@ TEST(RuleSpoofabilityTest, ShippedRulesMarkOnlyPacketOnlySignalsSpoofable) {
     EXPECT_TRUE(spoofable.at("ICMP_SWEEP"));
     EXPECT_FALSE(spoofable.at("SSH_BRUTE_FORCE"));
     EXPECT_FALSE(spoofable.at("HTTP_SQLI"));
-    // ssh_failed needs a completed handshake, so the correlation is real.
-    EXPECT_FALSE(spoofable.at("SCAN_THEN_BRUTE"));
+    // The scan step can be forged, so the sequence can be completed by
+    // anyone's one password typo after a forged scan.
+    EXPECT_TRUE(spoofable.at("SCAN_THEN_BRUTE"));
+}
+
+// Framing: a forged scan "from" an
+// address, then one failed login from it, must not block it.
+TEST(RuleSpoofabilityTest, ForgedScanPlusOneTypoDoesNotBlock) {
+    RuleEngine engine("config/rules.yaml");
+    Event scan{"2026-12-02T00:00:00Z", "xdp", "port_scan", "10.66.0.20", "", 4};
+    Event typo{"2026-12-02T00:00:05Z", "ssh_log", "ssh_failed", "10.66.0.20", "admin", 3};
+    engine.process(scan);
+    bool sequence_fired = false;
+    for (const auto& a : engine.process(typo)) {
+        if (a.rule != "SCAN_THEN_BRUTE") continue;
+        sequence_fired = true;
+        EXPECT_TRUE(a.spoofable);
+        EXPECT_EQ(a.action, "alert");
+    }
+    EXPECT_TRUE(sequence_fired);
 }
 
 TEST(RuleSpoofabilityTest, AlertCarriesTheRuleFlag) {

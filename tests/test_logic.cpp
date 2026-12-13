@@ -115,7 +115,7 @@ TEST(RuleEngineTest, SequenceRules) {
     EXPECT_TRUE(engine.process(scan).empty());
 }
 
-// 5. HTTP pattern matching & 4096-byte line cap
+// 5. HTTP pattern matching and the line cap
 TEST(HttpDetectorTest, PatternMatchingAndCap) {
     std::string yaml_path = tmp_path("http_rules.yaml");
     std::ofstream out(yaml_path);
@@ -142,15 +142,51 @@ TEST(HttpDetectorTest, PatternMatchingAndCap) {
     ASSERT_EQ(emitted.size(), 1u);
     EXPECT_EQ(emitted[0].type, "http_sqli");
 
-    // Absurdly long line: not classified, but counted instead of silently lost.
+    // Absurdly long line: not classified, but counted and reported for its
+    // client instead of silently lost.
     emitted.clear();
     std::string huge = "10.0.0.1 - - [01/Jan/2026:00:00:00 +0000] \"GET / HTTP/1.1\" 200 1234 \"-\" \"";
     huge.append(HttpDetector::kMaxLineBytes + 1, 'A');
     huge += " UNION SELECT\"";
     EXPECT_EQ(detector.oversized_dropped(), 0u);
     detector.process_line(huge);
-    EXPECT_EQ(emitted.size(), 0u);
+    ASSERT_EQ(emitted.size(), 1u);
+    EXPECT_EQ(emitted[0].type, "http_oversized");
+    EXPECT_EQ(emitted[0].src_ip, "10.0.0.1");
     EXPECT_EQ(detector.oversized_dropped(), 1u);
+}
+
+// What nginx logs for a request with 2,500 0xFF bytes in the User-Agent and an
+// 8,000-byte Referer: an 18 KB line. The SQL injection in the query must
+// still be found, as must one placed after 2,100 escaped bytes in an
+// earlier argument.
+TEST(HttpDetectorTest, LongEscapedLinesAreStillInspected) {
+    std::string yaml_path = tmp_path("http_rules_long.yaml");
+    std::ofstream(yaml_path) << "- name: SQLI\n  type: threshold\n  threshold: 1\n  window_seconds: 60\n"
+                                "  match_type: http_sqli\n  severity: high\n  action: alert\n";
+    RuleEngine engine(yaml_path);
+    std::vector<Event> emitted;
+    HttpDetector detector(tmp_path("dummy_long.log"), engine, [&](const Event& e) { emitted.push_back(e); });
+    std::string ff;
+    for (int i = 0; i < 2500; i++) ff += "\\xFF";
+    std::string line = "10.0.0.2 - - [01/Jan/2026:00:00:00 +0000] \"GET /products?id=1%20UNION%20SELECT%20username,"
+                       "password%20FROM%20users-- HTTP/1.1\" 200 12 \"https://x.example/" +
+                       std::string(8000, 'B') + "\" \"" + ff + "\"";
+    ASSERT_GT(line.size(), 16384u);
+    detector.process_line(line);
+    bool sqli = false;
+    for (const auto& e : emitted) sqli = sqli || e.type == "http_sqli";
+    EXPECT_TRUE(sqli);
+
+    emitted.clear();
+    std::string pad;
+    for (int i = 0; i < 2100; i++) pad += "\\xFF";
+    std::string line2 = "10.0.0.3 - - [01/Jan/2026:00:00:00 +0000] \"GET /products?pad=" + pad +
+                        "&id=1%20UNION%20SELECT%20username,password%20FROM%20users-- HTTP/1.1\" 200 12 \"-\" \"curl/8\"";
+    detector.process_line(line2);
+    sqli = false;
+    for (const auto& e : emitted) sqli = sqli || e.type == "http_sqli";
+    EXPECT_TRUE(sqli);
 }
 
 int main(int argc, char **argv) {
