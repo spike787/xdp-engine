@@ -55,8 +55,7 @@ Concretely:
 - This will not reach CrowdSec/Tetragon/Suricata's scale: no community
   threat intel, no multi-year protocol coverage, no formal security
   disclosure program. The explicit goal is to implement the same
-  architectural pattern correctly at a defensible, honestly-scoped size —
-  see ROADMAP.md's "honest scope boundary".
+  architectural pattern correctly at a defensible, honestly-scoped size.
 
 ## Alternatives considered
 

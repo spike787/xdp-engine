@@ -5,7 +5,7 @@ Accepted. The "known gap" below (no IPv6 enforcement, `__u32`-keyed maps) is clo
 
 ## Context
 
-ROADMAP.md Phase 3 names "IPv6 header parsing" directly. Before this
+Before this
 change, `xdp_prog.bpf.c`'s only EtherType check was:
 
 ```c
@@ -153,8 +153,7 @@ needs the user's real hardware to confirm end to end.
   untested complexity.
 - **IPv6 enforcement in this same PR** (blocklist/allowlist/rate-limit/
   port-scan/ICMP-flood for IPv6, via new 128-bit-keyed maps). Rejected as
-  far too large for one PR, and explicitly not what ROADMAP.md's "IPv6
-  header parsing" wording asks for - see Context and Known gap.
+  far too large for one PR - see Context and Known gap.
 
 ## Known gap
 

@@ -1,4 +1,4 @@
-// capdrop.h - minimal Linux capability-drop helper (ROADMAP.md Phase 3).
+// capdrop.h - minimal Linux capability-drop helper (ADR-0006).
 //
 // Every long-running binary in this project (engine, bouncer-xdp, bouncer-nft)
 // has historically been documented as "run with sudo" (see README's old

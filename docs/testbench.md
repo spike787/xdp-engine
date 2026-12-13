@@ -1,11 +1,10 @@
-# Attack testbench (ROADMAP.md Phase 4)
+# Attack testbench
 
 `docs/testing.md` already has ad hoc, one-off commands for a person to run
 by hand against a real deployed box. This is different: `testbench/` is
 scripted and repeatable, captures a measured pass/fail per scenario
-instead of "go look at the dashboard," and — per ROADMAP.md's own
-requirement — reports the scenarios expected to partially evade detection
-honestly, rather than a testbench that quietly only demonstrates the
+instead of "go look at the dashboard," and reports the scenarios
+expected to partially evade detection honestly, rather than a testbench that quietly only demonstrates the
 wins.
 
 ## Two closed detection gaps, found while building this
@@ -133,9 +132,9 @@ sets `PRAGMA journal_mode=WAL` and a `busy_timeout` for exactly this).
 
 ### Scenario 10 — this run didn't actually demonstrate the expected gap
 
-ROADMAP.md documents `rate_state` (the kernel-side SYN rate limiter) as
-per-source-IP keyed, same as `scan_state`/`icmp_state`/`blocked_ips`/
-`allowed_ips` (ADR-0008's scope), and predicts that a flood spread thin
+`rate_state` (the kernel-side SYN rate limiter) is per-source-IP keyed,
+same as `scan_state`/`icmp_state`/`blocked_ips`/`allowed_ips` (ADR-0008's
+scope), so a flood spread thin
 across many spoofed sources should evade it by staying under each
 source's individual threshold. In this run, all 8 spoofed sources
 (`203.0.113.11`–`.18`) individually tripped `[FLOOD] SYN rate limit
@@ -148,8 +147,7 @@ for real would need either many more spoofed sources or a generator that
 can be throttled to a controlled per-source rate — `bench_flood` wasn't
 built for the latter, and spinning up dozens-to-hundreds of parallel
 instances for the former is a heavier lab change than this PR's scope.
-The gap itself is still real and still documented in ROADMAP.md; this run
-just didn't happen to exercise it.
+The gap itself is still real; this run just didn't happen to exercise it.
 
 Since then the kernel also counts SYN and UDP packets for the whole host,
 and a surge detector alerts (`TRAFFIC_SURGE`) when the total jumps well

@@ -5,7 +5,7 @@
 Run as root, with the engine already running in detect mode in another
 terminal (sudo ./testbench/run_demo.sh start --detect):
 
-    sudo python3 testbench/dataset/v2/generate.py --out ~/xdp_dataset \
+    sudo python3 testbench/dataset/generate.py --out ~/xdp_dataset \
         --rows 500000 --duration-min 75 --seed 42
 
 What happens:
@@ -35,7 +35,7 @@ from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
+REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 
 from common import DEFAULT_PORTS, ALT_PORTS  # noqa: E402
 from plan import build_plan  # noqa: E402
@@ -159,7 +159,7 @@ def tool_versions():
         pass
     g = sh(["git", "-C", REPO, "rev-parse", "HEAD"])
     v["repo_commit"] = g.stdout.strip() or "?"
-    d = sh(["git", "-C", REPO, "status", "--porcelain", "--", "testbench/dataset/v2", "config"])
+    d = sh(["git", "-C", REPO, "status", "--porcelain", "--", "testbench/dataset", "config"])
     v["repo_dirty"] = bool(d.stdout.strip())
     return v
 

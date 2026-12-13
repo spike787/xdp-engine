@@ -50,7 +50,7 @@ struct Decision {
     std::string host;          // the host whose engine decided it (every bouncer enforces every decision)
 };
 
-// Retention for the history tables (review F34/F35). Rows are pruned by
+// Retention for the history tables. Rows are pruned by
 // their integer ts_ms column, which is indexed; decisions that are still
 // being enforced are never pruned, whatever their age.
 struct RetentionPolicy {
@@ -117,7 +117,7 @@ public:
     void print_last_alerts(int limit, std::function<void(const std::string&)> out);
     void generate_report(const std::string& path);
 
-    // --- Local API support: decisions and export (see ROADMAP.md phase 1) ---
+    // --- Local API support: decisions and export ---
 
     // Records a decision (block or unblock). The most recent row per IP
     // determines whether get_active_decisions() currently serves it.
@@ -143,7 +143,7 @@ public:
     std::string export_events(const std::string& format, const std::string& since_iso, const std::string& until_iso,
                               int64_t after_id = 0, int64_t limit = 0, ExportPage* page = nullptr);
 
-    // --- Local API support: Prometheus metrics (ROADMAP.md phase 3) ---
+    // --- Local API support: Prometheus metrics ---
 
     // Gathers the plain data GET /metrics needs: the most recent packet-
     // counter row the engine's MetricsMonitor (kernel_events.cpp) wrote (see

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // prometheus_metrics.h - pure formatting of Local API's GET /metrics
-// (ROADMAP.md Phase 3: "Prometheus metrics"). Storage::get_metrics_summary()
+// (ADR-0005). Storage::get_metrics_summary()
 // gathers the plain data this takes from the shared SQLite DB;
 // format_prometheus_metrics() turns it into the Prometheus text exposition
 // format (https://prometheus.io/docs/instrumenting/exposition_formats/),

@@ -1,7 +1,7 @@
 # Local API
 
-`local-api` is the shared control plane described in [`ROADMAP.md`](ROADMAP.md)
-and [ADR-0001](adr/0001-architecture.md). It reads the same `engine.db`
+`local-api` is the shared control plane described in
+[ADR-0001](adr/0001-architecture.md). It reads the same `engine.db`
 SQLite file `engine` writes to and exposes it over HTTP, so that bouncers,
 dashboards, and external tooling all have one place to read decisions and
 telemetry from, instead of touching the database directly.

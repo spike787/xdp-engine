@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Phase B3: tailer registry / rotation (review F23) and journald input (F23/F24).
+// Tailer registry, log rotation and journald input.
 #include <gtest/gtest.h>
 #include <sys/stat.h>
 #include <unistd.h>

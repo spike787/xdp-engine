@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
-// Phase B5: rules.yaml/playbooks.yaml say what the engine does (review F37)
-// and a bad config fails at load with every problem listed (F38).
+// rules.yaml/playbooks.yaml say what the engine does
+// and a bad config fails at load with every problem listed.
 #include <gtest/gtest.h>
 #include <unistd.h>
 #include <fstream>
 #include <memory>
-#include "config_check.h"
+#include "check_config.h"
 #include "log_parser.h"
 #include "playbook_runner.h"
 #include "rule_engine.h"
@@ -66,7 +66,7 @@ Alert alert_for(const std::string& rule, const std::string& action, int block_se
 }
 }  // namespace
 
-// ---------- F37: config truth ----------
+// ---------- config truth ----------
 TEST(ConfigTruth, LadderStartsAtTheRulesBlockSeconds) {
     Runner r("SSH:\n  - step: block\n  - step: record\n");
     for (int i = 0; i < 3; i++) {
@@ -106,7 +106,7 @@ TEST(ConfigTruth, ApprovedBlockUsesTheLadderAndCountsTheOffense) {
     EXPECT_EQ(r.offenses, 2);
 }
 
-// ---------- F38: validation ----------
+// ---------- validation ----------
 TEST(ConfigValidation, RepoConfigIsClean) {
     RuleEngine rules("config/rules.yaml");
     PlaybookRunner pb("config/playbooks.yaml", "/dev/null", "/dev/null", nullptr, nullptr, nullptr, nullptr, nullptr);

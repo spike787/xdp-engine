@@ -1,132 +1,179 @@
-# Real-traffic detection-evaluation dataset
+# Dataset generator: labeled connections from local traffic
 
-> **Newer generator:** `v2/` builds a much larger dataset (default 500,000
-> rows) with one row per real connection measured from captured packets,
-> incident-level labels (`incident_id`, `attack_variant`), hard negatives,
-> and live-engine scoring. See [`v2/README.md`](v2/README.md). This page
-> documents the original pipeline.
+Generates a large labeled dataset (default 500,000 rows, about 140 MB of
+CSV) entirely on your own machine. Every row is one real network
+connection that actually happened on the machine while the generator ran,
+measured from captured packets. Nothing is synthesized or written by hand:
+the SSH, HTTP, DNS and NTP servers are real servers, the clients are real
+clients, the scans are run by real `nmap`, and the floods are real
+packets.
 
-Replaces `synthetic_network_attack_logs.csv` (AI-generated, 100 rows, no
-real system behind it) with a real, labeled, flow-level dataset generated
-by actually running real traffic against real services and the real
-xdp-engine detection code - then reporting real precision/recall/F1 per
-attack category, not a demo that just "worked once."
+Each run produces evidence of how it was made: the full packet capture,
+the server logs the engine read, every client's own record of every
+connection, the seeded plan, and a `manifest.json` with the SHA-256 of
+every file and of the generator source.
 
-No new detection logic was added anywhere in this pipeline. Every number
-comes from replaying real traffic through `rule_engine.cpp` + `rules.yaml`
-(via `build/replay-cli`, already in this repo) or from the real kernel
-XDP hook on real hardware - exactly the engine that already exists.
-
-## What's real and what isn't
-
-Every generator here drives a REAL protocol exchange: a real paramiko
-SSH server/client pair, a real local HTTP server/client pair, real raw
-DNS packets over a real UDP socket, and (for the network layer) the
-project's own already-proven-real `nmap`/`hping3`/`bench_flood`
-scenarios. Every measured column (bytes, packet counts, timing, status
-codes, ports) comes from something a generator actually observed on a
-real socket or a real tool actually reported - never a guessed or
-invented number. Where a column genuinely isn't measurable for a given
-protocol, it's left as `-` (matching the sample CSV's own convention),
-not filled with a fabricated value.
-
-## Pipeline
+## What runs where
 
 ```
-ssh_lab.py   --out-dir OUT  -> OUT/ssh_auth.log,  OUT/ssh_ground_truth.csv
-http_lab.py  --out-dir OUT  -> OUT/http_access.log, OUT/http_ground_truth.csv
-dns_lab.py   --out-dir OUT  -> OUT/dns_ground_truth.csv  (no detector to replay - see below)
-
-replay_and_score.py --dataset-dir OUT --repo-root <repo>
-    -> replays ssh_auth.log / http_access.log through build/replay-cli
-       (the real rule_engine.cpp + rules.yaml)
-    -> OUT/combined_dataset.csv   (final labeled dataset, sample's schema)
-    -> OUT/metrics_report.md      (precision/recall/F1 per category)
+ terminal 1:  engine (detect mode)  <-- tails the SSH/HTTP logs, XDP on lo
+ terminal 2:  generate.py
+                ├─ servers: SSH 203.0.113.10, HTTP .20, DNS .30, NTP .40
+                ├─ workers: http / ssh / dns / net clients (benign + attacks)
+                ├─ capture: every packet on lo, before the XDP hook
+                └─ finalize: flows + labels + engine alerts -> dataset.csv
 ```
 
-The network-layer categories (`port_scan`, `volumetric_syn_flood`,
-`udp_flood`, `icmp_sweep`) need real root + a live XDP hook, so they're
-a separate script that must run on real hardware - see below.
+Everything runs over the loopback interface. Two local routes make
+`198.18.0.0/15` (clients) and `203.0.113.0/24` (servers) local on `lo`
+for the duration of the run and are removed at the end. Both ranges are
+reserved for testing/documentation, so nothing reaches a real network.
 
-## Running the part that works anywhere (no root needed)
+## Laptop commands
 
-```
-cd testbench/dataset
-python3 ssh_lab.py  --out-dir /tmp/dataset_run --port 2222 \
-    --benign 2500 --brute-force 2500 --cred-stuffing 2500
-python3 http_lab.py --out-dir /tmp/dataset_run --port 8080 \
-    --benign 2500 --sqli 1250 --traversal 1250 --xss 1250 --flood 1250 --scanner 1250
-python3 dns_lab.py  --out-dir /tmp/dataset_run --port 5353 \
-    --benign 2500 --tunneling 2500
+Install the tools once:
 
-python3 replay_and_score.py --dataset-dir /tmp/dataset_run --repo-root "$(cd ../.. && pwd)" \
-    --out-csv /tmp/dataset_run/combined_dataset.csv \
-    --out-report /tmp/dataset_run/metrics_report.md
+```bash
+sudo dnf install -y nmap tcpdump python3-paramiko ethtool iproute-tc kernel-modules-extra
 ```
 
-Validated timing (this sandbox, no special hardware): ~900 real SSH
-sessions/70s, ~1050 real HTTP requests/26s, ~1000 real DNS queries/22s -
-so the counts above (about 17,500 rows) take roughly 20-25 minutes
-total. Scale the `--benign`/etc. counts up or down to hit whatever total
-you're aiming for; nothing here requires root except adding the
-loopback aliases some categories use for distinct spoofed source IPs
-(`ip addr add` - if that's not permitted without sudo on your system,
-run the whole thing with `sudo`).
+`kernel-modules-extra` provides `netem` (latency/jitter/loss). If dnf
+installs it for a newer kernel than the one you are running, reboot once.
+Without it the generator still runs, just without added latency, and says so.
 
-## Running the network-layer part (needs your real hardware)
+Terminal 1, start the engine in detect mode (it alerts and records what it
+would block, but does not block, so attacks are not cut short):
 
-With `testbench/run_demo.sh start` already running (real XDP attached,
-same as every other testbench scenario):
-
-```
-sudo testbench/dataset/network_lab.sh /tmp/dataset_run <iface> \
-    500 500 500 500   # port_scan, syn_flood, udp_flood, icmp_sweep counts
+```bash
+cd ~/xdp-engine
+make all
+sudo ./testbench/run_demo.sh stop
+sudo ./testbench/run_demo.sh start --detect
 ```
 
-Each count is a number of independent real instances (a real nmap scan,
-a real 2-second flood burst, a real ping sweep), not a packet count -
-a few hundred of each is an honest, affordable scale for one laptop in
-one sitting (a few seconds each). It writes
-`/tmp/dataset_run/network_ground_truth.csv`. Then redo the merge with
-it included:
+Terminal 2, a short test run first (about 3 minutes):
 
-```
-python3 replay_and_score.py --dataset-dir /tmp/dataset_run --repo-root "$(cd ../.. && pwd)" \
-    --network-csv /tmp/dataset_run/network_ground_truth.csv \
-    --out-csv /tmp/dataset_run/combined_dataset.csv \
-    --out-report /tmp/dataset_run/metrics_report.md
+```bash
+cd ~/xdp-engine
+sudo python3 testbench/dataset/generate.py --out ~/xdp_dataset_test --rows 5000 --duration-min 3 --seed 1
 ```
 
-This is the one part I (Claude) couldn't test myself - no root/XDP in
-this sandbox - so if anything in `network_lab.sh` needs adjusting once
-you actually run it, paste the output back same as every other
-real-hardware scenario in this project.
+Then the full run (about 75 minutes of traffic plus a few minutes to build
+the dataset):
 
-## Expected, honest findings (not bugs)
+```bash
+sudo python3 testbench/dataset/generate.py --out ~/xdp_dataset --rows 500000 --duration-min 75 --seed 42
+```
 
-Validated in this sandbox at ~3,000 rows: 100% precision (zero false
-positives on benign traffic), and 100% recall on `ssh_brute_force`,
-`sql_injection`, `path_traversal`, `web_recon`. Zero recall - correctly
-- on:
+When it finishes, stop the engine with Ctrl+C in terminal 1 and run
+`sudo ./testbench/run_demo.sh stop`.
 
-- `credential_stuffing` - SSH_BRUTE_FORCE's threshold is per-source-IP;
-  staying under it across many IPs is the documented gap this project
-  already reports for scenario 2.
-- `xss_attack` - no rule in `rules.yaml` checks for XSS payloads at all.
-- `dns_tunneling` - there is no DNS detector anywhere in this project.
-- `http_flood` - no HTTP-request-rate rule exists; only bouncer-xdp's
-  kernel packet-rate limiter, which real-paced application-layer
-  requests may not cross.
+Then score it by incident (live engine alerts, plus a replay of the
+run's own logs through `build/replay-cli`):
 
-Report these the same way the rest of this project already reports
-scenario 2 and scenario 10's gaps: honestly, as known scope, not
-hidden or explained away.
+```bash
+python3 testbench/dataset/score.py --out ~/xdp_dataset
+```
 
-## One addition beyond the original 10 categories
+This writes `score_report.md` and `score.json`: incident recall per
+attack type and variant, time to detect, alert precision over alerts,
+false alarms per benign source per day, and the precision you'd get if
+50%, 10% or 1% of sources were hostile. It also compares live and replay
+alerts for the rules that read logs; they should match exactly, and every
+difference is listed. Ground truth comes only from the generator, never
+from the engine. `finalize.py` saves this run's alerts as
+`engine_alerts.csv` / `engine_actions.csv`, so scoring doesn't need
+`engine.db` later.
 
-`web_recon` (HTTP requests using known scanner-tool user agents,
-exercising the real `HTTP_SCANNER` rule) was added since it's a real,
-existing detector this project has that the sample CSV never exercised.
-`benign` traffic was added across all three generators since
-precision/false-positive rate cannot be computed without real negative
-examples - the sample CSV had none at all.
+Options: `--attack-ratio` (default 0.20), `--seed` (same seed gives the same
+plan), `--no-engine` (generate without detection), `--skip-finalize`.
+`finalize.py --out DIR` can be re-run on a finished directory at any time.
+
+## Output files
+
+| file | what it is |
+|---|---|
+| `dataset.csv` | the dataset, one row per connection |
+| `incidents.csv` | one row per attack incident: variant, size, time span, detected or not, latency, rules |
+| `metrics_report.md` | composition, detection per attack type and variant, false alarms per benign scenario |
+| `score_report.md`, `score.json` | from `score.py`: incident-based scores for live and replay, and live-vs-replay differences |
+| `engine_alerts.csv`, `engine_actions.csv` | the engine's alerts and block decisions during the run |
+| `manifest.json` | SHA-256 of every file and of the generator source, tool versions, kernel, git commit |
+| `plan.json` | the seeded plan: every incident, its variant, size, start time and source addresses |
+| `run_info.json` | when and where it ran, ports, engine mode, capture statistics |
+| `capture.pcap.gz` | every packet of the run (Wireshark opens it directly; or `zcat capture.pcap.gz \| tcpdump -r -`) |
+| `sessions_*.csv`, `windows_*.csv` | each client's own record of what it did |
+| `ssh_auth.log`, `http_access.log`, `dns_queries.log` | the server logs (the engine read the first two live) |
+
+## Columns
+
+The first 39 columns match the earlier 50k dataset. Two are new:
+`incident_id` (which attack incident the row belongs to; `-` for benign)
+and `attack_variant` (the technique, for example `boolean_blind` or
+`fin_scan`; for benign rows, the benign scenario such as `normal_browsing`
+or `password_typo`).
+
+Direction: `src_*` is whoever started the connection. `bytes_out` /
+`packets_out` = sent by the source; `*_in` = sent back to it. Bytes are IP
+packet lengths. `conn_state` follows Zeek's naming: `SF` normal, `S0` no
+answer (often: the firewall dropped it), `REJ` refused / port closed,
+`REJ_NOSYN` a FIN/XMAS/NULL probe answered with a reset, `RSTO`/`RSTR`
+reset by source/destination, `S1` established but not closed, `OTH` other.
+
+`firewall_action` is what the live engine did, not ground truth: `BLOCK`
+(it decided to block this source), `ALERT` (alert, no block), `ALLOW`.
+
+## Composition and why
+
+* **80% benign, 20% attack**, by rows. Real traffic is mostly benign;
+  CICIDS2017, a widely used IDS benchmark, is about 80% benign by flow. A
+  50/50 split overstates precision because there is less benign traffic
+  to raise false alarms on.
+* **Benign by service**: HTTP 62%, DNS 28%, SSH 6%, other 4% (monitoring
+  pings, NTP, clients misconfigured to hit a closed port).
+* **Attacks**, 20% of rows: web (SQL injection, path traversal, XSS) 25%,
+  web recon 15%, HTTP flood 12%, port scans 12%, SSH brute force 9%,
+  credential stuffing 6%, DNS tunnelling 8%, SYN flood 7%, UDP flood 3%,
+  ICMP sweeps 2%, scan-then-brute 1%.
+* **Incidents, not just rows.** A 3000-connection flood is one incident.
+  `incidents.csv` and the report score detection per incident, so big
+  attacks don't dominate the numbers.
+* **Variants include evasions the current rules miss** (boolean-blind and
+  comment-obfuscated SQLi, double-encoded traversal, FIN/XMAS/NULL scans,
+  low-and-slow brute force, distributed credential stuffing, randomly
+  spoofed floods). The report shows recall per variant so the gaps are
+  visible instead of hidden.
+* **Hard negatives** in the benign traffic: searches containing SQL words
+  ("credit union select savings"), a login redirect with `../`, users who
+  mistype their password, an office NAT where many people share one
+  address, monitoring that pings on a schedule. These are the realistic
+  sources of false alarms.
+* **Attacks overlap benign traffic in time.** Benign traffic runs for the
+  whole run with a gently varying rate; incidents start at seeded random
+  times, so rows are not grouped by label.
+* **Addresses don't give the label away.** Benign users and attackers come
+  from the same address pool at random. Each attacker address is used by
+  one incident only, so detections can be attributed without doubt.
+
+## Using it for machine learning
+
+Drop identifiers before training: `flow_id`, `incident_id`, `timestamp`,
+`src_ip`, `dst_ip`, `src_port`, and `firewall_action` (the engine's output,
+not ground truth). Split train/test by `incident_id`, never by row. For a
+held-out test set, run the generator again with a different `--seed`
+(different incident times, sizes, payload choices and addresses).
+
+## Known limits
+
+* All traffic shares one host. During a run, loopback is given a 1500-byte
+  MTU with segmentation offload off (real packet sizes and counts) and,
+  with `netem`, internet-like latency, jitter and some loss per client
+  group (home ~40 ms, mobile ~120 ms with 0.5% loss, far ~240 ms, nearby
+  ~4 ms round trip). Everything is restored when the run ends. It is still
+  one machine: no routers, NAT or middleboxes in between.
+* HTTP clients send one request per connection (no keep-alive), so every
+  HTTP request is its own row.
+* The SSH server is paramiko, not OpenSSH; the protocol exchange is real,
+  but packet sizes differ slightly from an OpenSSH server.
+* Think times between a user's page views are compressed so the run fits
+  in about an hour.

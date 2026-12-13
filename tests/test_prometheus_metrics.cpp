@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Unit tests for Local API's GET /metrics formatter (ROADMAP.md phase 3).
+// Unit tests for Local API's GET /metrics formatter (ADR-0005).
 // format_prometheus_metrics() is pure - plain struct in, string out - so
 // this exercises it directly against canned MetricsSummary values, no
 // SQLite or HTTP server involved, the same pattern bouncer_diff.h and

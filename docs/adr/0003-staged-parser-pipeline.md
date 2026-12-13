@@ -7,12 +7,12 @@ Accepted
 
 ADR 0001 named one of the original engine's architectural gaps as:
 "Detection content (regex patterns, thresholds) is hardcoded in C++, so
-adding a new log format means a rebuild, not a config change." ROADMAP.md
-Phase 2 ("detection content as data") is the item that actually closes
-that gap, for the piece of detection content that was still hardcoded.
+adding a new log format means a rebuild, not a config change." Moving
+detection content into data closes that gap, for the piece of detection
+content that was still hardcoded.
 
 Looking at what was actually hardcoded in C++ versus already config-driven
-going into Phase 2:
+before this change:
 
 - **Already data, not code**: the attack-signature pattern lists
   (`http_traversal`/`http_sqli`/`http_scanner`'s regex patterns,
@@ -86,7 +86,7 @@ against `rules.yaml`'s pattern lists and call `emit(type)`) is unchanged.
 
 - **Full CrowdSec-style grammar** (grok patterns, an `expr`-language filter
   per node, a `statics` block for arbitrary field assignment, hot-reload).
-  Rejected for scope, per ROADMAP.md's "honest scope boundary": this
+  Rejected for scope: this
   project's parsers only ever need "does this regex match, and if so what
   are these N named groups" - building a general expression language to
   express that would be solving a much bigger problem than the one this
@@ -99,8 +99,8 @@ against `rules.yaml`'s pattern lists and call `emit(type)`) is unchanged.
   sources of truth for the same `http_sqli`/`http_traversal`/
   `http_scanner` pattern lists, with the attendant risk of them drifting
   apart.
-- **A generic `s02-enrich` YAML stage** for the "enrich" word in ROADMAP's
-  "raw/parse/enrich" phrasing. Not added in this pass: `PlaybookRunner`'s
+- **A generic `s02-enrich` YAML stage**, the "enrich" in a
+  "raw/parse/enrich" pipeline. Not added in this pass: `PlaybookRunner`'s
   existing `enrich` playbook step (labeling an IP from `known_ips.txt`)
   already satisfies the spirit of a config-driven enrichment step for
   what this project currently needs. A dedicated enrichment YAML stage is

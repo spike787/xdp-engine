@@ -86,7 +86,7 @@ struct surge_counter {
     struct addr16 last_udp_src;
 };
 
-/* Per-CPU, per-reason budget for ring-buffer events (review F27): at most
+/* Per-CPU, per-reason budget for ring-buffer events: at most
  * EVENT_BUDGET_PER_SEC events of one reason per CPU per second, so a flood
  * of one kind can't crowd the others out of the ring buffer. What's held
  * back, and what the ring buffer had no room for, is counted. */

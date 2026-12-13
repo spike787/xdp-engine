@@ -5,8 +5,8 @@
 // logic, including the verdict it returns and which proto_stats/stats
 // counters it bumps, *without* attaching to a real network interface.
 //
-// This matters specifically for ADR-0008 (ROADMAP.md "IPv6 header
-// parsing"): every prior change to xdp_prog.bpf.c in this project's
+// This matters specifically for ADR-0008 (IPv6 header parsing): every
+// prior change to xdp_prog.bpf.c in this project's
 // history (ADR-0002, the SYN rate limiter, the port-scan detector) could
 // only be verified by loading the verifier's static proof that the
 // program is safe (`make all` building it, or bouncer-xdp loading it) -
@@ -463,7 +463,7 @@ int main() {
     struct ring_buffer* rb = ring_buffer__new(events_fd, on_event, &sink, nullptr);
     auto drain = [&]() { sink = EventSink{}; ring_buffer__consume(rb); };
 
-    // --- F01: limits map unset (all-zero ARRAY) must NOT drop every SYN ---
+    // --- limits map unset (all-zero ARRAY) must NOT drop every SYN ---
     {
         PktOpts o; o.src = "198.51.100.1";
         check(run(prog_fd, make_pkt(o)) == kXdpPass, "SYN with limits unset (0): first SYN passes (default limit applies)");
@@ -484,7 +484,7 @@ int main() {
         bpf_map_update_elem(limits_fd, &zero, &lim, BPF_ANY); // back to "unset"
     }
 
-    // --- F17: blocklist must apply to VLAN-tagged frames too ---
+    // --- blocklist must apply to VLAN-tagged frames too ---
     {
         lpm_key k = pk("198.51.100.3");
         block_record rec{};
@@ -499,7 +499,7 @@ int main() {
         check(run(prog_fd, make_pkt(v1)) == kXdpPass, "unblocked source, 802.1Q tagged: XDP_PASS");
     }
 
-    // --- F28: non-first fragments are payload, never parsed as TCP ---
+    // --- non-first fragments are payload, never parsed as TCP ---
     {
         std::uint32_t zero = 0, lim = 1;
         bpf_map_update_elem(limits_fd, &zero, &lim, BPF_ANY);
@@ -681,7 +681,7 @@ int main() {
         bpf_map_update_elem(limits_fd, &zero, &unset, BPF_ANY);
     }
 
-    // --- SYN limit is a sliding window: a full previous second still counts (F26) ---
+    // --- SYN limit is a sliding window: a full previous second still counts ---
     {
         int rate_fd = bpf_object__find_map_fd_by_name(obj, "rate_state");
         std::uint32_t zero = 0, lim = 50, unset = 0;
@@ -757,7 +757,7 @@ int main() {
         check(run(prog_fd, make_pkt(in)) == kXdpPass, "range unblocked: passes again");
     }
 
-    // --- kernel-side expiry backstop (F29) ---
+    // --- kernel-side expiry backstop ---
     {
         lpm_key k = pk("198.51.104.1");
         block_record expired{};
@@ -772,7 +772,7 @@ int main() {
         bpf_map_delete_elem(blocked_fd, &k);
     }
 
-    // --- drops from a blocked source: counted in steps, reported sparingly (F72) ---
+    // --- drops from a blocked source: counted in steps, reported sparingly ---
     {
         lpm_key k = pk("198.51.104.9");
         block_record rec{};
@@ -855,7 +855,7 @@ int main() {
         check(sink.by_reason[REASON_UDPFLOOD] == 1, "IPv6 UDP flood from one /64: one event");
     }
 
-    // --- event budget (F27): one kind can't take the whole ring buffer ---
+    // --- event budget: one kind can't take the whole ring buffer ---
     {
         int budget_fd = bpf_object__find_map_fd_by_name(obj, "event_budget");
         drain();

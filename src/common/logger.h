@@ -3,7 +3,7 @@
 #define XDP_ENGINE_LOGGER_H
 
 // One log line per call, written and flushed whole, so output reaches
-// journald or a redirected file right away (review F39). Levels filter
+// journald or a redirected file right away. Levels filter
 // noise; --log-format json gives one JSON object per line for log shippers.
 //
 //   xlog::info("BLOCKED", "203.0.113.9 ttl=600s", {{"ip", "203.0.113.9"}, {"ttl", "600"}});

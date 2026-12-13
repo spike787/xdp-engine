@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Local API: the shared control plane described in ROADMAP.md phase 1.
+// Local API: the shared control plane (docs/adr/0001-architecture.md).
 //
 // Bouncers (currently: bouncer-xdp, see docs/adr/0002-bouncer-xdp-separation.md;
 // later: standalone nftables/proxy bouncers) poll GET /decisions to learn
@@ -340,7 +340,7 @@ int main(int argc, char** argv) {
         res.set_content(body, content_type);
     });
 
-    // ROADMAP.md phase 3: Prometheus metrics. Auth-gated the same as
+    // Prometheus metrics. Auth-gated the same as
     // /decisions and /export - a scrape config authenticates with
     // `authorization: {credentials: "<token>"}`, the standard way
     // Prometheus sends a static bearer token.

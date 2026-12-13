@@ -54,9 +54,7 @@ Detection decides, `local-api` records and serves the decision, and
 whichever bouncer you run enforces it — the three are independent
 processes communicating only through that API. See
 [`ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the component-level breakdown,
-[`THREAT_MODEL.md`](docs/THREAT_MODEL.md) for trust boundaries and assumptions,
-and [`ROADMAP.md`](docs/ROADMAP.md) for where this project is headed next
-(multi-host deployments sharing one Local API).
+and [`THREAT_MODEL.md`](docs/THREAT_MODEL.md) for trust boundaries and assumptions.
 
 ## Repository layout
 
@@ -311,12 +309,11 @@ under [`docs/`](docs/):
 - [Enforcement (bouncers)](docs/enforcement.md) — bouncer-xdp, bouncer-nft, privileges and the services
 - [Detection internals](docs/detection.md) — the kernel detectors, the parser pipeline, rules, replay-cli, parser fuzzing
 - [Testing & attack simulation lab](docs/testing.md) — commands to exercise every detection path, plus the 1-2M drops/sec benchmark
-- [Attack testbench](docs/testbench.md) — ROADMAP.md Phase 4's 10 scripted scenarios with measured, honestly-reported results (`testbench/`)
+- [Attack testbench](docs/testbench.md) — 10 scripted attack scenarios with measured results (`testbench/`)
 - [Multi-host lab](docs/multihost-lab.md) — proving one shared Local API driving several independently-enforcing bouncers across real namespace/network boundaries
 - [Troubleshooting & FAQ](docs/troubleshooting.md)
 - [Architecture decision records](docs/adr/) — the reasoning behind each major design choice, numbered in order
 - [`ARCHITECTURE.md`](docs/ARCHITECTURE.md) and [`THREAT_MODEL.md`](docs/THREAT_MODEL.md) — component breakdown and trust boundaries
-- [`ROADMAP.md`](docs/ROADMAP.md) — project direction and phase status
 
 ## License
 

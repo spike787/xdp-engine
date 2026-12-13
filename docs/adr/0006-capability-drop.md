@@ -14,8 +14,8 @@ meant each of these processes ran as full root - with every capability,
 including ones they never use (`CAP_SYS_ADMIN`, `CAP_DAC_OVERRIDE`, etc.) -
 for their entire lifetime, including the part of that lifetime spent parsing
 untrusted log lines, running YAML-defined rules, and talking to an HTTP
-endpoint in a loop. ROADMAP.md's Phase 3 names this directly: "capability
-drop instead of root."
+endpoint in a loop. None of that needs root once set up: drop the
+capabilities instead.
 
 Rather than assume what each binary actually needs, every claim below was
 checked against a real, running kernel (this sandbox's `6.18.44`, which -

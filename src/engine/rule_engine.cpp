@@ -42,7 +42,7 @@ bool is_known_event_type(const std::string& t) {
 RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per_rule)
     : max_tracked_(max_tracked_per_rule ? max_tracked_per_rule : kDefaultMaxTrackedPerRule) {
     // Every problem in the file is collected and reported together, so one
-    // run of `engine --check-config` shows all of them (review F38).
+    // run of `engine --check-config` shows all of them.
     YAML::Node config;
     try {
         config = YAML::LoadFile(yaml_path);
@@ -258,11 +258,11 @@ std::vector<Alert> RuleEngine::process(const Event& e) {
     // Strict IP validation
     if (!is_valid_ip(e.src_ip)) return generated_alerts;
 
-    // Event time (review F21): when the log line / kernel says it happened.
+    // Event time: when the log line / kernel says it happened.
     const int64_t t = e.event_time_ms > 0 ? e.event_time_ms : evtime::now_ms();
     if (t > watermark_ms_) watermark_ms_ = t;
 
-    // Periodic eviction keeps memory bounded (review F15): every 4096
+    // Periodic eviction keeps memory bounded: every 4096
     // events or every 10 s of event time, whichever comes first.
     if (++since_sweep_ >= 4096 || watermark_ms_ - last_sweep_ms_ >= 10000) sweep_locked(watermark_ms_);
 
@@ -377,7 +377,7 @@ std::vector<Alert> RuleEngine::process(const Event& e) {
             }
             if (it == ip_map.end()) {
                 // Only a step-0 match creates state; any other event from an
-                // unknown source costs nothing (review F15).
+                // unknown source costs nothing.
                 if (rule.steps[0] != e.type) continue;
                 if (ip_map.size() >= max_tracked_) {
                     sweep_locked(watermark_ms_);

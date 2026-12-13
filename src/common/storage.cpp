@@ -207,13 +207,13 @@ void Storage::exec_schema() {
     // Attempt to add label column for backwards compatibility
     sqlite3_exec(db_.get(), "ALTER TABLE alerts ADD COLUMN label TEXT", nullptr, nullptr, nullptr);
     sqlite3_exec(db_.get(), "ALTER TABLE metrics ADD COLUMN syn_limit INTEGER DEFAULT 200", nullptr, nullptr, nullptr);
-    // Added for the Local API / multi-host export (ROADMAP.md phase 1); default
+    // Which host raised the alert, for multi-host export; the default
     // keeps existing single-host rows meaningful without a backfill.
     sqlite3_exec(db_.get(), "ALTER TABLE alerts ADD COLUMN host TEXT DEFAULT 'local'", nullptr, nullptr, nullptr);
     sqlite3_exec(db_.get(), "ALTER TABLE events ADD COLUMN host TEXT DEFAULT 'local'", nullptr, nullptr, nullptr);
 }
 
-// Schema v2 (review F34/F35): every history table gets an integer ts_ms
+// Schema v2: every history table gets an integer ts_ms
 // (Unix ms, UTC) next to the human-readable ts text, backfilled from ts for
 // existing rows, plus the indexes the dashboard, the Local API and pruning
 // query by. The ts text column stays so existing readers keep working.

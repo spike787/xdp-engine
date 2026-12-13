@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# port_scan.sh - scenario 5 (port scan) traffic generator, ROADMAP.md
-# Phase 4's attack testbench. Run from inside the 'client' namespace of
+# port_scan.sh - scenario 5 (port scan) traffic generator for the attack
+# testbench. Run from inside the 'client' namespace of
 # tools/multihost_lab.sh against host-xdp - see testbench/lab_scenarios/README.md
 # for the full walkthrough (this script only generates the traffic; it
 # doesn't check the result, since that requires engine-cli running

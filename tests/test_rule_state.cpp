@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Phase B: event time (F21), bounded state (F15), broader SSH parsing (F24).
+// Event time, bounded rule state, and SSH parser coverage.
 #include <gtest/gtest.h>
 #include <cstdio>
 #include <fstream>
@@ -15,7 +15,7 @@ namespace {
 
 std::string write_rules(const std::string& body) {
     static int n = 0;
-    std::string path = tmp_path("test_phase_b_rules_") + std::to_string(getpid()) + "_" + std::to_string(n++) + ".yaml";
+    std::string path = tmp_path("test_rule_state_rules_") + std::to_string(getpid()) + "_" + std::to_string(n++) + ".yaml";
     std::ofstream(path) << body;
     return path;
 }
@@ -81,7 +81,7 @@ TEST(EventTime, SyslogUsesLocalTimeAndInfersYear) {
     EXPECT_EQ(evtime::parse("2026-12-09T17:54:18Z"), T0);
 }
 
-// ---------------- SSH parser coverage (F24) ----------------
+// ---------------- SSH parser coverage ----------------
 struct SshCase { const char* line; const char* type; const char* ip; const char* user; };
 
 TEST(SshParserCoverage, RecognisesEveryRelevantSshdLine) {
@@ -121,7 +121,7 @@ TEST(ParserTime, NginxLineCarriesEventTime) {
     EXPECT_EQ(r.fields["target"], "/x");
 }
 
-// ---------------- event-time windows (F21) ----------------
+// ---------------- event-time windows ----------------
 TEST(EventTimeWindows, SlowAttemptsDoNotFireEvenIfProcessedInstantly) {
     RuleEngine re(write_rules(kBrute));
     size_t alerts = 0;
@@ -166,7 +166,7 @@ TEST(EventTimeWindows, ReplayFollowsTheLogsOwnTiming) {
     EXPECT_EQ(rs.lines_without_time, 0);
 }
 
-// ---------------- bounded state (F15) ----------------
+// ---------------- bounded state ----------------
 TEST(BoundedState, TrackedSourcesNeverExceedTheCap) {
     RuleEngine re(write_rules(kBrute), /*max_tracked_per_rule=*/1000);
     for (int i = 0; i < 5000; i++) {

@@ -47,7 +47,7 @@ also duplicated into parser YAML.
 
 ## replay-cli — log replay / backtesting
 
-`build/replay-cli` is a standalone CLI (ROADMAP.md Phase 2) that answers
+`build/replay-cli` is a standalone CLI that answers
 "would this rule have fired against this log?" without touching a kernel,
 root, or the live engine at all. It feeds a captured log file through the
 same `LogParser` + `HttpClassifier` + `RuleEngine` code paths the live

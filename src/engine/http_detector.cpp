@@ -10,7 +10,7 @@
 #include <chrono>
 #include <ctime>
 
-// IPv4 or IPv6 (review F18): a client the detector used to drop silently.
+// IPv4 or IPv6: a client the detector used to drop silently.
 static bool is_valid_ip(const std::string& ip) {
     return addrpfx::canonical_addr(ip).has_value();
 }

@@ -20,14 +20,13 @@
 // Feeds a corpus of already-read log lines through a LogParser + (for
 // HTTP-style sources) an HttpClassifier, exactly as the live engine would,
 // and runs the resulting Events through a RuleEngine to see what fires.
-// This is ROADMAP.md Phase 2's "replay/backtest CLI" item - see
-// tools/replay_cli.cpp for the thin main() wrapper around this.
+// tools/replay_cli.cpp is the thin main() wrapper around this.
 //
 // Timing: each Event carries the time parsed from its own log line
 // (Event::event_time_ms), and RuleEngine measures windows in that event time.
 // A log whose lines were spread over hours replays with the same spacing, so
 // a slow brute force stays slow and alerts match what the live engine did
-// (review F21). Lines without a parseable timestamp fall back to the replay's
+//. Lines without a parseable timestamp fall back to the replay's
 // wall clock and are counted in lines_without_time.
 struct ReplayResult {
     int lines_read = 0;
