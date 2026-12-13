@@ -38,7 +38,7 @@ and says so.
 |---|---|
 | `GET /healthz` | Liveness check, no auth required |
 | `GET /decisions` | Active block decisions, as served to bouncers |
-| `GET /export?type=alerts\|events&format=csv\|json&since=&until=` | Evidence export, filterable by ISO-8601 timestamp range |
+| `GET /export?type=alerts\|events&format=csv\|json&since=&until=&after_id=&limit=` | Evidence export, oldest first, filterable by ISO-8601 timestamp range; paged (see below) |
 | `GET /metrics` | Prometheus exposition format — see below |
 | `GET /ui/` | The web dashboard's files (no data in them, no token needed); `/` redirects here |
 | `GET /api/dashboard/overview` | Health, totals, active blocks, alerts per minute, busiest sources and rules, packet counters |
@@ -49,6 +49,16 @@ Every request other than `/healthz` and `/ui/` requires `Authorization: Bearer <
 matching `LOCAL_API_TOKEN`. If that variable is unset, the API logs a
 warning and runs unauthenticated, which it only allows on loopback.
 
+`LOCAL_API_BOUNCER_TOKEN`, if set, is a second token that works only for
+`/decisions`. The bouncers use it instead of `LOCAL_API_TOKEN` when it is
+in their environment. Give bouncers on other hosts only this one: if such
+a host is broken into, the event history and dashboard stay closed.
+
+`/export` returns at most `limit` rows (default 10,000, at most 100,000)
+with an id above `after_id` (default 0). When a page is full, the
+response has an `X-Next-After-Id` header; pass its value as `after_id` to
+get the next page.
+
 `local-api` listens on `127.0.0.1` by default. Bouncers on other hosts need
 `LOCAL_API_BIND` set to `0.0.0.0` or a specific interface address; with a
 non-loopback bind, `LOCAL_API_TOKEN` is required and startup fails without
@@ -58,6 +68,7 @@ it.
 |---|---|
 | `LOCAL_API_BIND` | Listen address. Default `127.0.0.1`. |
 | `LOCAL_API_TOKEN` | Bearer token. Required unless the bind address is loopback. |
+| `LOCAL_API_BOUNCER_TOKEN` | Optional token that can only read `/decisions` (for bouncers). Must differ from `LOCAL_API_TOKEN`. |
 | `LOCAL_API_DASHBOARD_DIR` | Where the dashboard's files are. Default: the first of `./dashboard`, `<program folder>/../dashboard` and `<program folder>/dashboard` (installed: `/opt/xdp-engine/dashboard`) that has `index.html`. Without one, `/ui/` isn't served. |
 
 The dashboard pages are sent with a strict Content-Security-Policy (only

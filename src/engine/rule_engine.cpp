@@ -17,7 +17,7 @@ const std::vector<std::string>& known_event_types() {
         // parsers/s01-parse/ssh-auth.yaml
         "ssh_failed", "ssh_invalid_user", "ssh_max_auth", "ssh_preauth_close", "ssh_pam_failure", "ssh_success",
         // http_classifier.h
-        "http_sqli", "http_xss", "http_traversal", "http_scanner",
+        "http_sqli", "http_xss", "http_traversal", "http_scanner", "http_jndi", "http_shellshock", "http_ssrf",
         // http_events.h, one per access-log line (not stored), for rate and 404 rules
         "http_request",
         // http_events.h, a request with protocol/encoding oddities, scored
@@ -54,7 +54,7 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
     static const std::unordered_set<std::string> allowed_keys = {
         "name", "type", "match_type", "threshold", "window_seconds", "steps", "within_seconds", "severity",
         "mitre", "action", "block_seconds", "approval", "patterns", "spoofable", "group_by", "distinct",
-        "detail_contains", "status", "cooldown_seconds", "reset_on", "sum"};
+        "detail_contains", "status", "cooldown_seconds", "reset_on", "sum", "max_blocks_per_minute"};
     static const std::unordered_set<std::string> severities = {"low", "medium", "high", "critical"};
 
     std::vector<std::string> errors;
@@ -175,6 +175,10 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
             if (r.block_seconds < 0) err("block_seconds cannot be negative");
 
             if (node["approval"]) r.requires_approval = node["approval"].as<bool>();
+            if (node["max_blocks_per_minute"]) {
+                r.max_blocks_per_minute = node["max_blocks_per_minute"].as<int>();
+                if (r.max_blocks_per_minute < 1) err("max_blocks_per_minute must be at least 1");
+            }
             if (node["patterns"]) {
                 r.patterns = node["patterns"].as<std::vector<std::string>>();
                 for (const auto& pat : r.patterns) {
@@ -242,6 +246,7 @@ Alert RuleEngine::make_alert(const RuleDef& rule, const Event& e, int64_t t) con
     a.ts_iso = e.ts_iso.empty() ? evtime::to_iso(t) : e.ts_iso;
     a.ts_ms = t;
     a.requires_approval = rule.requires_approval;
+    a.max_blocks_per_minute = rule.max_blocks_per_minute;
     a.spoofable = rule.spoofable;
     return a;
 }

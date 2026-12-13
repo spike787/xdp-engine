@@ -25,6 +25,9 @@ struct Alert {
     int64_t ts_ms = 0;  // event time of the event that fired the rule (Unix ms)
     std::string label; // Added for enrichment
     bool requires_approval = false;
+    // Most automatic blocks this rule may cause per minute (rules.yaml
+    // max_blocks_per_minute); past it, blocks are skipped and recorded so.
+    int max_blocks_per_minute = 20;
     // True when the alert rests only on signals whose source address can
     // be forged (bare SYN/ICMP packets). PlaybookRunner hands these to
     // BanGuard for scoring instead of blocking outright - see ban_guard.h.
@@ -57,6 +60,7 @@ struct RuleDef {
     std::string action;
     int block_seconds;
     bool requires_approval = false;
+    int max_blocks_per_minute = 20;  // see Alert
     // See Alert::spoofable. Set explicitly with `spoofable:` in rules.yaml,
     // otherwise derived from the event types the rule consumes
     // (is_spoofable_event_type()).

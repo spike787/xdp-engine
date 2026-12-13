@@ -37,6 +37,7 @@
 #include "dashboard_api.h"
 #include "paths.h"
 #include "storage.h"
+#include "syscall_filter.h"
 #include "utils.h"
 
 namespace {
@@ -154,6 +155,14 @@ int main(int argc, char** argv) {
         std::cerr << "[warn] LOCAL_API_TOKEN is not set; the API is unauthenticated "
                      "(listening on loopback only).\n";
     }
+    // Optional second token that can only read /decisions, for bouncers:
+    // a bouncer host that is broken into then can't export the event
+    // history (usernames, URLs) or read the dashboard.
+    const std::string bouncer_token = token.empty() ? "" : require_env("LOCAL_API_BOUNCER_TOKEN", "");
+    if (!bouncer_token.empty() && tokens_match(bouncer_token, token)) {
+        std::cerr << "[local-api] LOCAL_API_BOUNCER_TOKEN must differ from LOCAL_API_TOKEN\n";
+        return 1;
+    }
 
     // TLS (ADR-0012): both cert and key must be given together, or neither.
     // A single one set is almost certainly a typo'd env var, not an
@@ -231,11 +240,14 @@ int main(int argc, char** argv) {
     }
     httplib::Server& svr = *svr_owner;
 
-    auto check_auth = [&](const httplib::Request& req, httplib::Response& res) -> bool {
+    // allow_bouncer: the bouncer token is good here too (only /decisions).
+    auto check_auth = [&](const httplib::Request& req, httplib::Response& res, bool allow_bouncer = false) -> bool {
         if (token.empty()) return true; // explicitly opted out above
         auto it = req.headers.find("Authorization");
-        const std::string expected = "Bearer " + token;
-        if (it == req.headers.end() || !tokens_match(it->second, expected)) {
+        const std::string given = it == req.headers.end() ? "" : it->second;
+        const bool full = tokens_match(given, "Bearer " + token);
+        const bool bouncer = !bouncer_token.empty() && tokens_match(given, "Bearer " + bouncer_token);
+        if (!full && !(allow_bouncer && bouncer)) {
             res.status = 401;
             res.set_content(R"({"error":"unauthorized"})", "application/json");
             return false;
@@ -248,7 +260,7 @@ int main(int argc, char** argv) {
     });
 
     svr.Get("/decisions", [&](const httplib::Request& req, httplib::Response& res) {
-        if (!check_auth(req, res)) return;
+        if (!check_auth(req, res, true)) return;
         Storage* storage = open_db(res);
         if (!storage) return;
         auto decisions = storage->get_active_decisions();
@@ -273,6 +285,22 @@ int main(int argc, char** argv) {
         const std::string format = req.has_param("format") ? req.get_param_value("format") : "json";
         const std::string since = req.has_param("since") ? req.get_param_value("since") : "";
         const std::string until = req.has_param("until") ? req.get_param_value("until") : "";
+        // Paged: at most `limit` rows (default 10,000, at most 100,000) with
+        // id greater than `after_id`. A full page carries X-Next-After-Id,
+        // the value to pass for the next one.
+        long long limit = 10000;
+        long long after_id = 0;
+        try {
+            if (req.has_param("limit")) limit = std::stoll(req.get_param_value("limit"));
+            if (req.has_param("after_id")) after_id = std::stoll(req.get_param_value("after_id"));
+        } catch (const std::exception&) {
+            limit = -1;
+        }
+        if (limit < 1 || limit > 100000 || after_id < 0) {
+            res.status = 400;
+            res.set_content(R"({"error":"limit must be 1 to 100000 and after_id a whole number"})", "application/json");
+            return;
+        }
 
         if (format != "csv" && format != "json") {
             res.status = 400;
@@ -288,9 +316,10 @@ int main(int argc, char** argv) {
         }
         Storage* storage = open_db(res);
         if (!storage) return;
+        ExportPage page;
         try {
-            body = (type == "alerts") ? storage->export_alerts(format, since, until)
-                                      : storage->export_events(format, since, until);
+            body = (type == "alerts") ? storage->export_alerts(format, since, until, after_id, limit, &page)
+                                      : storage->export_events(format, since, until, after_id, limit, &page);
         } catch (const std::invalid_argument& e) {
             res.status = 400;
             res.set_content(nlohmann::json{{"error", e.what()}}.dump(), "application/json");
@@ -299,6 +328,7 @@ int main(int argc, char** argv) {
 
         const std::string content_type = (format == "csv") ? "text/csv" : "application/json";
         res.set_header("Content-Disposition", "attachment; filename=\"" + type + "." + format + "\"");
+        if (page.rows == limit) res.set_header("X-Next-After-Id", std::to_string(page.last_id));
         res.set_content(body, content_type);
     });
 
@@ -420,6 +450,9 @@ int main(int argc, char** argv) {
         std::cout << "[local-api] web dashboard: http" << (tls_enabled ? "s" : "") << "://"
                   << (bind_addr == "0.0.0.0" ? "127.0.0.1" : bind_addr) << ":" << port << "/ui/ (files in "
                   << dashboard_dir << ")" << std::endl;
+    }
+    if (auto e = syscall_filter::install(); !e.empty()) {
+        std::cerr << "[local-api] warning: system call filter not installed: " << e << "\n";
     }
     std::cout << "[local-api] listening on " << bind_addr << ":" << port << " (db=" << db_path << ", tls="
               << (tls_enabled ? (tls_client_ca.empty() ? "server-only" : "mutual") : "off")

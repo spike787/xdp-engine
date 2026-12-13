@@ -188,10 +188,9 @@ void PlaybookRunner::execute(Alert& alert) {
             }
 
             BanDecision guard = guard_.evaluate(alert.src_ip, alert.spoofable, requested, now);
-            if (!alert.spoofable) {
-                while (!recent_blocks_.empty() && (now - recent_blocks_.front()) > std::chrono::seconds(60)) {
-                    recent_blocks_.pop_front();
-                }
+            auto& rule_blocks = recent_blocks_[alert.rule];
+            while (!rule_blocks.empty() && (now - rule_blocks.front()) > std::chrono::seconds(60)) {
+                rule_blocks.pop_front();
             }
 
             if (guard.verdict != BanVerdict::Block) {
@@ -201,8 +200,10 @@ void PlaybookRunner::execute(Alert& alert) {
                     result += " (" + std::to_string(guard.score) + "/" +
                               std::to_string(guard_.config().spoofable_score_threshold) + ")";
                 }
-            } else if (!alert.spoofable && recent_blocks_.size() >= 20) {
-                xlog::warn("PLAYBOOK", "rate cap exceeded, pausing blocks", {{"ip", alert.src_ip}, {"rule", alert.rule}});
+            } else if (!alert.spoofable && rule_blocks.size() >= static_cast<std::size_t>(alert.max_blocks_per_minute)) {
+                xlog::warn("PLAYBOOK", alert.rule + " reached its " + std::to_string(alert.max_blocks_per_minute) +
+                                           " blocks per minute, not blocking",
+                           {{"ip", alert.src_ip}, {"rule", alert.rule}});
                 result = "skipped: ratecap";
                 record_action = result;
             } else if (block_cb_) {
@@ -230,7 +231,7 @@ void PlaybookRunner::execute(Alert& alert) {
                                                  " short block=" + std::to_string(duration),
                                    {{"ip", alert.src_ip}, {"score", std::to_string(guard.score)}, {"ttl", std::to_string(duration)}});
                     } else {
-                        recent_blocks_.push_back(now);
+                        rule_blocks.push_back(now);
                         if (record_offense_cb_) record_offense_cb_(alert.src_ip);
                         xlog::info("ESCALATE", alert.src_ip + " offense=" + std::to_string(count + 1) + " block=" + std::to_string(duration),
                                    {{"ip", alert.src_ip}, {"offense", std::to_string(count + 1)}, {"ttl", std::to_string(duration)}});
@@ -278,7 +279,7 @@ void PlaybookRunner::approve(int id) {
         {
             std::lock_guard<std::mutex> lock(exec_mutex_);
             guard_.record_block(alert.src_ip, alert.spoofable, now);
-            if (!alert.spoofable) recent_blocks_.push_back(now);
+            if (!alert.spoofable) recent_blocks_[alert.rule].push_back(now);
         }
         if (!alert.spoofable && record_offense_cb_) record_offense_cb_(alert.src_ip);
         xlog::info("ESCALATE", alert.src_ip + " offense=" + std::to_string(count + 1) + " block=" + std::to_string(duration),

@@ -60,6 +60,11 @@ struct RetentionPolicy {
     int64_t decisions_ms = 7LL * 24 * 3600 * 1000;
 };
 
+struct ExportPage {
+    int64_t rows = 0;
+    int64_t last_id = 0;  // id of the last row, 0 if none
+};
+
 class Storage {
 public:
     static constexpr int kSchemaVersion = 4;
@@ -131,8 +136,12 @@ public:
     // ISO-8601 ts range (either bound may be empty to leave it open).
     // Bounds may be ISO 8601 ("2026-12-01T00:00:00Z"), a date ("2026-12-01")
     // or Unix seconds; anything else throws std::invalid_argument.
-    std::string export_alerts(const std::string& format, const std::string& since_iso, const std::string& until_iso);
-    std::string export_events(const std::string& format, const std::string& since_iso, const std::string& until_iso);
+    // Rows with id > after_id, oldest first, at most `limit` (0: no
+    // limit). `page`, if given, gets the row count and the last id.
+    std::string export_alerts(const std::string& format, const std::string& since_iso, const std::string& until_iso,
+                              int64_t after_id = 0, int64_t limit = 0, ExportPage* page = nullptr);
+    std::string export_events(const std::string& format, const std::string& since_iso, const std::string& until_iso,
+                              int64_t after_id = 0, int64_t limit = 0, ExportPage* page = nullptr);
 
     // --- Local API support: Prometheus metrics (ROADMAP.md phase 3) ---
 
@@ -157,7 +166,8 @@ private:
     void writer_loop();
     void write_row_locked(const QueuedRow& row);
     long long prune_locked(int64_t now_ms);
-    std::string run_export(const std::string& sql, const std::vector<int64_t>& binds, const std::string& format);
+    std::string run_export(const std::string& sql, const std::vector<int64_t>& binds, const std::string& format,
+                           ExportPage* page);
 
     std::mutex db_mutex_;
     DbPtr db_;

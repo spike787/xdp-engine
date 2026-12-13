@@ -476,3 +476,26 @@ TEST(StorageMetricsTest, EngineCountersAreReplacedAsASet) {
     EXPECT_EQ(m.engine_counters_ts, 60u);
     std::filesystem::remove(path);
 }
+
+TEST(StorageExport, PagesByIdAndLimit) {
+    Storage storage(tmp_path("export_pages_") + std::to_string(getpid()) + ".db");
+    for (int i = 0; i < 5; i++) {
+        Event e;
+        e.ts_iso = "2026-11-26T22:00:0" + std::to_string(i) + "Z";
+        e.source = "ssh_log";
+        e.type = "ssh_failed";
+        e.src_ip = "10.0.0." + std::to_string(i + 1);
+        storage.insert_event(e);
+    }
+    ExportPage page;
+    auto first = nlohmann::json::parse(storage.export_events("json", "", "", 0, 2, &page));
+    ASSERT_EQ(first.size(), 2u);
+    EXPECT_EQ(page.rows, 2);
+    EXPECT_EQ(page.last_id, first[1]["id"].get<int64_t>());
+    auto rest = nlohmann::json::parse(storage.export_events("json", "", "", page.last_id, 10, &page));
+    ASSERT_EQ(rest.size(), 3u);
+    EXPECT_EQ(rest[0]["src_ip"], "10.0.0.3");
+    EXPECT_EQ(page.rows, 3);
+    storage.export_events("csv", "", "", page.last_id, 10, &page);
+    EXPECT_EQ(page.rows, 0);
+}

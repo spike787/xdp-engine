@@ -61,6 +61,13 @@ who is a member of the `xdp-engine` group.
   nothing). The systemd units add capability bounding sets and a
   read-only file system apart from each program's data
   ([ADR-0015](adr/0015-service-user.md)).
+- **System call filter.** Once set up, every daemon installs a seccomp
+  filter (`syscall_filter.h`) that refuses debugging other processes,
+  mounting, namespaces, kernel modules, kexec, reboot, swap, setting the
+  clock, raw I/O ports and the kernel keyring, and ends the process on
+  system calls from another ABI. The filter carries over to `nft` and
+  `journalctl`, which the daemons start. The systemd units add a
+  `SystemCallFilter=` of their own from the first instruction.
 - **Validated addresses.** Every address from a log line, a command or
   Local API is parsed into one canonical form, IPv4 or IPv6, before use;
   anything else is rejected ([ADR-0014](adr/0014-ipv6-and-ranges.md)).

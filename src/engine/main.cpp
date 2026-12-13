@@ -49,6 +49,7 @@
 #include "privdrop.h"
 #include "rule_engine.h"
 #include "storage.h"
+#include "syscall_filter.h"
 #include "xdp_maps.h"
 
 namespace {
@@ -199,6 +200,7 @@ int run_engine(const Options& o) {
         else diag << "Control:   " << control_note << "\n";
 
         if (!drop_privileges(o, pre)) return 1;
+        if (auto e = syscall_filter::install(); !e.empty()) log_warn("system call filter not installed: " + e);
 
         // --- Detection and response ----------------------------------------
         BlockList blocklist{maps.allowed_fd(), maps.blocked_fd(), maps.stats_fd(), maps.proto_stats_fd(), allow,

@@ -47,6 +47,17 @@ Expiry doesn't depend on Local API being up: on every poll, reachable or
 not, it removes entries whose time has passed, and the XDP program itself
 lets an expired entry's traffic through.
 
+The SYN, UDP, port-probe and ping-sweep detectors keep per-source state in
+kernel maps that are allocated in full when the program loads, about 370
+bytes per tracked source. By default each tracks up to about 1% of the
+machine's memory worth of sources (a power of two from 16,384 to 262,144;
+262,144 is about 98 MB). `--state-entries N` sets it (1,024 to
+4,194,304); for the service, put it in `BOUNCER_ARGS` in
+`/etc/xdp-engine/xdp-engine.env`. When a tracker is full, the source seen
+longest ago is forgotten. The block and allow lists only take memory for
+what is in them (up to 262,144 and 65,536 entries); a block that doesn't
+fit fails and shows as `failed` on the dashboard.
+
 To detach and remove the pins:
 
 ```bash
@@ -88,12 +99,13 @@ sudo ./build/bouncer-nft cleanup
 | Option | Environment | Meaning |
 |---|---|---|
 | `--lapi-url URL` | `LOCAL_API_URL` | Local API address (default `http://127.0.0.1:8088`) |
-| `--lapi-token TOKEN` | `LOCAL_API_TOKEN` | bearer token |
+| `--lapi-token TOKEN` | `LOCAL_API_BOUNCER_TOKEN`, else `LOCAL_API_TOKEN` | bearer token |
 | `--poll-interval SEC` | | whole seconds between polls, 1 to 3600 (default 2). Each wait varies by up to 10% so bouncers don't all poll at once; the connection to Local API is kept open between polls |
 | `--lapi-ca-cert FILE` | `LAPI_CA_CERT` | CA for a TLS Local API |
 | `--lapi-client-cert FILE`, `--lapi-client-key FILE` | `LAPI_CLIENT_CERT`, `LAPI_CLIENT_KEY` | client certificate for mTLS |
 | `--lapi-insecure-skip-verify` | `LAPI_TLS_INSECURE_SKIP_VERIFY=1` | don't check the server certificate (lab only) |
 | `--user NAME` | | switch to this user after setup |
+| `--state-entries N` | | bouncer-xdp only: sources each XDP detector tracks (see above) |
 
 See [Local API](local-api.md#tls-and-mtls-adr-0012) for the server side
 of TLS.
@@ -106,7 +118,10 @@ static"): they neither drop them all nor block everyone.
 Installed with `install.sh`, every program runs as the `xdp-engine` user
 ([ADR-0015](adr/0015-service-user.md)). A program given `--user` does its
 privileged setup as root, then switches user permanently, keeps only the
-capabilities below, and sets `NO_NEW_PRIVS`.
+capabilities below, and sets `NO_NEW_PRIVS`. Every program, with or
+without `--user`, then installs a seccomp filter that refuses system calls
+it never needs (mount, ptrace, namespaces, modules, the clock and others;
+[threat model](THREAT_MODEL.md)).
 
 | Program | Root for | Keeps afterwards |
 |---|---|---|
@@ -133,7 +148,7 @@ sudo systemctl enable --now xdp-engine-api xdp-engine-bouncer xdp-engine
 |---|---|---|
 | `/opt/xdp-engine/` | programs, and `config/` (rules, playbooks, parsers) copied from the source folder | root, read-only to others |
 | `/var/lib/xdp-engine/` | `engine.db`, read positions (`state/`) | `xdp-engine`, group-readable |
-| `/etc/xdp-engine/xdp-engine.env` | `IFACE`, `LOCAL_API_TOKEN`, `LOCAL_API_URL`, `LOCAL_API_PORT`, `ENGINE_ARGS` | root, readable by group `xdp-engine` |
+| `/etc/xdp-engine/xdp-engine.env` | `IFACE`, `LOCAL_API_TOKEN`, `LOCAL_API_BOUNCER_TOKEN`, `LOCAL_API_URL`, `LOCAL_API_PORT`, `ENGINE_ARGS`, `BOUNCER_ARGS` | root, readable by group `xdp-engine` |
 | `/etc/systemd/system/xdp-engine*.service` | the units, from `deploy/systemd/` | root |
 
 `install.sh` builds as the user who ran `sudo`, never as root. It writes

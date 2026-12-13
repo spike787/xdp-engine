@@ -11,7 +11,8 @@
 #   2. an SSH brute force in the auth log gets the attacker blocked in the kernel;
 #   3. the block stays in force while the engine is stopped and after it restarts;
 #   4. packets with forged source addresses raise alerts but never create blocks;
-#   5. local-api serves the dashboard, and its data (behind the token) shows the block.
+#   5. local-api serves the dashboard, and its data (behind the token) shows the block;
+#   6. the bouncer token reads /decisions and nothing else.
 #
 # Run as root from the repository root after `make`:
 #   sudo tests/integration/netns_e2e.sh
@@ -29,6 +30,7 @@ FORGED_IP=10.200.0.77
 PORT=8099
 API_PORT=18088
 TOKEN=e2e-token
+BOUNCER_TOKEN=e2e-bouncer-token
 PIN=/sys/fs/bpf/xdp_engine/link_xdp_firewall
 SOCK=/run/xdp_engine.sock
 PROBE=(python3 tests/integration/net_probe.py)
@@ -139,11 +141,11 @@ ip netns exec "$NS" ip link set "$PEER_IF" up
 BG_PIDS+=($!)
 
 echo "== starting local-api, bouncer-xdp and the engine"
-LOCAL_API_TOKEN="$TOKEN" ./build/local-api "$WORK/engine.db" "$API_PORT" >"$WORK/local-api.log" 2>&1 &
+LOCAL_API_TOKEN="$TOKEN" LOCAL_API_BOUNCER_TOKEN="$BOUNCER_TOKEN" ./build/local-api "$WORK/engine.db" "$API_PORT" >"$WORK/local-api.log" 2>&1 &
 BG_PIDS+=($!)
 wait_for 10 curl -sf "http://127.0.0.1:$API_PORT/healthz" -o /dev/null || die "local-api did not start"
 
-LOCAL_API_TOKEN="$TOKEN" ./build/bouncer-xdp "$HOST_IF" --lapi-url "http://127.0.0.1:$API_PORT" \
+LOCAL_API_BOUNCER_TOKEN="$BOUNCER_TOKEN" ./build/bouncer-xdp "$HOST_IF" --lapi-url "http://127.0.0.1:$API_PORT" \
     --poll-interval 1 >"$WORK/bouncer-xdp.log" 2>&1 &
 BG_PIDS+=($!)
 wait_for 10 test -e "$PIN" || die "bouncer-xdp did not attach"
@@ -214,6 +216,14 @@ if grep -q "\"ip\":\"$ATTACKER_IP\"" <<<"$overview" && grep -q '"running":true' 
 else
     fail "dashboard overview is missing the block or the running engine: ${overview:0:300}"
 fi
+
+echo "== 6. the bouncer token"
+api_code() { curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $1" "http://127.0.0.1:$API_PORT$2"; }
+if [ "$(api_code "$BOUNCER_TOKEN" /decisions)" = 200 ]; then pass "it reads /decisions"; else fail "it cannot read /decisions"; fi
+codes="$(api_code "$BOUNCER_TOKEN" '/export?type=events') $(api_code "$BOUNCER_TOKEN" /api/dashboard/overview) $(api_code "$BOUNCER_TOKEN" /metrics)"
+if [ "$codes" = "401 401 401" ]; then pass "it cannot export, open the dashboard or read metrics"; else fail "bouncer token answered $codes"; fi
+page=$(curl -s -D - -o /dev/null -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$API_PORT/export?type=events&limit=1")
+if grep -qi '^X-Next-After-Id: [0-9]' <<<"$page"; then pass "/export pages"; else fail "/export?limit=1 has no X-Next-After-Id"; fi
 
 echo
 if [ "$failures" -eq 0 ]; then

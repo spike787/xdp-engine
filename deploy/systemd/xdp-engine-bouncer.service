@@ -11,7 +11,7 @@ Conflicts=xdp-engine-nft.service
 Type=simple
 EnvironmentFile=/etc/xdp-engine/xdp-engine.env
 WorkingDirectory=/opt/xdp-engine
-ExecStart=/opt/xdp-engine/bouncer-xdp ${IFACE} --user xdp-engine
+ExecStart=/opt/xdp-engine/bouncer-xdp ${IFACE} --user xdp-engine $BOUNCER_ARGS
 # An explicit stop removes the XDP program; a crash restart re-attaches
 # and re-reads the block list within one poll.
 ExecStop=/opt/xdp-engine/bouncer-xdp cleanup ${IFACE}
@@ -34,6 +34,10 @@ RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 SystemCallArchitectures=native
+# Refuse calls this service never needs (the program adds its own filter
+# once set up; see syscall_filter.h).
+SystemCallFilter=~@clock @cpu-emulation @module @mount @obsolete @raw-io @reboot @swap
+SystemCallErrorNumber=EPERM
 
 [Install]
 WantedBy=multi-user.target

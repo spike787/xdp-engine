@@ -65,9 +65,11 @@ private:
     
     // Safety state
     std::unordered_map<std::string, std::chrono::steady_clock::time_point> last_run_;
-    // Global cap on handshake-backed blocks only; spoofable blocks have
-    // their own budget inside guard_ so they can't use this one up.
-    std::deque<std::chrono::steady_clock::time_point> recent_blocks_;
+    // Handshake-backed blocks in the last minute, per rule, for each rule's
+    // max_blocks_per_minute. Per rule so that one noisy rule can't use up
+    // the budget of another. Spoofable blocks have their own budget inside
+    // guard_.
+    std::unordered_map<std::string, std::deque<std::chrono::steady_clock::time_point>> recent_blocks_;
     BanGuard guard_;
 
     // execute() is called concurrently from the SSH-watcher, HTTP-watcher,

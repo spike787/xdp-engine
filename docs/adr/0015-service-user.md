@@ -31,7 +31,18 @@ command needed `sudo`.
 4. sets `PR_SET_NO_NEW_PRIVS`,
 5. checks that switching back to root fails.
 
-Any failed step stops the program.
+Any failed step stops the program. Then it installs a seccomp filter
+(`syscall_filter.h`) on all its threads: a denylist, returning `EPERM`,
+of calls none of the programs make once set up (ptrace and friends,
+mount and the new mount API, unshare and setns, modules, kexec, reboot,
+swap, the clock, raw I/O, the keyring, userfaultfd), and death for calls
+from another ABI (32-bit or x32 on x86-64). A denylist rather than an
+allowlist because the programs link libbpf, SQLite, OpenSSL and glibc,
+whose exact calls change between versions, and a missed call in an
+allowlist would stop the firewall. A failure to install it is a warning,
+not a stop. The units also set `SystemCallFilter=` with the matching
+systemd groups (`@debug` only for local-api, since libbpf's start-up
+probes may use `perf_event_open`).
 
 | Program | Setup as root | Keeps afterwards |
 |---|---|---|
@@ -89,7 +100,11 @@ interface.
 
 Unit tests switch users in a child process (when run as root) and check
 uid, gid, the kept capability, `NO_NEW_PRIVS`, that switching back fails,
-and that a root-only file can be read but not written. The first start
+and that a root-only file can be read but not written. Other tests
+install the system call filter in a child and check that the refused calls
+fail with `EPERM` (also from a thread started earlier), that files,
+sockets, threads and running another program still work, and that a
+32-bit call ends the process. The first start
 under real systemd on Fedora found that the engine's bounding set lacked
 `CAP_DAC_OVERRIDE`/`CAP_FOWNER`, which root needs to work inside a folder
 owned by `xdp-engine` before switching; that was fixed and confirmed by

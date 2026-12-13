@@ -35,6 +35,10 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
+# Refuse calls this service never needs (the program adds its own filter
+# once set up; see syscall_filter.h).
+SystemCallFilter=~@clock @cpu-emulation @debug @module @mount @obsolete @raw-io @reboot @swap
+SystemCallErrorNumber=EPERM
 UMask=0027
 
 [Install]

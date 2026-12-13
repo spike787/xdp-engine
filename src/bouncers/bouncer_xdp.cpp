@@ -39,9 +39,11 @@
 #include "bouncer_diff.h"
 #include "capdrop.h"
 #include "privdrop.h"
+#include "syscall_filter.h"
 #include "common.h"
 #include "addr_prefix.h"
 #include "lapi_client.h"
+#include "map_sizes.h"
 
 namespace {
 
@@ -260,7 +262,8 @@ int main(int argc, char** argv) {
         std::cerr << "Usage: sudo " << argv[0]
                   << " <iface> [--lapi-url URL] [--lapi-token TOKEN] [--poll-interval SEC]\n"
                      "       [--lapi-ca-cert FILE] [--lapi-client-cert FILE] "
-                     "[--lapi-client-key FILE] [--lapi-insecure-skip-verify] [--user NAME]\n";
+                     "[--lapi-client-key FILE] [--lapi-insecure-skip-verify] [--user NAME]\n"
+                     "       [--state-entries N]\n";
         std::cerr << "       sudo " << argv[0] << " cleanup <iface>\n";
         return 1;
     }
@@ -276,9 +279,12 @@ int main(int argc, char** argv) {
 
     const std::string iface = first_arg;
     std::string lapi_url = getenv_or("LOCAL_API_URL", "http://127.0.0.1:8088");
-    std::string lapi_token = getenv_or("LOCAL_API_TOKEN", "");
+    // The read-only bouncer token when there is one (local-api.md).
+    std::string lapi_token = getenv_or("LOCAL_API_BOUNCER_TOKEN", "");
+    if (lapi_token.empty()) lapi_token = getenv_or("LOCAL_API_TOKEN", "");
     int poll_interval_s = 2;
     std::string run_as;  // --user: switch to this user once attached
+    std::uint32_t state_entries = 0;  // --state-entries; 0: from the machine's memory (map_sizes.h)
     LapiTlsConfig tls;
     tls.ca_cert = getenv_or("LAPI_CA_CERT", "");
     tls.client_cert = getenv_or("LAPI_CLIENT_CERT", "");
@@ -302,6 +308,14 @@ int main(int argc, char** argv) {
         else if (arg == "--lapi-client-key" && i + 1 < argc) tls.client_key = argv[++i];
         else if (arg == "--lapi-insecure-skip-verify") tls.insecure_skip_verify = true;
         else if (arg == "--user" && i + 1 < argc) run_as = argv[++i];
+        else if (arg == "--state-entries" && i + 1 < argc) {
+            const auto v = map_sizes::parse_entries(argv[++i]);
+            if (!v) {
+                std::cerr << "[bouncer-xdp] --state-entries must be a whole number from 1024 to 4194304\n";
+                return 1;
+            }
+            state_entries = *v;
+        }
         else {
             std::cerr << "[bouncer-xdp] unknown option " << arg << " (run without arguments for usage)\n";
             return 1;
@@ -394,6 +408,19 @@ int main(int argc, char** argv) {
             std::cerr << "open failed: " << std::strerror(errno) << "\n";
             return 1;
         }
+        if (state_entries == 0) state_entries = map_sizes::entries_for_ram(map_sizes::total_ram());
+        for (const char* name : {"rate_state", "udp_rate_state", "probe_state", "icmp_sweep_state"}) {
+            struct bpf_map* m = bpf_object__find_map_by_name(obj, name);
+            const std::uint32_t n = std::string(name) == "icmp_sweep_state" ? map_sizes::icmp_entries(state_entries)
+                                                                              : state_entries;
+            if (!m || bpf_map__set_max_entries(m, n) != 0) {
+                std::cerr << "[bouncer-xdp] cannot size map " << name << "\n";
+                return 1;
+            }
+        }
+        std::cout << "[bouncer-xdp] tracking up to " << state_entries << " sources per detector (about "
+                  << (static_cast<std::uint64_t>(state_entries) * map_sizes::kBytesPerEntry >> 20)
+                  << " MB of kernel memory)\n";
         if (int err = bpf_object__load(obj)) {
             std::cerr << "load failed: " << std::strerror(-err) << "\n";
             return 1;
@@ -446,6 +473,9 @@ int main(int argc, char** argv) {
     } else {
         capdrop::drop_bounding_except({});
         capdrop::drop_all_capabilities("[bouncer-xdp]");
+    }
+    if (auto e = syscall_filter::install(); !e.empty()) {
+        std::cerr << "[bouncer-xdp] warning: system call filter not installed: " << e << "\n";
     }
 
     LapiClient lapi{lapi_url, lapi_token, tls};

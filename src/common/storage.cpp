@@ -823,7 +823,9 @@ std::string csv_escape(const std::string& field) {
 // Serializes whatever columns `sql` selects into CSV or JSON, generically —
 // this is what lets export_alerts/export_events share one code path despite
 // having different schemas.
-std::string Storage::run_export(const std::string& sql, const std::vector<int64_t>& binds, const std::string& format) {
+std::string Storage::run_export(const std::string& sql, const std::vector<int64_t>& binds, const std::string& format,
+                                ExportPage* page) {
+    ExportPage seen;
     flush();
     std::lock_guard<std::mutex> lock(db_mutex_);
     sqlite3_stmt* raw_stmt = nullptr;
@@ -841,6 +843,8 @@ std::string Storage::run_export(const std::string& sql, const std::vector<int64_
     if (as_json) {
         nlohmann::json arr = nlohmann::json::array();
         while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+            seen.rows++;
+            seen.last_id = sqlite3_column_int64(stmt.get(), 0);
             nlohmann::json row;
             for (int i = 0; i < cols; ++i) {
                 const char* name = sqlite3_column_name(stmt.get(), i);
@@ -856,6 +860,7 @@ std::string Storage::run_export(const std::string& sql, const std::vector<int64_
             }
             arr.push_back(std::move(row));
         }
+        if (page) *page = seen;
         return arr.dump();
     }
 
@@ -866,6 +871,8 @@ std::string Storage::run_export(const std::string& sql, const std::vector<int64_
     }
     out << "\r\n";
     while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+        seen.rows++;
+        seen.last_id = sqlite3_column_int64(stmt.get(), 0);
         for (int i = 0; i < cols; ++i) {
             if (i) out << ',';
             if (sqlite3_column_type(stmt.get(), i) != SQLITE_NULL) {
@@ -875,23 +882,30 @@ std::string Storage::run_export(const std::string& sql, const std::vector<int64_
         }
         out << "\r\n";
     }
+    if (page) *page = seen;
     return out.str();
 }
 
-std::string Storage::export_alerts(const std::string& format, const std::string& since_iso, const std::string& until_iso) {
+std::string Storage::export_alerts(const std::string& format, const std::string& since_iso, const std::string& until_iso,
+                                  int64_t after_id, int64_t limit, ExportPage* page) {
     std::string sql = "SELECT id, ts, host, rule, src_ip, severity, mitre, action, block_seconds, label FROM alerts WHERE 1=1";
     std::vector<int64_t> binds;
     if (!since_iso.empty()) { sql += " AND ts_ms >= ?"; binds.push_back(parse_bound_ms(since_iso, false)); }
     if (!until_iso.empty()) { sql += " AND ts_ms <= ?"; binds.push_back(parse_bound_ms(until_iso, true)); }
+    if (after_id > 0) { sql += " AND id > ?"; binds.push_back(after_id); }
     sql += " ORDER BY id ASC";
-    return run_export(sql, binds, format);
+    if (limit > 0) { sql += " LIMIT ?"; binds.push_back(limit); }
+    return run_export(sql, binds, format, page);
 }
 
-std::string Storage::export_events(const std::string& format, const std::string& since_iso, const std::string& until_iso) {
+std::string Storage::export_events(const std::string& format, const std::string& since_iso, const std::string& until_iso,
+                                  int64_t after_id, int64_t limit, ExportPage* page) {
     std::string sql = "SELECT id, ts, host, source, type, src_ip, user, severity, detail FROM events WHERE 1=1";
     std::vector<int64_t> binds;
     if (!since_iso.empty()) { sql += " AND ts_ms >= ?"; binds.push_back(parse_bound_ms(since_iso, false)); }
     if (!until_iso.empty()) { sql += " AND ts_ms <= ?"; binds.push_back(parse_bound_ms(until_iso, true)); }
+    if (after_id > 0) { sql += " AND id > ?"; binds.push_back(after_id); }
     sql += " ORDER BY id ASC";
-    return run_export(sql, binds, format);
+    if (limit > 0) { sql += " LIMIT ?"; binds.push_back(limit); }
+    return run_export(sql, binds, format, page);
 }
