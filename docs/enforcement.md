@@ -126,6 +126,7 @@ sudo ./build/bouncer-nft cleanup
 | `--lapi-insecure-skip-verify` | `LAPI_TLS_INSECURE_SKIP_VERIFY=1` | don't check the server certificate (lab only) |
 | `--user NAME` | | switch to this user after setup |
 | `--state-entries N` | | bouncer-xdp only: sources each XDP detector tracks (see above) |
+| `--udp-count-below PORT` | | bouncer-xdp only: UDP scan and flood detection count ports below this (default 32768; 65536 = all) |
 | `--min-prefix4 N` / `--min-prefix6 N` | | refuse decisions wider than /N (defaults 16 and 32), so a bad decision can't cut the host off |
 
 See [Local API](local-api.md#tls-and-mtls-adr-0012) for the server side

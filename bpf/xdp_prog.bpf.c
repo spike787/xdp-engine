@@ -35,7 +35,10 @@ struct vlan_hdr {
 #define NEXTHDR_FRAGMENT 44
 #define NEXTHDR_AUTH     51
 #define NEXTHDR_DEST     60
-#define MAX_EXT_HDRS     6
+/* IPv6 extension headers walked to find the transport header. A longer
+ * chain is dropped (as many routers do, RFC 9098): it would otherwise hide
+ * the TCP/UDP header from every detector. */
+#define MAX_EXT_HDRS     8
 
 struct ipv6_opt_hdr_min {
     __u8 nexthdr;
@@ -426,7 +429,8 @@ int xdp_firewall(struct xdp_md *ctx)
     if ((void *)(eth + 1) > data_end)
         return XDP_PASS;
 
-    /* VLAN (802.1Q / 802.1ad): skip up to two tags */
+    /* VLAN (802.1Q / 802.1ad): skip up to two tags; a third is dropped,
+     * as the stack would (it couldn't see past it either) */
     __be16 h_proto = eth->h_proto;
     void *l3 = (void *)(eth + 1);
 #pragma unroll
@@ -439,6 +443,10 @@ int xdp_firewall(struct xdp_md *ctx)
             l3 = (void *)(vh + 1);
         }
     }
+    if (h_proto == bpf_htons(ETH_P_8021Q) || h_proto == bpf_htons(ETH_P_8021AD)) {
+        bump(0);
+        return XDP_DROP;
+    }
 
     struct addr16 src = {};   /* the source, 16 bytes */
     struct addr16 key = {};   /* detection key: the IPv4 address, or the IPv6 /64 */
@@ -446,6 +454,7 @@ int xdp_firewall(struct xdp_md *ctx)
     __u32 dhash = 0;          /* destination address, folded, for sweep counting */
     __u8 l4proto = 0;
     int first_fragment = 1;
+    int chain_too_long = 0;   /* IPv6: more extension headers than MAX_EXT_HDRS */
     void *l4 = 0;
 
     if (h_proto == bpf_htons(ETH_P_IP)) {
@@ -498,6 +507,9 @@ int xdp_firewall(struct xdp_md *ctx)
                 break;
             }
         }
+        if (nh == NEXTHDR_HOP || nh == NEXTHDR_ROUTING || nh == NEXTHDR_DEST || nh == NEXTHDR_AUTH ||
+            nh == NEXTHDR_FRAGMENT)
+            chain_too_long = 1;
         l4proto = nh;
         l4 = cur;
     } else {
@@ -540,6 +552,11 @@ int xdp_firewall(struct xdp_md *ctx)
     }
     /* An expired entry passes; bouncer-xdp deletes it. */
 
+    if (chain_too_long) {
+        bump(0);
+        return XDP_DROP;
+    }
+
     /* ---- detection: first fragments only (later ones carry no L4 header) ---- */
     if (!first_fragment) {
         bump(1);
@@ -555,11 +572,13 @@ int xdp_firewall(struct xdp_md *ctx)
     } else if (l4proto == IPPROTO_UDP) {
         /* UDP to an ephemeral port (32768+, Linux's default client range) is
          * almost always a reply to something this host sent (DNS, NTP, QUIC
-         * answers), so it is never counted. */
+         * answers), so it isn't counted. limits[LIMIT_UDP_COUNT_BELOW] moves
+         * that line, for services on high ports (WireGuard on 51820); 65536
+         * counts every port. */
         struct udphdr *udp = l4;
         if ((void *)(udp + 1) <= data_end) {
-            __u16 dport = bpf_ntohs(udp->dest);
-            if (dport < 32768)
+            __u32 dport = bpf_ntohs(udp->dest);
+            if (dport < limit_or(LIMIT_UDP_COUNT_BELOW, 32768))
                 record_udp(&key, key_flags, &src, dport, now);
         }
     } else if (l4proto == IPPROTO_ICMP || l4proto == IPPROTO_ICMPV6) {
