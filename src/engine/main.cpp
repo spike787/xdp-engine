@@ -223,6 +223,14 @@ int run_engine(const Options& o) {
     // JSON logs they go to stderr so stdout stays one JSON object per line.
     std::ostream& diag = o.log_json ? std::cerr : std::cout;
 
+    // Before anything that can take a while (the preflight waits for the
+    // bouncer): SIGHUP's default action would end the engine. A reload asked
+    // for this early runs once the engine is up.
+    struct sigaction hup{};
+    hup.sa_handler = [](int) { g_reload = true; };
+    sigemptyset(&hup.sa_mask);
+    sigaction(SIGHUP, &hup, nullptr);
+
     std::vector<std::string> allow = build_allowlist(o);
     const PreflightResult pre = run_preflight(o, diag);
     if (!pre.ok) return 1;
@@ -236,10 +244,6 @@ int run_engine(const Options& o) {
     sigemptyset(&sa.sa_mask);
     sigaction(SIGINT, &sa, nullptr);
     sigaction(SIGTERM, &sa, nullptr);
-    struct sigaction hup{};
-    hup.sa_handler = [](int) { g_reload = true; };
-    sigemptyset(&hup.sa_mask);
-    sigaction(SIGHUP, &hup, nullptr);
 
     std::atomic<bool> enforce_mode{o.enforce};
     const char* mode_str = o.enforce ? "ENFORCE" : "DETECT";
