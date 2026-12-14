@@ -1,12 +1,19 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 #
-# Installs xdp-engine as four systemd services that run as the unprivileged
-# xdp-engine user:
-#   xdp-engine-api      Local API (block list), never root
-#   xdp-engine-bouncer  bouncer-xdp: root only to load XDP, then xdp-engine
-#   xdp-engine          the engine: root only to start up, then xdp-engine
+# Installs xdp-engine as four systemd services, each under its own
+# unprivileged user:
+#   xdp-engine-api      Local API (block list, dashboard): user xdp-engine-api,
+#                       never root, reads the database through group
+#                       xdp-engine-data
+#   xdp-engine-bouncer  bouncer-xdp: root only to load XDP, then
+#                       xdp-engine-bouncer
+#   xdp-engine          the engine: root only to start up, then xdp-engine,
+#                       which owns the database
 #   xdp-engine-nft      optional nftables bouncer instead of bouncer-xdp
+# Group xdp-engine is for people: it may use engine-cli and read the
+# settings. No service user is in it, so a broken-into service can't
+# command the firewall.
 #
 # Run from the source folder:  sudo ./install.sh
 # Programs come from build/ and settings from config/.
@@ -17,7 +24,11 @@ set -euo pipefail
 PREFIX=/opt/xdp-engine
 DATA=/var/lib/xdp-engine
 CONF=/etc/xdp-engine
-SVC_USER=xdp-engine
+SVC_USER=xdp-engine            # the engine; owns the database
+API_USER=xdp-engine-api        # local-api
+BOUNCER_USER=xdp-engine-bouncer
+ADMIN_GROUP=xdp-engine         # people who may use engine-cli
+DATA_GROUP=xdp-engine-data     # may read the database
 
 if [[ $EUID -ne 0 ]]; then
     echo "Run with sudo: sudo ./install.sh" >&2
@@ -39,12 +50,29 @@ else
     done
 fi
 
-echo "Creating the $SVC_USER user and group..."
-getent group "$SVC_USER" >/dev/null || groupadd --system "$SVC_USER"
-if ! id "$SVC_USER" >/dev/null 2>&1; then
-    useradd --system --gid "$SVC_USER" --home-dir "$DATA" --no-create-home \
-        --shell "$(command -v nologin || echo /usr/sbin/nologin)" "$SVC_USER"
+echo "Creating users and groups..."
+NOLOGIN=$(command -v nologin || echo /usr/sbin/nologin)
+getent group "$ADMIN_GROUP" >/dev/null || groupadd --system "$ADMIN_GROUP"
+getent group "$DATA_GROUP" >/dev/null || groupadd --system "$DATA_GROUP"
+if id "$SVC_USER" >/dev/null 2>&1; then
+    usermod --gid "$DATA_GROUP" "$SVC_USER"
+else
+    useradd --system --gid "$DATA_GROUP" --home-dir "$DATA" --no-create-home --shell "$NOLOGIN" "$SVC_USER"
 fi
+# Older installs had the engine's user in the admin group.
+gpasswd -d "$SVC_USER" "$ADMIN_GROUP" >/dev/null 2>&1 || true
+for u in "$API_USER" "$BOUNCER_USER"; do
+    if ! id "$u" >/dev/null 2>&1; then
+        useradd --system --user-group --home-dir / --no-create-home --shell "$NOLOGIN" "$u"
+    fi
+done
+usermod -aG "$DATA_GROUP" "$API_USER"
+# The engine reads logs: the journal through systemd-journal, and on
+# Debian-style systems auth.log and nginx logs through adm. With read
+# access through groups it gives up CAP_DAC_READ_SEARCH at start.
+for g in systemd-journal adm; do
+    getent group "$g" >/dev/null && usermod -aG "$g" "$SVC_USER"
+done
 
 echo "Installing programs to $PREFIX..."
 install -d -m 0755 -o root -g root "$PREFIX"
@@ -79,16 +107,21 @@ rm -rf "$PREFIX/parsers" "$PREFIX/rules.yaml" "$PREFIX/playbooks.yaml"
 ln -sf "$PREFIX/engine-cli" /usr/local/bin/engine-cli
 
 echo "Setting up $DATA (data) and $CONF (settings)..."
-install -d -m 0750 -o "$SVC_USER" -g "$SVC_USER" "$DATA"
+# Owned by the engine; group xdp-engine-data may read (setgid: new files
+# get that group too). The engine's umask keeps them 0640.
+install -d -m 2750 -o "$SVC_USER" -g "$DATA_GROUP" "$DATA"
 # Older installs kept the database next to the programs.
 if [[ -f $PREFIX/engine.db && ! -e $DATA/engine.db ]]; then
     mv "$PREFIX"/engine.db* "$DATA/"
 fi
 [[ -d $PREFIX/state && ! -e $DATA/state ]] && mv "$PREFIX/state" "$DATA/state"
-install -d -m 0700 -o "$SVC_USER" -g "$SVC_USER" "$DATA/state"
-chown -R "$SVC_USER:$SVC_USER" "$DATA"
+chown -R "$SVC_USER:$DATA_GROUP" "$DATA"
+chmod -R g-w,o-rwx "$DATA"
+chmod 2750 "$DATA"
+[[ -d $DATA/exports ]] && chmod 2750 "$DATA/exports"
+install -d -m 0700 -o "$SVC_USER" -g "$DATA_GROUP" "$DATA/state"
 
-install -d -m 0750 -o root -g "$SVC_USER" "$CONF"
+install -d -m 0750 -o root -g "$ADMIN_GROUP" "$CONF"
 if [[ ! -f $CONF/xdp-engine.env ]]; then
     iface=$(ip route show default 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')
     token=$(head -c 24 /dev/urandom | base64 | tr -d '/+=')
@@ -98,12 +131,12 @@ if [[ ! -f $CONF/xdp-engine.env ]]; then
         deploy/xdp-engine.env >"$CONF/xdp-engine.env"
     echo "  wrote $CONF/xdp-engine.env (interface ${iface:-eth0}, new random tokens)"
 fi
-chown root:"$SVC_USER" "$CONF/xdp-engine.env"
+chown root:"$ADMIN_GROUP" "$CONF/xdp-engine.env"
 chmod 0640 "$CONF/xdp-engine.env"
 
 if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != root ]]; then
-    usermod -aG "$SVC_USER" "$SUDO_USER"
-    echo "  added $SUDO_USER to the $SVC_USER group (engine-cli without sudo after you log out and back in)"
+    usermod -aG "$ADMIN_GROUP,$DATA_GROUP" "$SUDO_USER"
+    echo "  added $SUDO_USER to groups $ADMIN_GROUP and $DATA_GROUP (engine-cli and exports without sudo, after you log out and back in)"
 fi
 
 echo "Installing systemd services..."

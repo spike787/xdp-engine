@@ -28,6 +28,7 @@
 #include <iostream>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -145,17 +146,33 @@ bool run_nft_script(const std::string& script) {
 
 // --- Local API client (lapi_client.h) -------------------------------------
 
-// GET /decisions as a set of canonical addresses and ranges (nft sets
-// carry no expiry; the next poll drops what Local API no longer lists).
-bool fetch_decision_set(LapiClient& lapi, std::unordered_set<std::string>& out_ips) {
+// GET /decisions as a set of canonical addresses and ranges, with the
+// seconds each block has left (0 = permanent), for the elements' timeouts.
+bool fetch_decision_set(LapiClient& lapi, std::unordered_set<std::string>& out_ips,
+                        std::unordered_map<std::string, long long>& seconds_left, PrefixLimits limits) {
+    static std::unordered_set<std::string> refused_seen;
     std::unordered_map<std::string, long long> decisions;
     std::string error;
-    if (!fetch_decisions(lapi, decisions, error)) {
+    std::vector<std::string> refused;
+    const bool ok = fetch_decisions(lapi, decisions, error, limits, &refused);
+    for (const auto& r : refused) {
+        if (refused_seen.insert(r).second) {
+            std::cerr << "[bouncer-nft] refusing to block " << r << ": wider than /" << limits.v4 << " (IPv4) or /"
+                      << limits.v6 << " (IPv6); see --min-prefix4/6\n";
+        }
+    }
+    if (!ok) {
         std::cerr << "[bouncer-nft] " << error << "\n";
         return false;
     }
     out_ips.clear();
-    for (const auto& [addr, expiry] : decisions) out_ips.insert(addr);
+    seconds_left.clear();
+    const long long now = static_cast<long long>(time(nullptr));
+    for (const auto& [addr, expiry] : decisions) {
+        if (expiry != 0 && expiry <= now) continue;  // already over
+        out_ips.insert(addr);
+        seconds_left[addr] = expiry == 0 ? 0 : expiry - now;
+    }
     return true;
 }
 
@@ -179,9 +196,9 @@ bool setup(const std::string& iface) {
     // need, and nft can't change a set's flags in place. The table is
     // ours alone: drop it and rebuild; the next poll puts every current
     // decision back.
-    if (existed && ((st.set4 && !st.interval4) || (st.set6 && !st.interval6))) {
+    if (existed && ((st.set4 && !(st.interval4 && st.timeout4)) || (st.set6 && !(st.interval6 && st.timeout6)))) {
         std::cout << "[bouncer-nft] rebuilding table inet " << NFT_TABLE
-                  << " (set made by an older version, no range support)\n";
+                  << " (sets made by an older version, without range or timeout support)\n";
         if (!run_nft_script(std::string("destroy table inet ") + NFT_TABLE + "\n")) {
             std::cerr << "[bouncer-nft] failed to remove the old table\n";
             return false;
@@ -248,6 +265,7 @@ int main(int argc, char** argv) {
     int poll_interval_s = 2;
     std::string iface;
     std::string run_as;  // --user: switch to this user, keeping CAP_NET_ADMIN
+    PrefixLimits prefix_limits;  // --min-prefix4 / --min-prefix6
     LapiTlsConfig tls;
     tls.ca_cert = getenv_or("LAPI_CA_CERT", "");
     tls.client_cert = getenv_or("LAPI_CLIENT_CERT", "");
@@ -272,12 +290,22 @@ int main(int argc, char** argv) {
         else if (arg == "--lapi-client-key" && i + 1 < argc) tls.client_key = argv[++i];
         else if (arg == "--lapi-insecure-skip-verify") tls.insecure_skip_verify = true;
         else if (arg == "--user" && i + 1 < argc) run_as = argv[++i];
+        else if ((arg == "--min-prefix4" || arg == "--min-prefix6") && i + 1 < argc) {
+            const bool v4 = arg == "--min-prefix4";
+            const auto v = parse_prefix_limit(argv[++i], v4 ? 32 : 128);
+            if (!v) {
+                std::cerr << "[bouncer-nft] " << arg << " must be a whole number up to " << (v4 ? 32 : 128) << "\n";
+                return 1;
+            }
+            (v4 ? prefix_limits.v4 : prefix_limits.v6) = *v;
+        }
         else {
             std::cerr << "Usage: sudo " << argv[0]
                       << " [--iface IFACE] [--lapi-url URL] [--lapi-token TOKEN] "
                          "[--poll-interval SEC]\n"
                          "       [--lapi-ca-cert FILE] [--lapi-client-cert FILE] "
-                         "[--lapi-client-key FILE] [--lapi-insecure-skip-verify] [--user NAME]\n";
+                         "[--lapi-client-key FILE] [--lapi-insecure-skip-verify] [--user NAME]\n"
+                         "       [--min-prefix4 N] [--min-prefix6 N]\n";
             std::cerr << "       sudo " << argv[0] << " cleanup\n";
             return 1;
         }
@@ -377,9 +405,20 @@ int main(int argc, char** argv) {
         }
 
         std::unordered_set<std::string> desired;
-        if (state.complete() && fetch_decision_set(lapi, desired)) {
-            auto diff = diff_decisions(state.elements, drop_covered(desired));
-            std::string script = build_diff_script(NFT_TABLE, NFT_SET, NFT_SET6, diff);
+        std::unordered_map<std::string, long long> seconds_left;
+        if (state.complete() && fetch_decision_set(lapi, desired, seconds_left, prefix_limits)) {
+            desired = drop_covered(desired);
+            auto diff = diff_decisions(state.elements, desired);
+            // Kept elements whose expiry changed go out and back in.
+            std::unordered_map<std::string, long long> kept;
+            for (const auto& e : desired) {
+                if (state.elements.count(e)) kept[e] = seconds_left[e];
+            }
+            for (const auto& e : stale_timeouts(state, kept)) {
+                diff.to_remove.push_back(e);
+                diff.to_add.push_back(e);
+            }
+            std::string script = build_diff_script(NFT_TABLE, NFT_SET, NFT_SET6, diff, seconds_left);
             if (run_nft_script(script)) {
                 for (const auto& ip : diff.to_remove) std::cout << "[bouncer-nft] [RELEASE] unblocking " << ip << "\n";
                 for (const auto& ip : diff.to_add) std::cout << "[bouncer-nft] [ENFORCE] blocking " << ip << "\n";

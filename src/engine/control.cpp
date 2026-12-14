@@ -53,7 +53,9 @@ bool control_peer_allowed(int client_fd, gid_t allowed_gid) {
     struct ucred cred{};
     socklen_t len = sizeof cred;
     if (getsockopt(client_fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0) return false;
-    if (cred.uid == 0 || cred.uid == geteuid()) return true;
+    // Root, or a member of the admin group. Not the engine's own user: the
+    // service users must not be able to command the firewall.
+    if (cred.uid == 0) return true;
     if (allowed_gid == static_cast<gid_t>(-1)) return false;
     if (cred.gid == allowed_gid) return true;
     gid_t groups[256];

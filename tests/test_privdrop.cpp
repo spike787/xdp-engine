@@ -102,3 +102,27 @@ TEST(PrivDropTest, ChownTreeHandsOverAFolder) {
     EXPECT_EQ(privdrop::chown_tree(dir + "/missing", *t), "");
     std::filesystem::remove_all(dir);
 }
+
+// A capability is given up for good when the work succeeds without it,
+// and kept when it doesn't.
+TEST(CapDrop, DropIfNotNeeded) {
+    if (geteuid() != 0) GTEST_SKIP() << "needs root";
+    pid_t pid = fork();
+    if (pid == 0) {
+        const std::uint64_t bit = std::uint64_t(1) << CAP_DAC_READ_SEARCH;
+        bool saw_it_off = false;
+        if (capdrop::drop_if_not_needed(CAP_DAC_READ_SEARCH, [&] {
+                saw_it_off = !(capdrop::current_effective_caps() & bit);
+                return false;
+            })) _exit(1);
+        if (!saw_it_off || !(capdrop::current_effective_caps() & bit)) _exit(2);  // tried without, then back
+        if (!capdrop::drop_if_not_needed(CAP_DAC_READ_SEARCH, [] { return true; })) _exit(3);
+        std::uint64_t e = 0, p = 0, i = 0;
+        capdrop::raw_capget(e, p, i);
+        _exit((e & bit) || (p & bit) ? 4 : 0);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    EXPECT_TRUE(WIFEXITED(status));
+    EXPECT_EQ(WEXITSTATUS(status), 0);
+}

@@ -45,7 +45,7 @@
   `ENGINE_DB` if set, else `/var/lib/xdp-engine/engine.db` (services),
   else `engine.db` next to the source checkout. Point it at the one the
   engine writes, and make sure the engine is running. To read the
-  services' database you must be in the `xdp-engine` group.
+  services' database you must be in the `xdp-engine-data` group.
 
 **How do I detach XDP completely?**
 - As a service: `sudo systemctl stop xdp-engine xdp-engine-bouncer`

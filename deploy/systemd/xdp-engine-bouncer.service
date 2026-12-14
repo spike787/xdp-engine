@@ -11,7 +11,7 @@ Conflicts=xdp-engine-nft.service
 Type=simple
 EnvironmentFile=/etc/xdp-engine/xdp-engine.env
 WorkingDirectory=/opt/xdp-engine
-ExecStart=/opt/xdp-engine/bouncer-xdp ${IFACE} --user xdp-engine $BOUNCER_ARGS
+ExecStart=/opt/xdp-engine/bouncer-xdp ${IFACE} --user xdp-engine-bouncer $BOUNCER_ARGS
 # An explicit stop removes the XDP program; a crash restart re-attaches
 # and re-reads the block list within one poll.
 ExecStop=/opt/xdp-engine/bouncer-xdp cleanup ${IFACE}
@@ -31,6 +31,10 @@ ProtectClock=yes
 ProtectHostname=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 RestrictRealtime=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 SystemCallArchitectures=native

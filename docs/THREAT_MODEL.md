@@ -18,7 +18,7 @@ We assume the attacker can:
 - brute-force exposed services.
 
 We do not defend against an attacker who already has root on the host, or
-who is a member of the `xdp-engine` group.
+who is a member of the `xdp-engine` group (the admin group for people).
 
 ## Trust boundaries
 1. **Log files and the journal.** Untrusted content. Lines are parsed by
@@ -53,19 +53,30 @@ who is a member of the `xdp-engine` group.
    such a script out.
 
 ## Built-in mitigations
-- **Least privilege.** Installed as services, every program runs as the
-  `xdp-engine` user with `NO_NEW_PRIVS`. `local-api` never runs as root;
-  `bouncer-xdp` and `engine` are root only for setup. Afterwards
-  `bouncer-xdp` holds no capabilities, `bouncer-nft` only
-  `CAP_NET_ADMIN`, `engine` only `CAP_DAC_READ_SEARCH` (read logs, change
-  nothing). The systemd units add capability bounding sets and a
-  read-only file system apart from each program's data
+- **Least privilege, one user per service.** The engine runs as
+  `xdp-engine` and owns the database; `local-api`, the network-facing
+  part, runs as `xdp-engine-api` and can only read it (group
+  `xdp-engine-data`); the bouncers run as `xdp-engine-bouncer`. All have
+  `NO_NEW_PRIVS`. `local-api` never runs as root; `bouncer-xdp` and
+  `engine` are root only for setup. Afterwards `bouncer-xdp` and
+  `local-api` hold no capabilities, `bouncer-nft` only `CAP_NET_ADMIN`,
+  and `engine` none, or `CAP_DAC_READ_SEARCH` only if a log can't be read
+  without it. None of the service users may use the control socket: only
+  root and the `xdp-engine` group, which holds no service user. Code
+  running inside `local-api` can't change the block list or command the
+  engine. The systemd units add capability bounding sets and a read-only
+  file system apart from each program's data
   ([ADR-0015](adr/0015-service-user.md)).
+- **No blocking the world.** The bouncers refuse decisions wider than a
+  /16 (IPv4) or /32 (IPv6) (`--min-prefix4`, `--min-prefix6`), and the
+  console asks for `force` before allowing or blocking such a range.
 - **System call filter.** Once set up, every daemon installs a seccomp
   filter (`syscall_filter.h`) that refuses debugging other processes,
-  mounting, namespaces, kernel modules, kexec, reboot, swap, setting the
-  clock, raw I/O ports and the kernel keyring, and ends the process on
-  system calls from another ABI. The filter carries over to `nft` and
+  mounting, namespaces (`unshare`, `setns`, and `clone` with namespace
+  flags; `clone3` answers ENOSYS), io_uring, kernel modules, kexec,
+  reboot, swap, setting the clock, raw I/O ports and the kernel keyring,
+  and ends the process on system calls from another ABI. `local-api` also
+  refuses `bpf()`. The filter carries over to `nft` and
   `journalctl`, which the daemons start. The systemd units add a
   `SystemCallFilter=` of their own from the first instruction.
 - **Validated addresses.** Every address from a log line, a command or
@@ -126,8 +137,9 @@ who is a member of the `xdp-engine` group.
   through rsyslog, any local user can write lines in its format with
   `logger`, and get an address blocked. Prefer journald (the default when
   there is no `/var/log/secure`), where the sender is checked.
-- **`CAP_DAC_READ_SEARCH` is broad.** The engine can read any file. It is
-  kept because auth logs are often root-only.
+- **`CAP_DAC_READ_SEARCH` is broad.** The engine keeps it, and can read any
+  file, where a log it reads is root-only (`/var/log/secure` on Fedora with
+  rsyslog). With journald, or logs readable through a group, it's dropped.
 - **One decision store.** Several hosts' bouncers can share one Local API
   (see the multi-host lab), but detection state isn't shared between
   engines.

@@ -10,6 +10,8 @@
 
 #include <sstream>
 #include <string>
+#include <unordered_map>
+#include <algorithm>
 #include <unordered_set>
 #include <vector>
 
@@ -46,6 +48,16 @@ inline bool nft_is_v4(const std::string& canonical) {
 // an element with extra state (timeout, counter) wrapped in
 // {"elem": {"val": ..}}. A {"range": [a, b]} that isn't a prefix can't
 // come from this bouncer and is skipped.
+// Seconds until an element of `nft -j list` output expires, or 0 if it has
+// no timeout.
+inline long long nft_elem_expires_in(const nlohmann::json& e) {
+    if (!e.is_object() || !e.contains("elem") || !e["elem"].is_object()) return 0;
+    const auto& el = e["elem"];
+    if (el.contains("expires") && el["expires"].is_number()) return std::max(1LL, el["expires"].get<long long>());
+    if (el.contains("timeout") && el["timeout"].is_number()) return std::max(1LL, el["timeout"].get<long long>());
+    return 0;
+}
+
 inline std::string nft_elem_to_text(const nlohmann::json& e) {
     if (e.is_string()) return addrpfx::canonical(e.get<std::string>()).value_or("");
     if (!e.is_object()) return "";
@@ -96,10 +108,14 @@ inline std::unordered_set<std::string> drop_covered(const std::unordered_set<std
 struct NftTableState {
     bool set4 = false, set6 = false;            // sets exist
     bool interval4 = false, interval6 = false;  // ...with range support
+    bool timeout4 = false, timeout6 = false;    // ...and element timeouts
     bool chain = false;
     bool rule4 = false, rule6 = false;          // our drop rules, by comment
     std::unordered_set<std::string> elements;   // both sets, canonical text
-    bool complete() const { return set4 && set6 && interval4 && interval6 && chain && rule4 && rule6; }
+    std::unordered_map<std::string, long long> expires_in;  // element -> seconds left, 0 = no timeout
+    bool complete() const {
+        return set4 && set6 && interval4 && interval6 && timeout4 && timeout6 && chain && rule4 && rule6;
+    }
 };
 
 inline bool nft_set_flag(const nlohmann::json& set_obj, const char* flag) {
@@ -132,10 +148,13 @@ inline bool parse_table_state(const std::string& nft_json, const std::string& se
             if (name != set4 && name != set6) continue;
             (name == set4 ? out.set4 : out.set6) = true;
             (name == set4 ? out.interval4 : out.interval6) = nft_set_flag(so, "interval");
+            (name == set4 ? out.timeout4 : out.timeout6) = nft_set_flag(so, "timeout");
             if (so.contains("elem") && so["elem"].is_array()) {
                 for (const auto& e : so["elem"]) {
                     std::string t = nft_elem_to_text(e);
-                    if (!t.empty()) out.elements.insert(std::move(t));
+                    if (t.empty()) continue;
+                    out.expires_in[t] = nft_elem_expires_in(e);
+                    out.elements.insert(std::move(t));
                 }
             }
         } else if (item.contains("chain") && item["chain"].is_object()) {
@@ -163,10 +182,15 @@ inline bool parse_table_state(const std::string& nft_json, const std::string& se
 // is already gone), rather than `delete element` (which errors on a
 // missing element), so one stale removal can't abort a batch of adds.
 //
+// Elements added with a timeout (seconds, from `timeouts`; missing or 0 =
+// none) are removed by the kernel when it runs out, so a block ends on time
+// even while Local API is down.
+//
 // Returns an empty string if there's nothing to do, so the caller can
 // skip the subprocess entirely on a no-op poll.
 inline std::string build_diff_script(const std::string& table, const std::string& set4,
-                                      const std::string& set6, const DecisionDiff<std::string>& diff) {
+                                      const std::string& set6, const DecisionDiff<std::string>& diff,
+                                      const std::unordered_map<std::string, long long>& timeouts = {}) {
     if (diff.to_add.empty() && diff.to_remove.empty()) return "";
 
     std::ostringstream script;
@@ -174,9 +198,30 @@ inline std::string build_diff_script(const std::string& table, const std::string
         script << "destroy element inet " << table << " " << (nft_is_v4(t) ? set4 : set6) << " { " << t << " }\n";
     }
     for (const auto& t : diff.to_add) {
-        script << "add element inet " << table << " " << (nft_is_v4(t) ? set4 : set6) << " { " << t << " }\n";
+        script << "add element inet " << table << " " << (nft_is_v4(t) ? set4 : set6) << " { " << t;
+        auto it = timeouts.find(t);
+        if (it != timeouts.end() && it->second > 0) script << " timeout " << it->second << "s";
+        script << " }\n";
     }
     return script.str();
+}
+
+// Elements already in the sets whose expiry no longer matches the decision
+// (a block extended, made permanent, or shortened): to be removed and added
+// again with the right timeout. `want`: element -> seconds left wanted, 0 =
+// permanent. A few seconds' difference is the time since the last poll.
+inline std::vector<std::string> stale_timeouts(const NftTableState& st,
+                                               const std::unordered_map<std::string, long long>& want) {
+    std::vector<std::string> out;
+    for (const auto& [elem, wanted] : want) {
+        auto it = st.expires_in.find(elem);
+        if (it == st.expires_in.end()) continue;
+        const long long have = it->second;
+        if ((wanted == 0) != (have == 0) || (wanted > 0 && (wanted - have > 5 || have - wanted > 5))) {
+            out.push_back(elem);
+        }
+    }
+    return out;
 }
 
 // Builds the one-time (but safe-to-repeat) nft(8) script that creates
@@ -188,8 +233,8 @@ inline std::string build_setup_script(const std::string& table, const std::strin
                                        const std::string& set6, const std::string& chain) {
     std::ostringstream script;
     script << "add table inet " << table << "\n";
-    script << "add set inet " << table << " " << set4 << " { type ipv4_addr; flags interval; }\n";
-    script << "add set inet " << table << " " << set6 << " { type ipv6_addr; flags interval; }\n";
+    script << "add set inet " << table << " " << set4 << " { type ipv4_addr; flags interval,timeout; }\n";
+    script << "add set inet " << table << " " << set6 << " { type ipv6_addr; flags interval,timeout; }\n";
     script << "add chain inet " << table << " " << chain
            << " { type filter hook input priority 0; policy accept; }\n";
     return script.str();

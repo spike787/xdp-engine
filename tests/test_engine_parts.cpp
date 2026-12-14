@@ -333,3 +333,14 @@ TEST(MinuteBudgetTest, CapsEachKindPerMinute) {
     EXPECT_TRUE(b.take("port_scan", t + 60000));  // the next minute
     EXPECT_EQ(b.refused(), 7u);
 }
+
+// Very wide allows and blocks need "force": `allow 0.0.0.0/0` would let
+// everything past the kernel's block list.
+TEST_F(CommandFixture, WideRangesNeedForce) {
+    EXPECT_NE(run("allow 0.0.0.0/0")[0].find("add \"force\""), std::string::npos);
+    EXPECT_NE(run("allow ::/0")[0].find("add \"force\""), std::string::npos);
+    EXPECT_NE(run("block 0.0.0.0/1")[0].find("add \"force\""), std::string::npos);
+    EXPECT_NE(run("block 10.0.0.0/8 600")[0].find("add \"force\""), std::string::npos);
+    EXPECT_EQ(run("allow 192.0.2.0/24")[0].find("add \"force\""), std::string::npos);
+    EXPECT_EQ(run("allow 10.0.0.0/8 force")[0].find("add \"force\""), std::string::npos);
+}

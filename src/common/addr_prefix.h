@@ -43,6 +43,7 @@ inline void mask(addr16& a, unsigned bits) {
 // "a.b.c.d", "a.b.c.d/n" (0-32), an IPv6 address, or "v6/n" (0-128).
 // The address part is masked to the prefix, so "10.1.2.3/24" means
 // 10.1.2.0/24.
+
 inline std::optional<lpm_key> parse(const std::string& text) {
     std::string addr = text;
     int plen = -1;
@@ -71,6 +72,28 @@ inline std::optional<lpm_key> parse(const std::string& text) {
     mask(a, k.prefixlen);
     std::memcpy(k.addr, a.w, 16);
     return k;
+}
+
+// Prefix length within its own family: 0-32 for IPv4, 0-128 for IPv6.
+inline unsigned family_prefixlen(const lpm_key& k) {
+    addr16 a{};
+    std::memcpy(a.w, k.addr, 16);
+    return (k.prefixlen >= 96 && is_v4_mapped(a)) ? k.prefixlen - 96 : k.prefixlen;
+}
+inline bool is_v4(const lpm_key& k) {
+    addr16 a{};
+    std::memcpy(a.w, k.addr, 16);
+    return k.prefixlen >= 96 && is_v4_mapped(a);
+}
+
+// Shorter prefixes than these (wider than a /16 of IPv4, a /32 of IPv6)
+// cover so many people that blocking or allowing one is almost always a
+// mistake or an attack: the bouncers refuse such blocks by default, and
+// the engine's console asks for "force".
+inline constexpr unsigned kMinPrefix4 = 16;
+inline constexpr unsigned kMinPrefix6 = 32;
+inline bool broader_than(const lpm_key& k, unsigned min4 = kMinPrefix4, unsigned min6 = kMinPrefix6) {
+    return family_prefixlen(k) < (is_v4(k) ? min4 : min6);
 }
 
 // Canonical text: "203.0.113.9", "203.0.113.0/24", "2001:db8::1",

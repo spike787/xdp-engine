@@ -101,6 +101,21 @@ inline bool raw_capset(std::uint64_t effective, std::uint64_t permitted,
 
 // --- public API --------------------------------------------------------
 
+// Runs `works` with `cap` out of the effective set. If it returns true the
+// capability is given up for good (effective, permitted and inheritable);
+// if not, it is made effective again. Returns whether it was given up.
+template <typename Works>
+inline bool drop_if_not_needed(int cap, Works works) {
+    std::uint64_t eff = 0, perm = 0, inh = 0;
+    if (!raw_capget(eff, perm, inh)) return false;
+    const std::uint64_t bit = std::uint64_t(1) << cap;
+    if (!(perm & bit)) return true;
+    if (!raw_capset(eff & ~bit, perm, inh)) return false;
+    if (works()) return raw_capset(eff & ~bit, perm & ~bit, inh & ~bit);
+    raw_capset(eff, perm, inh);
+    return false;
+}
+
 // Returns this process's current effective capability set, or 0 on failure
 // (capget() failing at all is itself unusual and treated as "nothing held").
 inline std::uint64_t current_effective_caps() {

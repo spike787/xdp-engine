@@ -20,9 +20,10 @@ const char* kFullTable = R"({"nftables":[
  {"metainfo":{"version":"1.0.9","release_name":"Old Doc Yak #3","json_schema_version":1}},
  {"table":{"family":"inet","name":"xdp_engine","handle":1}},
  {"set":{"family":"inet","name":"blocked_ips","table":"xdp_engine","type":"ipv4_addr","handle":1,
-   "flags":["interval"],"elem":[{"prefix":{"addr":"198.51.100.0","len":24}},"203.0.113.9"]}},
+   "flags":["interval","timeout"],"elem":[{"prefix":{"addr":"198.51.100.0","len":24}},"203.0.113.9",
+   {"elem":{"val":"203.0.113.10","timeout":600,"expires":590}}]}},
  {"set":{"family":"inet","name":"blocked_ips6","table":"xdp_engine","type":"ipv6_addr","handle":2,
-   "flags":["interval"],"elem":[{"prefix":{"addr":"2001:db8:bad::","len":48}}]}},
+   "flags":["interval","timeout"],"elem":[{"prefix":{"addr":"2001:db8:bad::","len":48}}]}},
  {"chain":{"family":"inet","table":"xdp_engine","name":"input","handle":3,"type":"filter",
    "hook":"input","prio":0,"policy":"accept"}},
  {"rule":{"family":"inet","table":"xdp_engine","chain":"input","handle":4,"comment":"xdp-engine-bouncer-nft",
@@ -42,7 +43,41 @@ NftTableState parse(const std::string& json) {
 TEST(NftBouncerCoreTest, ReadsACompleteTable) {
     auto st = parse(kFullTable);
     EXPECT_TRUE(st.complete());
-    EXPECT_EQ(st.elements, (Set{"198.51.100.0/24", "203.0.113.9", "2001:db8:bad::/48"}));
+    EXPECT_EQ(st.elements, (Set{"198.51.100.0/24", "203.0.113.9", "203.0.113.10", "2001:db8:bad::/48"}));
+    EXPECT_EQ(st.expires_in.at("203.0.113.10"), 590);
+    EXPECT_EQ(st.expires_in.at("203.0.113.9"), 0);
+}
+
+// Sets made before timeouts: the table counts as incomplete, so setup
+// rebuilds it.
+TEST(NftBouncerCoreTest, SetsWithoutTimeoutFlagAreIncomplete) {
+    std::string json = kFullTable;
+    for (auto p = json.find(R"(["interval","timeout"])"); p != std::string::npos;
+         p = json.find(R"(["interval","timeout"])")) {
+        json.replace(p, 22, R"(["interval"])");
+    }
+    auto st = parse(json);
+    EXPECT_FALSE(st.timeout4);
+    EXPECT_FALSE(st.complete());
+}
+
+// Blocks are added with the time they have left, so the kernel ends them
+// on time even when Local API is down; a changed expiry is re-applied.
+TEST(NftBouncerCoreTest, ElementsCarryTheirTimeout) {
+    DecisionDiff<std::string> diff;
+    diff.to_add = {"198.51.100.7", "2001:db8::/48"};
+    std::string script = build_diff_script("xdp_engine", "blocked_ips", "blocked_ips6", diff,
+                                           {{"198.51.100.7", 600}, {"2001:db8::/48", 0}});
+    EXPECT_NE(script.find("add element inet xdp_engine blocked_ips { 198.51.100.7 timeout 600s }"), std::string::npos);
+    EXPECT_NE(script.find("add element inet xdp_engine blocked_ips6 { 2001:db8::/48 }"), std::string::npos);
+
+    auto st = parse(kFullTable);
+    auto stale = stale_timeouts(st, {{"203.0.113.10", 592},     // same, within a poll
+                                     {"203.0.113.9", 0},         // permanent, still permanent
+                                     {"198.51.100.0/24", 3600}});  // was permanent, now has an end
+    EXPECT_EQ(stale, std::vector<std::string>{"198.51.100.0/24"});
+    stale = stale_timeouts(st, {{"203.0.113.10", 3600}});         // extended
+    EXPECT_EQ(stale, std::vector<std::string>{"203.0.113.10"});
 }
 
 TEST(NftBouncerCoreTest, MissingRuleMakesTheTableIncomplete) {
@@ -60,8 +95,8 @@ TEST(NftBouncerCoreTest, MissingRuleMakesTheTableIncomplete) {
 
 TEST(NftBouncerCoreTest, EmptySetsHaveNoElemKeyAndReadAsEmpty) {
     auto st = parse(R"({"nftables":[
-        {"set":{"name":"blocked_ips","flags":["interval"]}},
-        {"set":{"name":"blocked_ips6","flags":["interval"]}}]})");
+        {"set":{"name":"blocked_ips","flags":["interval","timeout"]}},
+        {"set":{"name":"blocked_ips6","flags":["interval","timeout"]}}]})");
     EXPECT_TRUE(st.set4 && st.set6 && st.interval4 && st.interval6);
     EXPECT_TRUE(st.elements.empty());
     EXPECT_FALSE(st.complete());  // no chain, no rules
@@ -139,9 +174,9 @@ TEST(NftBouncerCoreTest, EachFamilyGoesToItsOwnSetAndRemovalsComeFirst) {
 TEST(NftBouncerCoreTest, SetupScriptOnlyUsesIdempotentAddVerb) {
     std::string script = build_setup_script("xdp_engine", "blocked_ips", "blocked_ips6", "input");
     EXPECT_NE(script.find("add table inet xdp_engine"), std::string::npos);
-    EXPECT_NE(script.find("add set inet xdp_engine blocked_ips { type ipv4_addr; flags interval; }"),
+    EXPECT_NE(script.find("add set inet xdp_engine blocked_ips { type ipv4_addr; flags interval,timeout; }"),
               std::string::npos);
-    EXPECT_NE(script.find("add set inet xdp_engine blocked_ips6 { type ipv6_addr; flags interval; }"),
+    EXPECT_NE(script.find("add set inet xdp_engine blocked_ips6 { type ipv6_addr; flags interval,timeout; }"),
               std::string::npos);
     EXPECT_NE(script.find("add chain inet xdp_engine input"), std::string::npos);
     EXPECT_NE(script.find("hook input"), std::string::npos);

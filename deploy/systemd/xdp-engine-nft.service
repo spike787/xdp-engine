@@ -10,7 +10,7 @@ Conflicts=xdp-engine-bouncer.service
 [Service]
 Type=simple
 EnvironmentFile=/etc/xdp-engine/xdp-engine.env
-ExecStart=/opt/xdp-engine/bouncer-nft --user xdp-engine
+ExecStart=/opt/xdp-engine/bouncer-nft --user xdp-engine-bouncer
 ExecStop=/opt/xdp-engine/bouncer-nft cleanup
 Restart=on-failure
 RestartSec=2
@@ -28,6 +28,8 @@ ProtectClock=yes
 ProtectHostname=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 RestrictRealtime=yes
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 SystemCallArchitectures=native

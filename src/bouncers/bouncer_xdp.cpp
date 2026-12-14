@@ -17,7 +17,6 @@
 #include <arpa/inet.h>
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
-#include <grp.h>
 #include <net/if.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -82,47 +81,6 @@ bool pin_all_maps(struct bpf_object* obj) {
 
 int open_pinned_map(const char* name) {
     return bpf_obj_get(pin_path(name).c_str());
-}
-
-// ADR-0006 (optional, opt-in): chgrp+chmod every pin under XDP_ENGINE_PIN_DIR
-// to a shared group so engine - which never holds any capability at all,
-// see capdrop.h - can open and read/write them as a genuinely non-root user,
-// rather than needing to stay root (or hold CAP_BPF) just to get past the
-// bpffs directory's default root:root 0700 permissions. Off by default
-// (XDP_ENGINE_GROUP unset): existing deployments that run everything as
-// root are unaffected. Only runs on a fresh cold-start attach, since an
-// existing resumed-from pin's ownership was already handled the first time
-// it was created.
-void maybe_chgrp_pins(struct bpf_object* obj) {
-    const char* group_name = std::getenv("XDP_ENGINE_GROUP");
-    if (!group_name || !*group_name) return;
-
-    struct group* gr = getgrnam(group_name);
-    if (!gr) {
-        std::cerr << "[bouncer-xdp] XDP_ENGINE_GROUP=" << group_name
-                  << " does not name a real group - leaving pins root-owned ("
-                  << std::strerror(errno) << ")\n";
-        return;
-    }
-
-    auto chgrp_one = [&](const std::string& path, mode_t mode) {
-        if (chown(path.c_str(), static_cast<uid_t>(-1), gr->gr_gid) != 0) {
-            std::cerr << "[bouncer-xdp] chown " << path << " to group " << group_name
-                      << " failed: " << std::strerror(errno) << "\n";
-            return;
-        }
-        if (chmod(path.c_str(), mode) != 0) {
-            std::cerr << "[bouncer-xdp] chmod " << path << " failed: " << std::strerror(errno) << "\n";
-        }
-    };
-
-    chgrp_one(XDP_ENGINE_PIN_DIR, 0750); // dir: group can traverse + list, not write new pins
-    struct bpf_map* map;
-    bpf_object__for_each_map(map, obj) {
-        chgrp_one(pin_path(bpf_map__name(map)), 0660); // engine both reads and updates these
-    }
-    std::cout << "[bouncer-xdp] pinned maps now group-readable/writable by '" << group_name
-              << "' - engine can run as a non-root member of that group\n";
 }
 
 bool already_attached() {
@@ -235,7 +193,7 @@ int main(int argc, char** argv) {
                   << " <iface> [--lapi-url URL] [--lapi-token TOKEN] [--poll-interval SEC]\n"
                      "       [--lapi-ca-cert FILE] [--lapi-client-cert FILE] "
                      "[--lapi-client-key FILE] [--lapi-insecure-skip-verify] [--user NAME]\n"
-                     "       [--state-entries N]\n";
+                     "       [--state-entries N] [--min-prefix4 N] [--min-prefix6 N]\n";
         std::cerr << "       sudo " << argv[0] << " cleanup <iface>\n";
         return 1;
     }
@@ -257,6 +215,7 @@ int main(int argc, char** argv) {
     int poll_interval_s = 2;
     std::string run_as;  // --user: switch to this user once attached
     std::uint32_t state_entries = 0;  // --state-entries; 0: from the machine's memory (map_sizes.h)
+    PrefixLimits prefix_limits;       // --min-prefix4 / --min-prefix6
     LapiTlsConfig tls;
     tls.ca_cert = getenv_or("LAPI_CA_CERT", "");
     tls.client_cert = getenv_or("LAPI_CLIENT_CERT", "");
@@ -280,6 +239,15 @@ int main(int argc, char** argv) {
         else if (arg == "--lapi-client-key" && i + 1 < argc) tls.client_key = argv[++i];
         else if (arg == "--lapi-insecure-skip-verify") tls.insecure_skip_verify = true;
         else if (arg == "--user" && i + 1 < argc) run_as = argv[++i];
+        else if ((arg == "--min-prefix4" || arg == "--min-prefix6") && i + 1 < argc) {
+            const bool v4 = arg == "--min-prefix4";
+            const auto v = parse_prefix_limit(argv[++i], v4 ? 32 : 128);
+            if (!v) {
+                std::cerr << "[bouncer-xdp] " << arg << " must be a whole number up to " << (v4 ? 32 : 128) << "\n";
+                return 1;
+            }
+            (v4 ? prefix_limits.v4 : prefix_limits.v6) = *v;
+        }
         else if (arg == "--state-entries" && i + 1 < argc) {
             const auto v = map_sizes::parse_entries(argv[++i]);
             if (!v) {
@@ -423,7 +391,6 @@ int main(int argc, char** argv) {
         std::cout << "[bouncer-xdp] attached xdp_firewall to " << iface
                   << " and pinned all maps + link under " << XDP_ENGINE_PIN_DIR << "\n";
 
-        maybe_chgrp_pins(obj);
     }
 
     // Loading, attaching and pinning (above) need CAP_BPF and
@@ -451,6 +418,7 @@ int main(int argc, char** argv) {
     // on resume this lets the first poll release anything that should no
     // longer be blocked (see read_enforced's comment).
     std::unordered_map<std::string, long long> enforced;   // canonical -> expiry (Unix s, 0 = permanent)
+    std::unordered_set<std::string> refused_seen;          // too-wide decisions already reported
     {
         auto existing = read_enforced(blocked_fd);
         const std::uint64_t mono = mono_now_ns();
@@ -474,7 +442,15 @@ int main(int argc, char** argv) {
     while (g_running) {
         std::unordered_map<std::string, long long> desired;
         std::string fetch_error;
-        if (fetch_decisions(lapi, desired, fetch_error)) {
+        std::vector<std::string> refused;
+        const bool fetched = fetch_decisions(lapi, desired, fetch_error, prefix_limits, &refused);
+        for (const auto& r : refused) {
+            if (refused_seen.insert(r).second) {
+                std::cerr << "[bouncer-xdp] refusing to block " << r << ": wider than /" << prefix_limits.v4
+                          << " (IPv4) or /" << prefix_limits.v6 << " (IPv6); see --min-prefix4/6\n";
+            }
+        }
+        if (fetched) {
             for (const auto& [k, exp] : desired) {
                 auto have = enforced.find(k);
                 if (have != enforced.end() && have->second == exp) continue;   // unchanged

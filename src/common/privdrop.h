@@ -34,6 +34,7 @@
 #include <initializer_list>
 #include <optional>
 #include <string>
+#include <algorithm>
 #include <vector>
 
 #include "capdrop.h"
@@ -137,6 +138,20 @@ inline std::string drop_to(const Target& t, std::initializer_list<int> keep, con
                      static_cast<unsigned>(t.uid), capdrop::mask_to_names(capdrop::current_effective_caps()).c_str());
     }
     return "";
+}
+
+// Whether this process is in any of these groups (by name).
+inline bool in_any_group(std::initializer_list<const char*> names) {
+    std::vector<gid_t> gids(static_cast<std::size_t>(std::max(getgroups(0, nullptr), 0)) + 1);
+    const int n = getgroups(static_cast<int>(gids.size()), gids.data());
+    if (n < 0) return false;
+    gids.resize(static_cast<std::size_t>(n));
+    gids.push_back(getegid());
+    for (const char* name : names) {
+        auto g = group_id(name);
+        if (g && std::find(gids.begin(), gids.end(), *g) != gids.end()) return true;
+    }
+    return false;
 }
 
 }  // namespace privdrop

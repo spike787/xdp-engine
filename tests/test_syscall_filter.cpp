@@ -7,6 +7,8 @@
 #include <fcntl.h>
 #include <sched.h>
 #include <sys/mount.h>
+#include <sched.h>
+#include <signal.h>
 #include <sys/ptrace.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
@@ -122,3 +124,43 @@ TEST(SyscallFilter, OtherAbiEndsTheProcess) {
     EXPECT_TRUE(rc == 100 + SIGSYS || rc == 100 + SIGSEGV) << rc;
 }
 #endif
+
+// Namespaces through clone(), and io_uring, are refused too; clone3() says
+// ENOSYS so glibc uses clone() (threads still start: see above).
+TEST(SyscallFilter, CloneNamespacesAndIoUringAreRefused) {
+    if (!supported()) GTEST_SKIP() << "no filter for this architecture";
+    int rc = in_child([] {
+        if (!syscall_filter::install().empty()) return 1;
+        errno = 0;
+        if (syscall(SYS_clone, CLONE_NEWUSER | SIGCHLD, 0, 0, 0, 0) != -1 || errno != EPERM) return 2;
+        errno = 0;
+        if (syscall(SYS_clone, CLONE_NEWNET | SIGCHLD, 0, 0, 0, 0) != -1 || errno != EPERM) return 3;
+#ifdef SYS_clone3
+        errno = 0;
+        if (syscall(SYS_clone3, nullptr, 0) != -1 || errno != ENOSYS) return 4;
+#endif
+#ifdef SYS_io_uring_setup
+        errno = 0;
+        if (syscall(SYS_io_uring_setup, 1, nullptr) != -1 || errno != EPERM) return 5;
+#endif
+        // a plain fork through clone() still works
+        long pid = syscall(SYS_clone, SIGCHLD, 0, 0, 0, 0);
+        if (pid == 0) _exit(0);
+        if (pid < 0) return 6;
+        int status = 0;
+        waitpid(static_cast<pid_t>(pid), &status, 0);
+        return 0;
+    });
+    EXPECT_EQ(rc, 0);
+}
+
+TEST(SyscallFilter, BpfRefusedWhenNotAllowed) {
+    if (!supported()) GTEST_SKIP() << "no filter for this architecture";
+    int rc = in_child([] {
+        if (!syscall_filter::install(false).empty()) return 1;
+        errno = 0;
+        if (syscall(SYS_bpf, 0, nullptr, 0) != -1 || errno != EPERM) return 2;
+        return 0;
+    });
+    EXPECT_EQ(rc, 0);
+}

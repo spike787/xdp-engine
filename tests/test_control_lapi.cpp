@@ -3,7 +3,10 @@
 // client (lapi_client.h).
 #include <gtest/gtest.h>
 #include <httplib.h>
+#include <grp.h>
 #include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -222,15 +225,76 @@ TEST(LapiClient, ParsesDecisions) {
         {"ip": "198.51.100.7", "expires_at_unix": 200},
         {"ip": "2001:DB8::1", "expires_at_unix": 0},
         {"ip": "2001:db8::1", "expires_at_unix": 50},
-        {"ip": "10.0.0.0/8"},
+        {"ip": "10.0.0.0/16"},
         {"ip": "not an address"},
         "junk"
     ])", out, error)) << error;
     EXPECT_EQ(out.size(), 3u);
     EXPECT_EQ(out["198.51.100.7"], 200);   // the later expiry wins
     EXPECT_EQ(out["2001:db8::1"], 0);       // permanent wins
-    EXPECT_EQ(out["10.0.0.0/8"], 0);
+    EXPECT_EQ(out["10.0.0.0/16"], 0);
     EXPECT_FALSE(parse_decisions("{\"ip\": 1}", out, error));
     EXPECT_FALSE(parse_decisions("nope", out, error));
     EXPECT_EQ(out.size(), 3u);  // a failed parse leaves what was there
+}
+
+// Decisions wider than a /16 (IPv4) or /32 (IPv6) are refused by default:
+// a bad or forged decision can't cut the host off from the world.
+TEST(LapiClient, RefusesOverlyBroadDecisions) {
+    std::unordered_map<std::string, long long> out;
+    std::vector<std::string> refused;
+    std::string error;
+    ASSERT_TRUE(parse_decisions(R"([{"ip":"0.0.0.0/1"},{"ip":"::/1"},{"ip":"10.0.0.0/8"},)"
+                                R"({"ip":"198.51.100.0/24"},{"ip":"2001:db8::/32"},{"ip":"2001:db8::/31"}])",
+                                out, error, PrefixLimits{}, &refused));
+    EXPECT_EQ(out.size(), 2u);
+    EXPECT_TRUE(out.count("198.51.100.0/24"));
+    EXPECT_TRUE(out.count("2001:db8::/32"));
+    EXPECT_EQ(refused.size(), 4u);
+    // configurable
+    refused.clear();
+    ASSERT_TRUE(parse_decisions(R"([{"ip":"10.0.0.0/8"}])", out, error, PrefixLimits{8, 32}, &refused));
+    EXPECT_TRUE(out.count("10.0.0.0/8"));
+    EXPECT_TRUE(refused.empty());
+    EXPECT_EQ(parse_prefix_limit("16", 32), 16u);
+    EXPECT_FALSE(parse_prefix_limit("33", 32).has_value());
+    EXPECT_FALSE(parse_prefix_limit("x", 32).has_value());
+}
+
+// Who may command the engine: root and members of the admin group. A
+// service user (here uid 65534) that isn't in it may not, even though the
+// engine itself runs as a service user.
+TEST(ControlAuth, OnlyRootAndTheAdminGroup) {
+    if (geteuid() != 0) GTEST_SKIP() << "needs root to connect as other users";
+    const std::string path = "/tmp/xdp-ctl-test-" + std::to_string(getpid()) + ".sock";
+    int srv = socket(AF_UNIX, SOCK_STREAM, 0);
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    std::snprintf(addr.sun_path, sizeof addr.sun_path, "%s", path.c_str());
+    unlink(path.c_str());
+    ASSERT_EQ(bind(srv, reinterpret_cast<sockaddr*>(&addr), sizeof addr), 0);
+    chmod(path.c_str(), 0666);
+    ASSERT_EQ(listen(srv, 4), 0);
+    const gid_t admin = 64999;
+    auto connect_as = [&](uid_t uid, std::vector<gid_t> groups) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            if (setgroups(groups.size(), groups.data()) != 0 || setgid(65534) != 0 || setuid(uid) != 0) _exit(1);
+            int c = socket(AF_UNIX, SOCK_STREAM, 0);
+            if (connect(c, reinterpret_cast<sockaddr*>(&addr), sizeof addr) != 0) _exit(2);
+            char b;
+            (void)read(c, &b, 1);
+            _exit(0);
+        }
+        int fd = accept(srv, nullptr, nullptr);
+        bool ok = control_peer_allowed(fd, admin);
+        close(fd);
+        waitpid(pid, nullptr, 0);
+        return ok;
+    };
+    EXPECT_FALSE(connect_as(65534, {}));
+    EXPECT_TRUE(connect_as(65534, {admin}));
+    EXPECT_TRUE(connect_as(0, {}));
+    close(srv);
+    unlink(path.c_str());
 }

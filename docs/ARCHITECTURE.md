@@ -98,10 +98,11 @@ key.
 
 ## Privileges
 
-Installed as services (`install.sh`, `deploy/systemd/`), every program
-runs as the `xdp-engine` user ([ADR-0015](adr/0015-service-user.md)).
-`local-api` never runs as root. `bouncer-xdp` and `engine` start as root
-only for setup (load XDP; open the maps and create the socket), then
-switch user. Afterwards `bouncer-xdp` holds no capabilities, `bouncer-nft`
-only `CAP_NET_ADMIN`, and `engine` only `CAP_DAC_READ_SEARCH` to read
-root-only logs.
+Installed as services (`install.sh`, `deploy/systemd/`), each program
+runs as its own user ([ADR-0015](adr/0015-service-user.md)): `engine` as
+`xdp-engine` (owns the database), `local-api` as `xdp-engine-api` (reads
+it), the bouncers as `xdp-engine-bouncer`. `local-api` never runs as root.
+`bouncer-xdp` and `engine` start as root only for setup (load XDP; open the
+maps and create the socket), then switch user. Afterwards `bouncer-xdp`
+holds no capabilities, `bouncer-nft` only `CAP_NET_ADMIN`, and `engine`
+none, or `CAP_DAC_READ_SEARCH` if a log is root-only.
