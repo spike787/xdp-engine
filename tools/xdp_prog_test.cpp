@@ -859,20 +859,32 @@ int main() {
     {
         int budget_fd = bpf_object__find_map_fd_by_name(obj, "event_budget");
         drain();
-        int scanners = EVENT_BUDGET_PER_SEC + 300;
+        // Start this second's budget nearly spent, so the test doesn't
+        // depend on how many packets a slow runner pushes per second.
+        std::uint32_t r = REASON_PORTSCAN;
+        timespec ts{};
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        std::vector<event_budget> b(ncpus);
+        for (auto& x : b) {
+            x = {};
+            x.window_start_ns = static_cast<std::uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<std::uint64_t>(ts.tv_nsec);
+            x.sent = EVENT_BUDGET_PER_SEC - 5;
+        }
+        bpf_map_update_elem(budget_fd, &r, b.data(), BPF_ANY);
+        const auto before = sink.by_reason[REASON_PORTSCAN];
+        int scanners = 300;
         for (int s = 0; s < scanners; s++) {
             std::string src = "100.64." + std::to_string(s / 250) + "." + std::to_string(s % 250 + 1);
             PktOpts o; o.src = src.c_str();
             for (int port = 1; port <= 10; port++) { o.dport = static_cast<std::uint16_t>(port); run(prog_fd, make_pkt(o)); }
         }
         drain();
-        std::vector<event_budget> b(ncpus);
-        std::uint32_t r = REASON_PORTSCAN;
         bpf_map_lookup_elem(budget_fd, &r, b.data());
         std::uint64_t suppressed = 0;
         for (const auto& x : b) suppressed += x.suppressed;
-        check(sink.by_reason[REASON_PORTSCAN] <= EVENT_BUDGET_PER_SEC * ncpus && suppressed > 0,
-              "1300 scanners in a second: events capped per reason, the rest counted (" + std::to_string(suppressed) + ")");
+        check(sink.by_reason[REASON_PORTSCAN] - before <= EVENT_BUDGET_PER_SEC * ncpus && suppressed > 0,
+              "scanners past the per-second budget: events capped per reason, the rest counted (" +
+                  std::to_string(suppressed) + ")");
         // another reason still gets through in the same second
         Pkt6Opts u; u.src = "2001:db8:b::1"; u.proto = 17; u.dport = 53;
         for (int i = 0; i < 400; i++) run(prog_fd, make_pkt6(u));
