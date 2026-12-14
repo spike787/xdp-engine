@@ -246,7 +246,7 @@ int main(int argc, char** argv) {
                   << " <iface> [--lapi-url URL] [--lapi-token TOKEN] [--poll-interval SEC]\n"
                      "       [--lapi-ca-cert FILE] [--lapi-client-cert FILE] "
                      "[--lapi-client-key FILE] [--lapi-insecure-skip-verify] [--user NAME]\n"
-                     "       [--state-entries N] [--min-prefix4 N] [--min-prefix6 N]\n";
+                     "       [--state-entries N] [--min-prefix4 N] [--min-prefix6 N] [--udp-count-below PORT]\n";
         std::cerr << "       sudo " << argv[0] << " cleanup <iface>\n";
         return 1;
     }
@@ -269,6 +269,7 @@ int main(int argc, char** argv) {
     std::string run_as;  // --user: switch to this user once attached
     std::uint32_t state_entries = 0;  // --state-entries; 0: from the machine's memory (map_sizes.h)
     PrefixLimits prefix_limits;       // --min-prefix4 / --min-prefix6
+    unsigned udp_count_below = 0;     // --udp-count-below; 0 = the program's default
     LapiTlsConfig tls;
     tls.ca_cert = getenv_or("LAPI_CA_CERT", "");
     tls.client_cert = getenv_or("LAPI_CLIENT_CERT", "");
@@ -300,6 +301,20 @@ int main(int argc, char** argv) {
                 return 1;
             }
             (v4 ? prefix_limits.v4 : prefix_limits.v6) = *v;
+        }
+        else if (arg == "--udp-count-below" && i + 1 < argc) {
+            // UDP flood and scan detection only count ports below this
+            // (default 32768: higher ports are mostly replies to this host)
+            const std::string t = argv[++i];
+            std::optional<unsigned> v;
+            if (!t.empty() && t.size() <= 5 && t.find_first_not_of("0123456789") == std::string::npos) {
+                v = static_cast<unsigned>(std::stoul(t));
+            }
+            if (!v || *v < 1024 || *v > 65536) {
+                std::cerr << "[bouncer-xdp] --udp-count-below must be a port from 1024 to 65536 (65536 counts all)\n";
+                return 1;
+            }
+            udp_count_below = *v;
         }
         else if (arg == "--state-entries" && i + 1 < argc) {
             const auto v = map_sizes::parse_entries(argv[++i]);
@@ -460,6 +475,12 @@ int main(int argc, char** argv) {
                 std::cerr << "[bouncer-xdp] failed to pin XDP link: " << std::strerror(errno) << "\n";
                 return 1;
             }
+        }
+
+        // Set on every start, so dropping the option goes back to the default.
+        if (struct bpf_map* lm = bpf_object__find_map_by_name(obj, "limits")) {
+            __u32 idx = LIMIT_UDP_COUNT_BELOW, val = udp_count_below;
+            bpf_map_update_elem(bpf_map__fd(lm), &idx, &val, BPF_ANY);
         }
 
         struct bpf_map* blocked_map = bpf_object__find_map_by_name(obj, "blocked_ips");

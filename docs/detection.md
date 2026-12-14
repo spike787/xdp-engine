@@ -140,8 +140,12 @@ IPv4 stored as `::ffff:a.b.c.d`.
   entry is an address or a range. The allowlist is checked first and wins.
   Each block entry carries its expiry; an expired entry no longer drops.
 - IPv6 extension headers (hop-by-hop, routing, fragment, authentication,
-  destination options; up to six) are walked to reach TCP, UDP or ICMPv6.
-  A packet with more, or a truncated one, is counted but not classified.
+  destination options; up to eight) are walked to reach TCP, UDP or
+  ICMPv6. A packet with more is dropped, since it would hide its TCP or UDP
+  header from every detector (many routers drop these too, RFC 9098). A
+  truncated one is counted but not classified.
+- Up to two VLAN tags (802.1Q, QinQ) are skipped; a frame with three or
+  more is dropped, as the network stack would.
 - Only first fragments are classified; later fragments carry no ports.
 - Detection state for an IPv6 source is kept per `/64`, so one host can't
   dodge the per-source limits by rotating addresses inside its own block.
@@ -396,7 +400,9 @@ be forged: these rules alert and never block.
 | `TRAFFIC_SURGE` | total SYN or UDP rate over a floor (`--surge-min-syn` 300, `--surge-min-udp` 250 per second) and 4x its usual level: a flood from many addresses |
 
 UDP to ports 32768 and up (Linux's client port range) is treated as a reply
-to this host's own traffic (DNS, NTP, QUIC answers) and never counted. The
+to this host's own traffic (DNS, NTP, QUIC answers) and not counted. For a
+service on a high port (WireGuard on 51820, say), move that line with
+`bouncer-xdp --udp-count-below PORT` (65536 counts every port). The
 "usual" level for `TRAFFIC_SURGE` is the median of the first 30 seconds,
 then a slow average of the quiet seconds, so a busy server's normal load
 raises the bar and a long flood isn't learned as normal.

@@ -181,7 +181,7 @@ struct PktOpts {
     std::uint8_t proto = 6;          // TCP
     std::uint8_t tcp_flags = 0x02;   // SYN
     std::uint16_t frag_off = 0;      // host-order flags+offset field
-    int vlan_tags = 0;               // 0, 1 (802.1Q) or 2 (802.1ad + 802.1Q)
+    int vlan_tags = 0;               // 0, 1 (802.1Q), 2 (802.1ad + 802.1Q) or more
     std::uint8_t icmp_type = 8;      // echo request (used when proto == 1)
     const char* dst = "10.0.0.1";
     std::uint16_t dport = 80;        // TCP / UDP destination port
@@ -199,7 +199,7 @@ std::vector<std::uint8_t> make_pkt(const PktOpts& o) {
     std::memset(eth.dst, 0x11, 6);
     std::memset(eth.src, 0x22, 6);
     if (o.vlan_tags == 0) eth.ethertype = htons(kEthPIp);
-    else eth.ethertype = htons(o.vlan_tags == 2 ? kEthP8021AD : kEthP8021Q);
+    else eth.ethertype = htons(o.vlan_tags >= 2 ? kEthP8021AD : kEthP8021Q);
     put(&eth, sizeof(eth));
     for (int i = 0; i < o.vlan_tags; i++) {
         std::uint16_t tci = htons(10);
@@ -245,6 +245,7 @@ struct Pkt6Opts {
     std::uint8_t icmp_type = 128;   // echo request
     bool hop_by_hop = false;        // an 8-byte Hop-by-Hop header before the payload
     int fragment = -1;              // -1: none; else a Fragment header with this offset (8-byte units)
+    int dest_opts = 0;              // this many 8-byte Destination Options headers first
 };
 
 std::vector<std::uint8_t> make_pkt6(const Pkt6Opts& o) {
@@ -272,6 +273,11 @@ std::vector<std::uint8_t> make_pkt6(const Pkt6Opts& o) {
         std::vector<std::uint8_t> fh = {o.proto, 0, static_cast<std::uint8_t>(off & 0xff), static_cast<std::uint8_t>(off >> 8), 0, 0, 0, 1};
         ext.insert(ext.begin(), fh.begin(), fh.end());
         first = 44;
+    }
+    for (int i = 0; i < o.dest_opts; i++) {
+        std::vector<std::uint8_t> dh = {first, 0, 1, 4, 0, 0, 0, 0};   // PadN option
+        ext.insert(ext.begin(), dh.begin(), dh.end());
+        first = 60;
     }
     if (o.hop_by_hop) {
         std::vector<std::uint8_t> hh = {first, 0, 1, 4, 0, 0, 0, 0};   // PadN option
@@ -495,8 +501,30 @@ int main() {
         check(run(prog_fd, make_pkt(plain)) == kXdpDrop, "blocked source, untagged: XDP_DROP");
         check(run(prog_fd, make_pkt(v1)) == kXdpDrop, "blocked source, 802.1Q tagged: XDP_DROP (was a bypass)");
         check(run(prog_fd, make_pkt(v2)) == kXdpDrop, "blocked source, 802.1ad+802.1Q (QinQ): XDP_DROP");
+        PktOpts v3 = plain; v3.vlan_tags = 3;
+        check(run(prog_fd, make_pkt(v3)) == kXdpDrop, "blocked source behind 3 VLAN tags: XDP_DROP (was a bypass)");
         bpf_map_delete_elem(blocked_fd, &k);
         check(run(prog_fd, make_pkt(v1)) == kXdpPass, "unblocked source, 802.1Q tagged: XDP_PASS");
+        check(run(prog_fd, make_pkt(v3)) == kXdpDrop, "any frame with 3 VLAN tags: XDP_DROP, as the stack would");
+    }
+
+    // --- IPv6 extension header chains: detection sees through 8, longer is dropped ---
+    {
+        drain();
+        Pkt6Opts o; o.src = "2001:db8:77::5"; o.dest_opts = 7;
+        for (int port = 1; port <= 15; port++) { o.dport = static_cast<std::uint16_t>(port); run(prog_fd, make_pkt6(o)); }
+        drain();
+        check(sink.by_reason[REASON_PORTSCAN] == 1, "SYNs behind 7 Destination Options headers: the scan is seen (was missed)");
+        o.dest_opts = 8;
+        check(run(prog_fd, make_pkt6(o)) == kXdpPass, "8 extension headers: walked, passed");
+        o.dest_opts = 9;
+        check(run(prog_fd, make_pkt6(o)) == kXdpDrop, "9 extension headers: XDP_DROP (would hide the TCP header)");
+        Pkt6Opts allowed; allowed.src = "2001:db8:78::1"; allowed.dest_opts = 9;
+        lpm_key ak = pk("2001:db8:78::1");
+        std::uint8_t one = 1;
+        bpf_map_update_elem(allowed_fd, &ak, &one, BPF_ANY);
+        check(run(prog_fd, make_pkt6(allowed)) == kXdpPass, "9 extension headers from an allowlisted source: passed");
+        bpf_map_delete_elem(allowed_fd, &ak);
     }
 
     // --- non-first fragments are payload, never parsed as TCP ---
@@ -641,6 +669,19 @@ int main() {
         for (int i = 0; i < 100; i++) { dns.sport = static_cast<std::uint16_t>(40000 + i); run(prog_fd, make_pkt(dns)); }
         drain();
         check(sink.by_reason[REASON_PORTSCAN] == 0, "100 DNS queries to port 53: no scan event");
+
+        // --udp-count-below 65536: services on high ports (WireGuard) are watched too
+        std::uint32_t idx = LIMIT_UDP_COUNT_BELOW, all = 65536, unset = 0;
+        PktOpts high; high.src = "198.51.100.43"; high.proto = 17; high.sport = 40000;
+        for (int i = 0; i < 15; i++) { high.dport = static_cast<std::uint16_t>(51820 + i); run(prog_fd, make_pkt(high)); }
+        drain();
+        check(sink.by_reason[REASON_PORTSCAN] == 0, "UDP to 15 high ports, default: not counted");
+        bpf_map_update_elem(limits_fd, &idx, &all, BPF_ANY);
+        high.src = "198.51.100.44";
+        for (int i = 0; i < 15; i++) { high.dport = static_cast<std::uint16_t>(51820 + i); run(prog_fd, make_pkt(high)); }
+        drain();
+        check(sink.by_reason[REASON_PORTSCAN] == 1, "UDP to 15 high ports with the line at 65536: a scan");
+        bpf_map_update_elem(limits_fd, &idx, &unset, BPF_ANY);
     }
 
     // --- slow scan: one new port per probe stays under the 5 s count but

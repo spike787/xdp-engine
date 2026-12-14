@@ -26,8 +26,9 @@ who is a member of the `xdp-engine` group (the admin group for people).
    shell. Fields are size-capped and invalid UTF-8 is replaced before
    anything is stored or displayed.
 2. **Packets.** Untrusted. The XDP program bounds-checks every header it
-   reads, walks at most six IPv6 extension headers, and classifies only
-   first fragments. The kernel verifier enforces memory safety.
+   reads, walks up to eight IPv6 extension headers (a longer chain, which
+   would hide the TCP or UDP header, is dropped, as is a frame with three
+   or more VLAN tags), and classifies only first fragments. The kernel verifier enforces memory safety.
 3. **The control socket** (`/run/xdp_engine.sock`). Owned by root and group
    `xdp-engine`, mode `0660`; the engine also checks the peer's
    credentials (root, its own user, or a group member). Whoever can use it

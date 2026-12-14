@@ -75,7 +75,8 @@ struct drop_event {
 #define LIMIT_UDP_ALERT_PPS  1  // UDP packets per second per source that raise udp_flood (250)
 #define LIMIT_SCAN_FAST      2  // different ports in 5 s that make a port scan (10)
 #define LIMIT_SCAN_SLOW      3  // different ports in 5 min that make a slow port scan (20)
-#define LIMIT_COUNT          4
+#define LIMIT_UDP_COUNT_BELOW 4 // UDP is counted only to ports below this (32768; 65536 = all)
+#define LIMIT_COUNT          5
 
 /* Per-CPU packet counters the engine reads every second to spot floods
  * from many (forged) sources, which no per-source counter can see. */
