@@ -14,6 +14,35 @@
   action: block
   block_seconds: 600
 
+# The same, per account: 10 failed logins for one user from one source
+# within an hour. Only a successful login *as that user* from that source
+# starts this count again, so an attacker who has one valid low-privilege
+# account can't log into it between guesses at root to reset the count
+# above.
+- name: SSH_BRUTE_FORCE_ACCOUNT
+  type: threshold
+  match_type: ssh_failed
+  group_by: src_ip+user
+  threshold: 10
+  window_seconds: 3600
+  reset_on: [ssh_success]
+  cooldown_seconds: 600
+  severity: high
+  mitre: T1110.001
+  action: block
+  block_seconds: 600
+
+# A successful login right after many failures from the same source: the
+# guessing may have worked. Alert only: it may also be someone who finally
+# remembered their password.
+- name: SSH_LOGIN_AFTER_FAILURES
+  type: sequence
+  steps: [ssh_failed, ssh_failed, ssh_failed, ssh_failed, ssh_failed, ssh_success]
+  within_seconds: 600
+  severity: high
+  mitre: T1110
+  action: alert
+
 # Credential stuffing spread over many addresses, each trying only a few
 # logins so no single one looks like brute force. What gives it away is
 # volume of logins for accounts that don't exist, from many sources at

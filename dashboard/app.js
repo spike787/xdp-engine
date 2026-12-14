@@ -17,6 +17,8 @@ const RULE_NAMES = {
     HTTP_XSS: "Cross-site scripting",
     HTTP_TRAVERSAL: "Path traversal",
     HTTP_SCANNER: "Vulnerability scanner",
+    SSH_BRUTE_FORCE_ACCOUNT: "SSH guessing one account",
+    SSH_LOGIN_AFTER_FAILURES: "SSH login after many failures",
     HTTP_JNDI: "Log4Shell (JNDI lookup)",
     HTTP_SHELLSHOCK: "Shellshock",
     HTTP_METADATA_SSRF: "Cloud metadata theft",
@@ -376,9 +378,12 @@ function outcomeOf(alert, actions) {
     const out = (cls, text, tip) => ({ cls, text, tip, used: mine });
     let a;
     if ((a = has((t) => t === "block"))) return out("blocked", "blocked", "Blocked in the kernel");
+    if ((a = has((t) => t.startsWith("block ")))) {
+        return out("blocked", "blocked /48", "Too many blocks in this network: blocked all of " + a.type.slice(6));
+    }
     if ((a = has((t) => t === "detected"))) return out("would", "would block", "Detect mode: not blocked");
     if ((a = has((t) => t.startsWith("pending")))) return out("would", "pending", "Waiting for approval (engine-cli approve)");
-    if ((a = has((t) => t === "failed"))) return out("not", "failed", "The block could not be recorded");
+    if ((a = has((t) => t === "failed" || t === "block_failed"))) return out("not", "failed", "The block could not be recorded");
     if ((a = has((t) => t === "deny" || t === "auto-deny"))) return out("not", "denied", "Block denied");
     if ((a = has((t) => t.startsWith("skipped: ")))) {
         const why = a.type.slice(9);

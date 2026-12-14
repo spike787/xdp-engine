@@ -93,7 +93,9 @@ who is a member of the `xdp-engine` group (the admin group for people).
   (loopback, own addresses, gateways, DNS resolvers, logged-in SSH peers,
   `--allow`, `--never-block`, as addresses or ranges) are never blocked
   automatically, and no `/24` (IPv4) or `/48` (IPv6) gets more than 8
-  automatic blocks per 10 minutes. Signals that need a completed
+  automatic blocks per 10 minutes (past that, a confirmed IPv6 attack
+  blocks the whole `/48` unless it holds a never-block address; forged
+  signals never do). Signals that need a completed
   handshake (SSH, HTTP) block on their own.
 - **Floods can't drown the pipeline.** The kernel sends findings through a
   ring buffer with a per-CPU, per-kind budget per second; excess is
@@ -128,9 +130,11 @@ who is a member of the `xdp-engine` group (the admin group for people).
   spread thinly over many forged sources. The whole-host surge detector
   raises an alert for that case but can't attribute it to a source, so it
   blocks nothing.
-- **An IPv6 attacker with many /64s** is many sources, as an IPv4 attacker
-  with many addresses is; the `/48` cap only limits how many automatic
-  blocks one site can draw.
+- **An IPv6 attacker with many /48s** is many sources, as an IPv4 attacker
+  with many addresses is. Rotating inside one `/64` doesn't help: rules
+  count an IPv6 source by its `/64` (`--ipv6-prefix`). Rotating `/64`s
+  inside one `/48` works until the per-neighbourhood cap: after 8 blocks
+  there, a further confirmed attack blocks the whole `/48`.
 - **No encrypted-payload inspection.** TLS traffic is only seen through
   application logs.
 - **Log files can be forged by local users.** Where sshd logs to a file

@@ -241,6 +241,7 @@ int run_engine(const Options& o) {
         storage.insert_metrics(init_ts.tv_sec, 0, 0, 0, 0, 0, 0, 200, mode_str);
 
         RuleEngine rules{paths::config("rules.yaml")};
+        rules.set_ipv6_prefix(static_cast<unsigned>(o.ipv6_prefix));
         XdpMaps maps{o.iface};
 
         gid_t control_gid = static_cast<gid_t>(-1);

@@ -82,6 +82,12 @@ std::optional<Options> parse_options(const std::vector<std::string>& args, std::
             if (!number(arg, args[++i], o.surge_min_syn_pps)) return std::nullopt;
         } else if (arg == "--surge-min-udp" && has_value) {
             if (!number(arg, args[++i], o.surge_min_udp_pps)) return std::nullopt;
+        } else if (arg == "--ipv6-prefix" && has_value) {
+            if (!number(arg, args[++i], o.ipv6_prefix)) return std::nullopt;
+            if (o.ipv6_prefix < 48 || o.ipv6_prefix > 128 || o.ipv6_prefix != static_cast<int>(o.ipv6_prefix)) {
+                error = "--ipv6-prefix must be a whole number from 48 to 128";
+                return std::nullopt;
+            }
         } else if (arg == "--db-max-mb" && has_value) {
             if (!number(arg, args[++i], o.db_max_mb)) return std::nullopt;
             if (o.db_max_mb < 16) {
@@ -105,7 +111,7 @@ void print_usage(const char* argv0) {
     std::cerr << "Usage: sudo " << argv0
               << " <iface> [--enforce] [--allow IP|RANGE]... [--never-block IP|RANGE]... [--trusted-proxy IP|RANGE]... "
                  "[--auth-log P|journald] "
-                 "[--access-log P] [--dns-log P] [--surge-min-syn N] [--surge-min-udp N] [--state-dir D] [--db FILE] [--db-max-mb N] "
+                 "[--access-log P] [--dns-log P] [--surge-min-syn N] [--surge-min-udp N] [--state-dir D] [--db FILE] [--db-max-mb N] [--ipv6-prefix N] "
                  "[--config-dir D] [--user NAME] [--log-level L] [--log-format text|json]\n";
     std::cerr << "       sudo " << argv0 << " cleanup <iface>\n";
     std::cerr << "       sudo " << argv0 << " report [DB]   (report.md next to the database)\n";

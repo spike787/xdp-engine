@@ -3,6 +3,15 @@ SSH_BRUTE_FORCE:
   - step: block
   - step: notify
   - step: record
+SSH_BRUTE_FORCE_ACCOUNT:
+  - step: enrich
+  - step: block
+  - step: notify
+  - step: record
+SSH_LOGIN_AFTER_FAILURES:
+  - step: enrich
+  - step: notify
+  - step: record
 
 # One entry per rule name in rules.yaml: PlaybookRunner looks a playbook up
 # by the exact rule name, so a rule without an entry here alerts but never

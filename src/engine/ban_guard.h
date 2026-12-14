@@ -75,7 +75,8 @@ enum class BanVerdict {
     NeverBlock,     // address is on the never-block list
     ScoreOnly,      // spoofable signal, score below threshold
     SpoofRateCap,   // spoofable block budget for this minute is used up
-    SubnetCap,      // too many recent blocks in this /24 or /48
+    SubnetCap,      // too many recent blocks in this /24 (IPv4)
+    BlockNeighbourhood,  // too many recent blocks in this /48 (IPv6): block the /48 (BanDecision::target)
     InvalidIp,
 };
 
@@ -83,6 +84,7 @@ struct BanDecision {
     BanVerdict verdict = BanVerdict::InvalidIp;
     int block_seconds = 0;
     int score = 0;  // current spoofable score for the source (0 if not spoofable)
+    std::string target;  // what to block if not the source itself (BlockNeighbourhood)
 };
 
 inline const char* ban_verdict_name(BanVerdict v) {
@@ -92,6 +94,7 @@ inline const char* ban_verdict_name(BanVerdict v) {
         case BanVerdict::ScoreOnly:    return "scored";
         case BanVerdict::SpoofRateCap: return "spoof ratecap";
         case BanVerdict::SubnetCap:    return "subnet cap";
+        case BanVerdict::BlockNeighbourhood: return "block /48";
         case BanVerdict::InvalidIp:    return "invalid ip";
     }
     return "unknown";
@@ -157,10 +160,23 @@ public:
             }
         }
 
-        auto it = subnet_blocks_.find(neighbourhood(*v));
+        const std::string hood = neighbourhood(*v);
+        auto it = subnet_blocks_.find(hood);
         if (it != subnet_blocks_.end()) {
             prune(it->second, now, cfg_.subnet_window);
             if (it->second.size() >= cfg_.per_subnet_cap) {
+                // IPv6: this many separately caught /64s in one /48 within
+                // the window is one site rotating prefixes. Block the site,
+                // for a confirmed (handshake-backed) attack only, and not if
+                // it holds a never-block address. IPv4: a /24 can be many
+                // unrelated people (carrier NAT), so the cap just holds.
+                addr16 a{};
+                std::memcpy(a.w, v->addr, 16);
+                if (!spoofable && !addrpfx::is_v4_mapped(a) && !is_never_block(hood)) {
+                    d.verdict = BanVerdict::BlockNeighbourhood;
+                    d.target = hood;
+                    return d;
+                }
                 d.verdict = BanVerdict::SubnetCap;
                 return d;
             }
