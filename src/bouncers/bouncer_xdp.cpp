@@ -11,9 +11,12 @@
 // Every map the BPF object defines is pinned under XDP_ENGINE_PIN_DIR so
 // other processes (engine, future tools) can open them read-mostly with
 // bpf_obj_get() instead of loading the object themselves. The XDP link
-// itself is pinned too, so enforcement survives this process restarting -
-// on startup we check for that pin first and, if present, just resume
-// polling against the existing attachment rather than re-attaching.
+// itself is pinned too, so enforcement survives this process stopping or
+// restarting. On start, the program is loaded again and swapped into the
+// pinned link in one step (bpf_link_update): no moment without a program.
+// Pinned maps the new program can use as they are are kept, so blocks and
+// counters carry over; a map whose layout changed in an upgrade is created
+// new and its entries copied across where the key and value still fit.
 #include <arpa/inet.h>
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
@@ -66,13 +69,17 @@ std::string getenv_or(const char* name, const std::string& fallback) {
 // file per map, named after the map. Generic over whatever maps
 // xdp_prog.bpf.c currently defines so a future map doesn't need this file
 // touched.
-bool pin_all_maps(struct bpf_object* obj) {
+// Maps reused from the pin folder are pinned already; the rest replace
+// whatever pin is there.
+bool pin_all_maps(struct bpf_object* obj, const std::unordered_set<std::string>& reused) {
     struct bpf_map* map;
     bpf_object__for_each_map(map, obj) {
-        std::string path = pin_path(bpf_map__name(map));
-        if (bpf_map__pin(map, path.c_str()) != 0 && errno != EEXIST) {
-            std::cerr << "[bouncer-xdp] failed to pin map " << bpf_map__name(map)
-                      << ": " << std::strerror(errno) << "\n";
+        const std::string name = bpf_map__name(map);
+        if (reused.count(name)) continue;
+        std::string path = pin_path(name);
+        unlink(path.c_str());
+        if (bpf_map__pin(map, path.c_str()) != 0) {
+            std::cerr << "[bouncer-xdp] failed to pin map " << name << ": " << std::strerror(errno) << "\n";
             return false;
         }
     }
@@ -81,6 +88,52 @@ bool pin_all_maps(struct bpf_object* obj) {
 
 int open_pinned_map(const char* name) {
     return bpf_obj_get(pin_path(name).c_str());
+}
+
+// The pinned map of this name if the new object can use it as it is:
+// same type, key and value size, size and flags. -1 otherwise.
+int compatible_pinned_map(struct bpf_map* m) {
+    int fd = open_pinned_map(bpf_map__name(m));
+    if (fd < 0) return -1;
+    struct bpf_map_info info{};
+    __u32 len = sizeof info;
+    if (bpf_map_get_info_by_fd(fd, &info, &len) != 0 || info.type != static_cast<__u32>(bpf_map__type(m)) ||
+        info.key_size != bpf_map__key_size(m) || info.value_size != bpf_map__value_size(m) ||
+        info.max_entries != bpf_map__max_entries(m) || info.map_flags != bpf_map__map_flags(m)) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+// Copies the entries of an old pinned map into its new, differently sized
+// or flagged, version when keys and values still have the same size (block
+// and allow lists across an upgrade). Per-CPU maps and the ring buffer
+// aren't copied: they hold counters and in-flight events. Returns entries
+// copied.
+std::size_t copy_entries(int old_fd, struct bpf_map* m) {
+    struct bpf_map_info info{};
+    __u32 len = sizeof info;
+    if (bpf_map_get_info_by_fd(old_fd, &info, &len) != 0) return 0;
+    const auto type = bpf_map__type(m);
+    if (info.key_size != bpf_map__key_size(m) || info.value_size != bpf_map__value_size(m) || info.key_size == 0 ||
+        type == BPF_MAP_TYPE_RINGBUF || type == BPF_MAP_TYPE_PERCPU_ARRAY || type == BPF_MAP_TYPE_PERCPU_HASH ||
+        type == BPF_MAP_TYPE_LRU_PERCPU_HASH) {
+        return 0;
+    }
+    std::vector<unsigned char> key(info.key_size), next(info.key_size), value(info.value_size);
+    std::size_t copied = 0;
+    bool have = false;
+    const int new_fd = bpf_map__fd(m);
+    while (bpf_map_get_next_key(old_fd, have ? key.data() : nullptr, next.data()) == 0) {
+        if (bpf_map_lookup_elem(old_fd, next.data(), value.data()) == 0 &&
+            bpf_map_update_elem(new_fd, next.data(), value.data(), BPF_ANY) == 0) {
+            copied++;
+        }
+        key = next;
+        have = true;
+    }
+    return copied;
 }
 
 bool already_attached() {
@@ -301,7 +354,8 @@ int main(int argc, char** argv) {
     int blocked_fd = -1;
     struct bpf_object* obj = nullptr;
 
-    if (already_attached()) {
+    const bool attached = already_attached();
+    if (attached) {
         // Pins are shared by every bouncer-xdp on this host (one pin
         // folder). Taking over one attached elsewhere - say a demo run on
         // lo - would leave this interface unprotected while saying
@@ -314,22 +368,12 @@ int main(int argc, char** argv) {
                       << (pinned_if > 0 ? std::string("on ") + other
                                         : std::string("whose interface is gone"))
                       << ", not on " << iface << ".\n"
-                      << "[bouncer-xdp] Stop whatever started it (for example the demo: "
-                         "sudo ./testbench/run_demo.sh stop), then run: sudo " << argv[0]
+                      << "[bouncer-xdp] Stop whatever started it, then run: sudo " << argv[0]
                       << " cleanup " << (pinned_if > 0 ? other : iface.c_str()) << "\n";
             return 1;
         }
-        std::cout << "[bouncer-xdp] Found an existing pinned attachment under "
-                  << XDP_ENGINE_PIN_DIR << " - resuming against it instead of re-attaching.\n";
-        std::cout << "[bouncer-xdp] (run 'sudo " << argv[0] << " cleanup " << iface
-                  << "' first for a clean restart)\n";
-        blocked_fd = open_pinned_map("blocked_ips");
-        if (blocked_fd < 0) {
-            std::cerr << "[bouncer-xdp] pin dir exists but blocked_ips map is missing/unreadable: "
-                      << std::strerror(errno) << "\n";
-            return 1;
-        }
-    } else {
+    }
+    {
         std::string bpf_obj_path = "xdp_prog.bpf.o";
         char proc_exe[256];
         ssize_t len = readlink("/proc/self/exe", proc_exe, sizeof(proc_exe) - 1);
@@ -361,9 +405,28 @@ int main(int argc, char** argv) {
         std::cout << "[bouncer-xdp] tracking up to " << state_entries << " sources per detector (about "
                   << (static_cast<std::uint64_t>(state_entries) * map_sizes::kBytesPerEntry >> 20)
                   << " MB of kernel memory)\n";
+
+        // Keep what is pinned already where the new program can use it.
+        std::unordered_set<std::string> reused;
+        std::unordered_map<std::string, int> old_fds;  // pinned maps that can't be reused
+        struct bpf_map* m;
+        bpf_object__for_each_map(m, obj) {
+            int fd = compatible_pinned_map(m);
+            if (fd >= 0) {
+                if (bpf_map__reuse_fd(m, fd) == 0) reused.insert(bpf_map__name(m));
+                close(fd);
+            } else if ((fd = open_pinned_map(bpf_map__name(m))) >= 0) {
+                old_fds[bpf_map__name(m)] = fd;
+            }
+        }
         if (int err = bpf_object__load(obj)) {
             std::cerr << "load failed: " << std::strerror(-err) << "\n";
             return 1;
+        }
+        std::size_t copied = 0;
+        for (auto& [name, fd] : old_fds) {
+            if (struct bpf_map* nm = bpf_object__find_map_by_name(obj, name.c_str())) copied += copy_entries(fd, nm);
+            close(fd);
         }
 
         struct bpf_program* prog = bpf_object__find_program_by_name(obj, "xdp_firewall");
@@ -371,26 +434,46 @@ int main(int argc, char** argv) {
             std::cerr << "program xdp_firewall not found\n";
             return 1;
         }
-        struct bpf_link* link = bpf_program__attach_xdp(prog, static_cast<int>(ifindex));
-        if (!link) {
-            std::cerr << "attach failed: " << std::strerror(errno) << "\n";
-            return 1;
-        }
-
         std::error_code ec;
         std::filesystem::create_directories(XDP_ENGINE_PIN_DIR, ec);
+        if (!pin_all_maps(obj, reused)) return 1;
 
-        if (!pin_all_maps(obj)) return 1;
-        if (bpf_link__pin(link, pin_path("link_xdp_firewall").c_str()) != 0) {
-            std::cerr << "[bouncer-xdp] failed to pin XDP link: " << std::strerror(errno) << "\n";
-            return 1;
+        bool swapped = false;
+        if (attached) {
+            int link_fd = bpf_obj_get(pin_path("link_xdp_firewall").c_str());
+            if (link_fd >= 0 && bpf_link_update(link_fd, bpf_program__fd(prog), nullptr) == 0) swapped = true;
+            else std::cerr << "[bouncer-xdp] could not swap the program in place (" << std::strerror(errno)
+                           << "); attaching again\n";
+            if (link_fd >= 0) {
+                if (!swapped) bpf_link_detach(link_fd);
+                close(link_fd);
+            }
+            if (!swapped) unlink(pin_path("link_xdp_firewall").c_str());
+        }
+        if (!swapped) {
+            struct bpf_link* link = bpf_program__attach_xdp(prog, static_cast<int>(ifindex));
+            if (!link) {
+                std::cerr << "attach failed: " << std::strerror(errno) << "\n";
+                return 1;
+            }
+            if (bpf_link__pin(link, pin_path("link_xdp_firewall").c_str()) != 0) {
+                std::cerr << "[bouncer-xdp] failed to pin XDP link: " << std::strerror(errno) << "\n";
+                return 1;
+            }
         }
 
         struct bpf_map* blocked_map = bpf_object__find_map_by_name(obj, "blocked_ips");
         blocked_fd = bpf_map__fd(blocked_map);
-        std::cout << "[bouncer-xdp] attached xdp_firewall to " << iface
-                  << " and pinned all maps + link under " << XDP_ENGINE_PIN_DIR << "\n";
-
+        if (swapped) {
+            std::cout << "[bouncer-xdp] replaced the program on " << iface << " in place; kept " << reused.size()
+                      << " maps" << (old_fds.empty() ? std::string()
+                                                     : ", rebuilt " + std::to_string(old_fds.size()) + " (" +
+                                                           std::to_string(copied) + " entries copied)")
+                      << "\n";
+        } else {
+            std::cout << "[bouncer-xdp] attached xdp_firewall to " << iface
+                      << " and pinned all maps + link under " << XDP_ENGINE_PIN_DIR << "\n";
+        }
     }
 
     // Loading, attaching and pinning (above) need CAP_BPF and

@@ -9,7 +9,8 @@
 # Checks:
 #   1. clients can connect once everything is running;
 #   2. an SSH brute force in the auth log gets the attacker blocked in the kernel;
-#   3. the block stays in force while the engine is stopped and after it restarts;
+#   3. the block stays in force while the engine is stopped and after it restarts,
+#      and across a bouncer restart even with local-api down;
 #   4. packets with forged source addresses raise alerts but never create blocks;
 #   5. local-api serves the dashboard, and its data (behind the token) shows the block;
 #   6. the bouncer token reads /decisions and nothing else.
@@ -141,13 +142,20 @@ ip netns exec "$NS" ip link set "$PEER_IF" up
 BG_PIDS+=($!)
 
 echo "== starting local-api, bouncer-xdp and the engine"
-LOCAL_API_TOKEN="$TOKEN" LOCAL_API_BOUNCER_TOKEN="$BOUNCER_TOKEN" ./build/local-api "$WORK/engine.db" "$API_PORT" >"$WORK/local-api.log" 2>&1 &
-BG_PIDS+=($!)
-wait_for 10 curl -sf "http://127.0.0.1:$API_PORT/healthz" -o /dev/null || die "local-api did not start"
-
-LOCAL_API_BOUNCER_TOKEN="$BOUNCER_TOKEN" ./build/bouncer-xdp "$HOST_IF" --lapi-url "http://127.0.0.1:$API_PORT" \
-    --poll-interval 1 >"$WORK/bouncer-xdp.log" 2>&1 &
-BG_PIDS+=($!)
+start_api() {
+    LOCAL_API_TOKEN="$TOKEN" LOCAL_API_BOUNCER_TOKEN="$BOUNCER_TOKEN" ./build/local-api "$WORK/engine.db" "$API_PORT" >>"$WORK/local-api.log" 2>&1 &
+    API_PID=$!
+    BG_PIDS+=("$API_PID")
+    wait_for 10 curl -sf "http://127.0.0.1:$API_PORT/healthz" -o /dev/null || die "local-api did not start"
+}
+start_bouncer() {
+    LOCAL_API_BOUNCER_TOKEN="$BOUNCER_TOKEN" ./build/bouncer-xdp "$HOST_IF" --lapi-url "http://127.0.0.1:$API_PORT" \
+        --poll-interval 1 >>"$WORK/bouncer-xdp.log" 2>&1 &
+    BOUNCER_PID=$!
+    BG_PIDS+=("$BOUNCER_PID")
+}
+start_api
+start_bouncer
 wait_for 10 test -e "$PIN" || die "bouncer-xdp did not attach"
 
 start_engine
@@ -180,6 +188,22 @@ sleep 2
 if is_blocked "$ATTACKER_IP"; then pass "still blocked after the engine restarted"; else fail "block lifted after the engine restarted"; fi
 if has_decision "$ATTACKER_IP"; then pass "decision still listed after restart"; else fail "decision gone after restart"; fi
 if can_connect "$CLIENT_IP"; then pass "$CLIENT_IP still connects"; else fail "$CLIENT_IP cannot connect after restart"; fi
+
+echo "== 3b. the block survives a bouncer restart with local-api down"
+kill "$API_PID"
+kill "$BOUNCER_PID"
+wait "$BOUNCER_PID" 2>/dev/null || true
+if is_blocked "$ATTACKER_IP"; then pass "still blocked while the bouncer is stopped"; else fail "block lifted when the bouncer stopped"; fi
+start_bouncer
+if wait_for 10 grep -q "replaced the program on $HOST_IF in place" "$WORK/bouncer-xdp.log"; then
+    pass "the restarted bouncer swapped its program in without detaching"
+else
+    fail "the bouncer did not replace its program in place: $(tail -n 3 "$WORK/bouncer-xdp.log")"
+fi
+sleep 2
+if is_blocked "$ATTACKER_IP"; then pass "still blocked after the bouncer restarted, local-api down"; else fail "block lifted by the bouncer restart"; fi
+if can_connect "$CLIENT_IP"; then pass "$CLIENT_IP still connects"; else fail "$CLIENT_IP cannot connect after the bouncer restart"; fi
+start_api
 
 echo "== 4. forged-source packets raise alerts, never blocks"
 ip netns exec "$NS" "${PROBE[@]}" forged-syns "$FORGED_IP" "$HOST_IP" 30

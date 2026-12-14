@@ -48,10 +48,11 @@
   services' database you must be in the `xdp-engine-data` group.
 
 **How do I detach XDP completely?**
-- As a service: `sudo systemctl stop xdp-engine xdp-engine-bouncer`
-  (stopping the bouncer detaches it). By hand:
-  `sudo ./build/bouncer-xdp cleanup <iface>`. A crash on its own detaches
-  nothing; that's the point of pinning. If the binary is unavailable:
+- Stopping the services leaves the program attached, so blocks stay in
+  force through restarts and upgrades. To detach:
+  `sudo /opt/xdp-engine/bouncer-xdp cleanup <iface>` (or
+  `./build/bouncer-xdp` run by hand), or remove everything with
+  `sudo ./uninstall.sh`. If the binary is unavailable:
   `sudo ip link set dev <iface> xdp off` and
   `sudo rm -rf /sys/fs/bpf/xdp_engine`.
 

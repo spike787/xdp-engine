@@ -404,11 +404,10 @@ raises the bar and a long flood isn't learned as normal.
 The `limits` map holds the kernel thresholds (index: SYN drop rate, UDP
 alert rate, fast and slow scan ports); 0 keeps the default.
 
-After upgrading, reload the XDP program. As services:
-`sudo systemctl restart xdp-engine-bouncer xdp-engine` (stopping the
-bouncer detaches it). By hand: `sudo ./build/bouncer-xdp cleanup <iface>`, then
-start it again. The engine warns if the loaded program is older than
-itself.
+After upgrading, restart the bouncer to load the new XDP program:
+`sudo systemctl restart xdp-engine-bouncer xdp-engine`. The new program is
+swapped in place and blocks are kept ([enforcement](enforcement.md)). The
+engine warns if the loaded program is older than itself.
 
 ## SSH and DNS behaviour rules
 

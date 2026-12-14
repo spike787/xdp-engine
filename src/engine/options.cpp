@@ -116,5 +116,5 @@ void print_usage(const char* argv0) {
     std::cerr << "       sudo " << argv0 << " cleanup <iface>\n";
     std::cerr << "       sudo " << argv0 << " report [DB]   (report.md next to the database)\n";
     std::cerr << "       " << argv0 << " init-db [FILE]\n";
-    std::cerr << "       " << argv0 << " --check-config [rules.yaml] [playbooks.yaml]\n";
+    std::cerr << "       " << argv0 << " --check-config [--config-dir DIR | rules.yaml [playbooks.yaml]]\n";
 }
