@@ -18,8 +18,18 @@
 //                   the Referer
 //   http_shellshock a function definition "() {" opening the User-Agent,
 //                   the Referer or an argument (CVE-2014-6271)
-//   http_ssrf       an argument or the path names a cloud metadata address
-//                   (169.254.169.254 in its spellings, metadata.google.internal, ...)
+//   http_ssrf       a URL or host in an argument or the path points at a
+//                   cloud metadata service (169.254.169.254 in any numeric
+//                   or IPv4-mapped spelling, metadata.google.internal, ...)
+//   http_cmdi       an argument runs a shell command: a separator (; | &
+//                   newline ` $( ) followed by a command ("|id", "$(whoami)",
+//                   ";cat /etc/passwd")
+//
+// Each finding has a score. 10 is enough on its own to block (the rules
+// sum scores per source over a minute and block at 10); 5 needs a second
+// sign; 3 is what any finding is worth in a free-text argument (a search
+// box, a comment), where people type SQL, paths and code as text. A
+// request whose findings add up to 10 or more counts as 10.
 //
 // `patterns:` on an http_* rule in rules.yaml add matches on top of the
 // built-in checks (RE2, case-insensitive, on the decoded path, query and
@@ -27,8 +37,12 @@
 
 #include <re2/re2.h>
 
+#include <arpa/inet.h>
+
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
+#include <cstring>
 #include <memory>
 #include <set>
 #include <string>
@@ -45,7 +59,14 @@ struct HttpFinding {
     std::string type;    // http_sqli, http_xss, ... (see the list above)
     std::string where;   // "arg id", "path", "user-agent", ...
     std::string detail;  // libinjection fingerprint or what matched
+    int score = 10;      // see above
 };
+
+namespace httpscore {
+constexpr int kStrong = 10;  // blocks on its own
+constexpr int kWeak = 5;     // needs another sign within the minute
+constexpr int kFreeText = 3; // any finding in a free-text argument
+}  // namespace httpscore
 
 class HttpClassifier {
 public:
@@ -67,24 +88,40 @@ public:
 
     std::vector<HttpFinding> classify(const HttpRequest& req) const {
         std::vector<HttpFinding> out;
-        auto add = [&](const std::string& type, std::string where, std::string detail) {
-            for (const auto& f : out) {
-                if (f.type == type) return;  // one finding per type is enough
+        // One finding per type, the highest-scoring.
+        auto add = [&](const std::string& type, std::string where, std::string detail, int score = httpscore::kStrong) {
+            for (auto& f : out) {
+                if (f.type != type) continue;
+                if (score > f.score) f = {type, std::move(where), std::move(detail), score};
+                return;
             }
-            out.push_back({type, std::move(where), std::move(detail)});
+            out.push_back({type, std::move(where), std::move(detail), score});
+        };
+        auto arg_score = [](const std::string& name, int score) {
+            return is_free_text_arg(name) ? std::min(score, httpscore::kFreeText) : score;
         };
 
         if (enabled("http_traversal")) {
             if (req.path_escapes_root) add("http_traversal", "path", "climbs above the web root");
+            if (req.path_decoded.find("/..;") != std::string::npos) {
+                add("http_traversal", "path", "..; (read as .. by Tomcat)");
+            }
             for (const auto& [name, value] : req.args) {
-                std::string why = traversal_in_value(value);
-                if (!why.empty()) add("http_traversal", "arg " + name, why);
+                int score = 0;
+                std::string why = traversal_in_value(value, &score);
+                if (!why.empty()) add("http_traversal", "arg " + name, why, arg_score(name, score));
+            }
+        }
+        if (enabled("http_cmdi")) {
+            for (const auto& [name, value] : req.args) {
+                std::string why = command_injection(value);
+                if (!why.empty()) add("http_cmdi", "arg " + name, why, arg_score(name, httpscore::kStrong));
             }
         }
         if (enabled("http_sqli")) {
             for (const auto& [name, value] : req.args) {
                 std::string fp;
-                if (is_sqli(value, fp)) add("http_sqli", "arg " + name, fp);
+                if (is_sqli(value, fp)) add("http_sqli", "arg " + name, fp, arg_score(name, httpscore::kStrong));
                 else if (is_sqli(name, fp)) add("http_sqli", "arg name", fp);
             }
             std::string fp;
@@ -93,7 +130,7 @@ public:
         }
         if (enabled("http_xss")) {
             for (const auto& [name, value] : req.args) {
-                if (is_xss(value)) add("http_xss", "arg " + name, "");
+                if (is_xss(value)) add("http_xss", "arg " + name, "", arg_score(name, httpscore::kStrong));
                 else if (is_xss(name)) add("http_xss", "arg name", "");
             }
             if (is_xss(req.path_decoded)) add("http_xss", "path", "");
@@ -106,6 +143,7 @@ public:
             else {
                 for (const auto& [name, value] : req.args) {
                     if (has_jndi(value) || has_jndi(name)) {
+                        // Log4j evaluates it wherever it is logged, search box or not.
                         add("http_jndi", "arg " + name, "${jndi:");
                         break;
                     }
@@ -129,7 +167,7 @@ public:
             if (!what.empty()) add("http_ssrf", "path", what);
             for (const auto& [name, value] : req.args) {
                 what = metadata_address(value);
-                if (!what.empty()) add("http_ssrf", "arg " + name, what);
+                if (!what.empty()) add("http_ssrf", "arg " + name, what, arg_score(name, httpscore::kStrong));
             }
         }
         // extra patterns from rules.yaml
@@ -141,6 +179,13 @@ public:
                 add(x.type, "pattern", x.pattern);
             }
         }
+        // Several weaker signs in one request add up.
+        int total = 0;
+        for (const auto& f : out) total += f.score;
+        if (total >= httpscore::kStrong) {
+            auto top = std::max_element(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.score < b.score; });
+            top->score = std::max(top->score, httpscore::kStrong);
+        }
         return out;
     }
 
@@ -150,7 +195,7 @@ public:
     std::string classify(const std::string& target, const std::string& user_agent) const {
         auto found = classify(make_http_request("GET", target, 0, user_agent, ""));
         for (const char* t : {"http_traversal", "http_sqli", "http_xss", "http_jndi", "http_shellshock",
-                              "http_ssrf", "http_scanner"}) {
+                              "http_ssrf", "http_cmdi", "http_scanner"}) {
             for (const auto& f : found) {
                 if (f.type == t) return f.type;
             }
@@ -159,6 +204,18 @@ public:
     }
 
     // --- the checks, public for tests ---
+
+    // Arguments that carry what people type as text (search boxes,
+    // comments, titles): SQL, code and paths in them are usually someone
+    // asking about SQL, code or paths. Findings there only add a little.
+    static bool is_free_text_arg(const std::string& name) {
+        std::string n;
+        for (unsigned char c : name) n += static_cast<char>(std::tolower(c));
+        for (const char* f : kFreeTextArgs) {
+            if (n == f) return true;
+        }
+        return false;
+    }
 
     static bool is_sqli(const std::string& s, std::string& fingerprint) {
         if (s.size() < 2) return false;
@@ -210,12 +267,25 @@ public:
     // Why an argument value looks like a path-traversal / file-inclusion
     // attempt, or "" if it doesn't. A single "../" is common in legitimate
     // relative links and redirects, so on its own it is not enough.
-    static std::string traversal_in_value(const std::string& raw) {
+    // `score` (optional) gets how strong the sign is: a "../" chain or a
+    // known system file is strong; an absolute path that names no known
+    // file, or one level up to a config-type file, is weak.
+    static std::string traversal_in_value(const std::string& raw, int* score = nullptr) {
+        int ignored = 0;
+        int& sc = score ? *score : ignored;
+        sc = httpscore::kStrong;
         std::string v;
         v.reserve(raw.size());
         for (char c : raw) v += (c == '\\') ? '/' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        // Tomcat reads "..;" as ".."
+        for (std::size_t p = v.find("..;"); p != std::string::npos; p = v.find("..;", p + 2)) v.erase(p + 2, 1);
         // ignore anything after a NUL, like the C code it targets would
         std::string upto_nul = v.substr(0, v.find('\0'));
+        std::size_t lead = upto_nul.find_first_not_of(" \t");
+        const std::string start = lead == std::string::npos ? "" : upto_nul.substr(lead);
+        for (const char* w : kFileWrappers) {
+            if (start.rfind(w, 0) == 0) return std::string(w) + " wrapper";
+        }
         int climbs = 0;
         for (std::size_t p = upto_nul.find("../"); p != std::string::npos; p = upto_nul.find("../", p + 3)) climbs++;
         if (upto_nul.size() >= 2 && upto_nul.compare(upto_nul.size() - 2, 2, "..") == 0) climbs++;
@@ -223,13 +293,6 @@ public:
         // three or more levels, or two levels to a config/key/log-type file,
         // is how a traversal reaches files outside the web root.
         if (climbs >= 3) return "climbs " + std::to_string(climbs) + " directories";
-        if (climbs >= 2) {
-            auto dot = upto_nul.rfind('.');
-            std::string ext = (dot == std::string::npos || upto_nul.find('/', dot) != std::string::npos) ? "" : upto_nul.substr(dot);
-            for (const char* x : kSensitiveExtensions) {
-                if (ext == x) return "climbs " + std::to_string(climbs) + " directories to a " + ext + " file";
-            }
-        }
         for (const char* f : kSensitiveFiles) {
             if (upto_nul.find(f) != std::string::npos) {
                 if (climbs >= 1) return std::string("../ to ") + f;
@@ -237,6 +300,21 @@ public:
             }
         }
         if (upto_nul.rfind("file://", 0) == 0) return "file:// URL";
+        if (v.find('\0') != std::string::npos && (climbs >= 1 || upto_nul.find('/') != std::string::npos)) {
+            return "NUL byte after a path";
+        }
+        if (climbs >= 1) {
+            auto dot = upto_nul.rfind('.');
+            std::string ext = (dot == std::string::npos || upto_nul.find('/', dot) != std::string::npos) ? "" : upto_nul.substr(dot);
+            for (const char* x : kSensitiveExtensions) {
+                if (ext != x) continue;
+                if (climbs == 1) sc = httpscore::kWeak;
+                return "climbs " + std::to_string(climbs) + " director" + (climbs == 1 ? "y" : "ies") + " to a " + ext + " file";
+            }
+        }
+        // An absolute path alone is weak: "/usr/share/doc" and "C:/Program
+        // Files/" are ordinary text on many sites.
+        sc = httpscore::kWeak;
         if (upto_nul.size() >= 3 && std::isalpha(static_cast<unsigned char>(upto_nul[0])) && upto_nul[1] == ':' &&
             upto_nul[2] == '/') {
             return "absolute Windows path";
@@ -244,9 +322,7 @@ public:
         for (const char* d : kSystemDirs) {
             if (upto_nul.rfind(d, 0) == 0) return std::string("absolute path into ") + d;
         }
-        if (v.find('\0') != std::string::npos && (climbs >= 1 || upto_nul.find('/') != std::string::npos)) {
-            return "NUL byte after a path";
-        }
+        sc = httpscore::kStrong;
         return "";
     }
 
@@ -310,33 +386,183 @@ public:
         return i < s.size() && s[i] == '{';
     }
 
-    // Which cloud metadata address a value names, or "". Requests that make
-    // a server fetch one of these steal the machine's cloud credentials.
+    // Which shell command a value runs, or "". On the decoded value; the
+    // separators are what lets text from a request become a second command
+    // in a shell line the application builds.
+    static std::string command_injection(const std::string& s) {
+        auto describe = [](char sep, const std::string& word) {
+            if (sep == '\n' || sep == '\r') return "newline then " + word;
+            if (sep == '$') return "$(" + word;
+            return std::string(1, sep) + word;
+        };
+        if (s.size() < 2) return "";
+        std::string v;
+        v.reserve(s.size());
+        for (unsigned char c : s) v += static_cast<char>(c == '\t' ? ' ' : std::tolower(c));
+        // ${IFS} and $IFS are a space to the shell
+        for (const char* ifs : {"${ifs}", "$ifs"}) {
+            const std::size_t n = std::strlen(ifs);
+            for (std::size_t p = v.find(ifs); p != std::string::npos; p = v.find(ifs, p)) v.replace(p, n, " ");
+        }
+        auto is_word = [](char c) {
+            return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '.' || c == '-';
+        };
+        for (std::size_t i = 0; i < v.size(); i++) {
+            const char c = v[i];
+            std::size_t j;
+            if (c == ';' || c == '|' || c == '&' || c == '\n' || c == '\r' || c == '`') j = i + 1;
+            else if (c == '$' && i + 1 < v.size() && v[i + 1] == '(') j = i + 2;
+            else continue;
+            while (j < v.size() && (v[j] == ' ' || v[j] == '&' || v[j] == '|' || v[j] == '\'' || v[j] == '"' ||
+                                    v[j] == '(' || v[j] == '{')) {
+                j++;
+            }
+            std::size_t k = j;
+            while (k < v.size() && (is_word(v[k]) || v[k] == '/')) k++;
+            std::string word = v.substr(j, k - j);
+            if (auto slash = word.rfind('/'); slash != std::string::npos) word = word.substr(slash + 1);  // /bin/cat
+            if (word.empty()) continue;
+            const std::string after = v.substr(k, 2);
+            for (const char* cmd : kCommands) {
+                if (word == cmd) return describe(c, word);
+            }
+            // "cat /x", "sleep 5", "echo $x", "ls -la"
+            if (after.size() == 2 && after[0] == ' ' &&
+                (after[1] == '/' || after[1] == '-' || after[1] == '$' || after[1] == '.' || after[1] == '~' ||
+                 std::isdigit(static_cast<unsigned char>(after[1])))) {
+                for (const char* cmd : kCommandsWithArgs) {
+                    if (word == cmd) return describe(c, word);
+                }
+            }
+        }
+        return "";
+    }
+
+    // Which cloud metadata service a value points at, or "". Requests that
+    // make a server fetch one of these steal the machine's cloud
+    // credentials. Looks at the host of every URL in the value, and at the
+    // value itself when it starts with a host ("169.254.169.254/latest").
+    // The host is read the way a URL library would: any numeric IPv4 form
+    // (2852039166, 0xa9.254.169.254, 169.254.43518), IPv4-mapped IPv6.
     static std::string metadata_address(const std::string& s) {
-        if (s.size() < 7) return "";
+        if (s.size() < 5) return "";
         std::string v;
         v.reserve(s.size());
         for (unsigned char c : s) v += static_cast<char>(std::tolower(c));
-        for (const char* a : kMetadataAddresses) {
-            if (v.find(a) != std::string::npos) return a;
+        std::vector<std::pair<std::size_t, bool>> starts;  // where a host starts; in a URL?
+        std::size_t lead = v.find_first_not_of(" \t");
+        if (lead != std::string::npos) {
+            const bool slashes = v.compare(lead, 2, "//") == 0;
+            starts.push_back({slashes ? lead + 2 : lead, slashes});
         }
-        // 169.254.169.254 written as one number, decimal or hex, as the
-        // host of a URL
-        for (const char* a : {"//2852039166", "@2852039166", "//0xa9fea9fe", "@0xa9fea9fe"}) {
-            if (v.find(a) != std::string::npos) return a + (a[0] == '@' ? 1 : 2);
+        for (std::size_t p = v.find("://"); p != std::string::npos; p = v.find("://", p + 3)) starts.push_back({p + 3, true});
+        for (auto [st, in_url] : starts) {
+            std::size_t end = v.find_first_of("/?#\\ ", st);
+            std::string auth = v.substr(st, end == std::string::npos ? std::string::npos : end - st);
+            if (auto at = auth.rfind('@'); at != std::string::npos) auth = auth.substr(at + 1);  // user:pass@
+            std::string host;
+            if (!auth.empty() && auth[0] == '[') {
+                auto close = auth.find(']');
+                if (close == std::string::npos) continue;
+                host = auth.substr(1, close - 1);
+                if (auto pct = host.find('%'); pct != std::string::npos) host.resize(pct);  // zone id
+            } else {
+                host = auth.substr(0, auth.find(':'));
+            }
+            while (!host.empty() && host.back() == '.') host.pop_back();
+            // Outside a URL only something that looks like an address
+            // counts: "metadata" or "2852039166" alone are ordinary values.
+            if (!in_url && host.find('.') == std::string::npos && auth.rfind('[', 0) != 0) continue;
+            if (!in_url && (host == "metadata" || host == "instance-data")) continue;
+            std::string what = metadata_host(host);
+            if (!what.empty()) return what;
+        }
+        return "";
+    }
+
+    // "" or the metadata service `host` (a URL's host part) names.
+    static std::string metadata_host(const std::string& host) {
+        if (host.empty()) return "";
+        for (const char* n : kMetadataNames) {
+            if (host == n) return n;
+        }
+        uint32_t v4 = 0;
+        if (parse_ipv4_any(host, v4)) return metadata_v4(v4);
+        in6_addr a6{};
+        if (host.find(':') != std::string::npos && inet_pton(AF_INET6, host.c_str(), &a6) == 1) {
+            static const uint8_t kAwsV6[16] = {0xfd, 0x00, 0x0e, 0xc2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x54};
+            if (std::memcmp(a6.s6_addr, kAwsV6, 16) == 0) return "fd00:ec2::254";
+            // ::ffff:a.b.c.d and ::a.b.c.d carry an IPv4 address
+            const uint8_t* b = a6.s6_addr;
+            bool zero10 = std::all_of(b, b + 10, [](uint8_t x) { return x == 0; });
+            if (zero10 && ((b[10] == 0xff && b[11] == 0xff) || (b[10] == 0 && b[11] == 0))) {
+                uint32_t x = (uint32_t{b[12]} << 24) | (uint32_t{b[13]} << 16) | (uint32_t{b[14]} << 8) | b[15];
+                return metadata_v4(x);
+            }
+        }
+        return "";
+    }
+
+    // inet_aton's rules, which URL libraries and curl follow: 1 to 4 parts,
+    // each decimal, octal (leading 0) or hex (0x); the last part fills the
+    // remaining bytes.
+    static bool parse_ipv4_any(const std::string& h, uint32_t& out) {
+        if (h.empty() || h.size() > 64) return false;
+        std::vector<uint64_t> parts;
+        std::size_t i = 0;
+        while (i <= h.size()) {
+            std::size_t dot = h.find('.', i);
+            std::string p = h.substr(i, dot == std::string::npos ? std::string::npos : dot - i);
+            if (p.empty()) return false;
+            int base = 10;
+            std::size_t k = 0;
+            if (p.size() > 2 && p[0] == '0' && p[1] == 'x') { base = 16; k = 2; }
+            else if (p.size() > 1 && p[0] == '0') { base = 8; k = 1; }
+            uint64_t n = 0;
+            for (; k < p.size(); k++) {
+                int d = std::isdigit(static_cast<unsigned char>(p[k])) ? p[k] - '0'
+                        : (base == 16 && p[k] >= 'a' && p[k] <= 'f') ? p[k] - 'a' + 10 : 99;
+                if (d >= base) return false;
+                n = n * base + static_cast<uint64_t>(d);
+                if (n > 0xffffffffULL) return false;
+            }
+            parts.push_back(n);
+            if (parts.size() > 4) return false;
+            if (dot == std::string::npos) break;
+            i = dot + 1;
+        }
+        uint64_t v = 0;
+        for (std::size_t j = 0; j + 1 < parts.size(); j++) {
+            if (parts[j] > 255) return false;
+            v |= parts[j] << (8 * (3 - j));
+        }
+        const unsigned rest_bits = 8 * (5 - static_cast<unsigned>(parts.size()));
+        if (rest_bits < 32 && parts.back() >= (1ULL << rest_bits)) return false;
+        v |= parts.back();
+        out = static_cast<uint32_t>(v);
+        return true;
+    }
+
+    static std::string metadata_v4(uint32_t a) {
+        // 169.254.169.254 (AWS, Azure, GCP, OpenStack, DigitalOcean,
+        // Oracle), 169.254.170.2 and .23 (AWS ECS and EKS), 100.100.100.200
+        // (Alibaba Cloud)
+        if (a == 0xa9fea9fe || a == 0xa9feaa02 || a == 0xa9feaa17 || a == 0x646464c8) {
+            char buf[INET_ADDRSTRLEN];
+            in_addr in{htonl(a)};
+            inet_ntop(AF_INET, &in, buf, sizeof buf);
+            return buf;
         }
         return "";
     }
 
 private:
-    static constexpr const char* kMetadataAddresses[] = {
-        "169.254.169.254",          // AWS, Azure, GCP, OpenStack, DigitalOcean, Oracle
-        "169.254.170.2",            // AWS ECS task metadata
-        "fd00:ec2::254",            // AWS over IPv6
-        "metadata.google.internal", // GCP
-        "100.100.100.200",          // Alibaba Cloud
-        "0251.0376.0251.0376",      // 169.254.169.254 in octal
-        "0xa9.0xfe.0xa9.0xfe",      // and in dotted hex
+    // Host names of metadata services. The addresses (169.254.169.254,
+    // 169.254.170.2 for AWS ECS, 100.100.100.200 for Alibaba,
+    // fd00:ec2::254) are matched numerically in metadata_host().
+    static constexpr const char* kMetadataNames[] = {
+        "metadata.google.internal", "metadata", "instance-data", "instance-data.ec2.internal",
+        "metadata.azure.com", "metadata.tencentyun.com", "metadata.platformequinix.com",
     };
     static constexpr const char* kSensitiveFiles[] = {
         "etc/passwd", "etc/shadow", "etc/group", "etc/hosts", "etc/issue", "proc/self/", "proc/version",
@@ -346,9 +572,29 @@ private:
         ".conf", ".cfg", ".ini", ".env", ".php", ".log", ".xml", ".yml", ".yaml", ".json", ".key", ".pem",
         ".bak", ".sql", ".db", ".sqlite", ".passwd", ".htaccess", ".properties",
     };
-    static constexpr const char* kSystemDirs[] = {
-        "/etc/", "/proc/", "/root/", "/boot/", "/sys/", "/dev/", "/bin/", "/sbin/", "/usr/", "/var/",
-        "/lib/", "/windows/", "/winnt/",
+    // Absolute paths that only system files live under (a weak sign).
+    // /usr/, /var/, /dev/, /lib/ also appear in ordinary links and docs.
+    static constexpr const char* kSystemDirs[] = {"/etc/", "/proc/", "/root/", "/boot/", "/windows/", "/winnt/"};
+    // PHP stream wrappers: read source code (php://filter), run the request
+    // body (php://input), or open archives and commands.
+    static constexpr const char* kFileWrappers[] = {"php://", "phar://", "zip://", "expect://", "glob://",
+                                                    "data://", "compress.zlib://", "jar:"};
+    static constexpr const char* kFreeTextArgs[] = {
+        "q", "s", "query", "search", "keyword", "keywords", "term", "text", "comment", "message", "msg",
+        "body", "content", "description", "title", "subject", "feedback", "note", "notes",
+    };
+    // Commands that mean "shell" wherever they follow a separator.
+    static constexpr const char* kCommands[] = {
+        "id", "whoami", "uname", "wget", "curl", "nc", "ncat", "netcat", "socat", "bash", "sh", "zsh", "ksh",
+        "python", "python2", "python3", "perl", "ruby", "php", "node", "powershell", "pwsh", "cmd", "cmd.exe",
+        "busybox", "nslookup", "ifconfig", "ipconfig", "systeminfo", "tftp", "telnet", "base64", "chmod",
+        "chown", "rm", "printenv", "pwd", "hostname", "net", "certutil", "bitsadmin",
+    };
+    // Ordinary words too: only with a shell-style argument after them
+    // ("; cat /etc/passwd", "; sleep 5"), not "; cat videos".
+    static constexpr const char* kCommandsWithArgs[] = {
+        "cat", "echo", "sleep", "ping", "ls", "dir", "head", "tail", "more", "less", "type", "find", "dig",
+        "touch", "mkdir", "cp", "mv", "kill", "env", "set", "ps", "who",
     };
 
     struct Extra {

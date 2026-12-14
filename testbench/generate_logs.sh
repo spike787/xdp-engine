@@ -69,9 +69,12 @@ nginx_ts()  { date -u -d "@$(( NOW + $1 ))" '+%d/%b/%Y:%H:%M:%S +0000'; }
 } > "$OUT_DIR/04_path_traversal.log"
 
 # ---- Scenario 8: web recon/scanner (HTTP_SCANNER, by User-Agent) ----
+# 12 requests in 12 s: the rule wants 10 in a minute, so one request with a
+# borrowed User-Agent isn't a scan.
 {
-    echo "198.51.100.52 - - [$(nginx_ts -2)] \"GET / HTTP/1.1\" 200 1024 \"-\" \"sqlmap/1.7.2#stable\""
-    echo "198.51.100.52 - - [$(nginx_ts -1)] \"GET /admin HTTP/1.1\" 404 128 \"-\" \"sqlmap/1.7.2#stable\""
+    for i in $(seq 12 -1 1); do
+        echo "198.51.100.52 - - [$(nginx_ts -"$i")] \"GET /probe$i HTTP/1.1\" 404 128 \"-\" \"sqlmap/1.7.2#stable\""
+    done
 } > "$OUT_DIR/08_web_scanner.log"
 
 echo "Generated 5 log-replay scenario files under $OUT_DIR/"

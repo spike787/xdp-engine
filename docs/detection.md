@@ -254,6 +254,9 @@ and fire at `threshold`. Options:
 | `group_by: src_ip\|user\|target\|src_ip+user\|global` | what the count is kept per (default: source address) |
 | `distinct: src_ip\|user\|target` | count different values instead of events |
 | `sum: score` | add up the events' scores instead (anomaly scoring) |
+| `skip_static: true` | ignore requests for images, scripts, styles, fonts and media |
+| `ratio_of: http_request` + `min_ratio: 0.5` | fire only if the matching events are at least this share of all `ratio_of` events from the same key in the window |
+| `simulate: true` | the block step records what it would block instead of blocking |
 | `detail_contains: text` | only events whose detail contains it (e.g. `invalid user`) |
 | `status: [404]` | only HTTP requests with these status codes |
 | `reset_on: [ssh_success]` | these events clear the count for that key |
@@ -273,24 +276,39 @@ that (`http_classifier.h`):
   words ("credit union select savings") are not flagged.
 - `http_xss`: libinjection on each argument, the path and the Referer, and
   arguments that are `javascript:` / `vbscript:` / `data:text/html` URLs.
-- `http_traversal`: the resolved path climbs above the web root; or an
-  argument climbs 3+ directories, or 2 to a config/key/log-type file,
-  reaches a known system file, or is an absolute path into system
-  directories. One `../` (a relative link) is not flagged.
-- `http_scanner`: the User-Agent matches `HTTP_SCANNER`'s patterns.
+- `http_traversal`: the resolved path climbs above the web root (also
+  Tomcat's `..;`); or an argument climbs 3+ directories, or 2 to a
+  config/key/log-type file, reaches a known system file, or uses a PHP
+  wrapper (`php://filter`, `phar://`). One `../` to a config-type file, or
+  an absolute path into `/etc/` or `C:/`, is a weak sign. One `../` to
+  anything else (a relative link) and paths like `/usr/share/doc` are not
+  flagged.
+- `http_cmdi`: a shell separator (`;` `|` `&` newline `` ` `` `$(`)
+  followed by a command, in an argument: `|id`, `$(whoami)`,
+  `;cat /etc/passwd`, `${IFS}` for spaces. Ordinary words (`cat`, `echo`,
+  `sleep`) only count with a shell-style argument after them, so
+  "fish & chips; cat videos" isn't flagged. Rule `HTTP_CMD_INJECTION`.
+- `http_scanner`: the User-Agent matches `HTTP_SCANNER`'s patterns;
+  the rule wants 10 such requests in a minute.
 - `http_jndi`: a Log4j JNDI lookup (`${jndi:`) in the path, an argument,
   the User-Agent or the Referer, also when hidden inside other lookups
   (`${${lower:j}ndi:`, `${${::-j}ndi:`). Rule `HTTP_JNDI`.
 - `http_shellshock`: the User-Agent, Referer or an argument starts with
   `() {`. Rule `HTTP_SHELLSHOCK`.
-- `http_ssrf`: the path or an argument names a cloud metadata address
-  (`169.254.169.254` also in octal, hex and as one number,
-  `169.254.170.2`, `fd00:ec2::254`, `metadata.google.internal`,
-  `100.100.100.200`). Rule `HTTP_METADATA_SSRF`.
-- `http_request`: every request (not stored), for `HTTP_RECON` (20+
-  different 404 paths per minute), `HTTP_FLOOD` (300+ requests in 10 s
-  from one source) and `HTTP_FLOOD_DISTRIBUTED` (300+ requests to one path
-  in 10 s, from any number of sources).
+- `http_ssrf`: a URL in the path or an argument, or an argument that
+  starts with a host, points at a cloud metadata service. The host is read
+  as a URL library would, so every numeric spelling counts
+  (`2852039166`, `0xa9.254.169.254`, `169.254.43518`, octal,
+  `[::ffff:a9fe:a9fe]`), as do `169.254.170.2`, `fd00:ec2::254`,
+  `100.100.100.200`, `instance-data` and `metadata.google.internal`. The
+  address mentioned in text ("what is 169.254.169.254") isn't. Rule
+  `HTTP_METADATA_SSRF`.
+- `http_request`: every request (not stored), for `HTTP_RECON` (10+
+  different missing pages per minute that are at least half the source's
+  requests; missing images, scripts and fonts don't count), `HTTP_FLOOD`
+  (300+ requests in 10 s from one source, static files not counted) and
+  `HTTP_FLOOD_DISTRIBUTED` (300+ requests to one path in 10 s, from any
+  number of sources).
 - `http_oversized`: a log line over 256 KB, which isn't inspected. Rule
   `HTTP_OVERSIZED` alerts. Shorter lines are inspected in full, fields
   and arguments included, however much nginx's `\xHH` escaping lengthens
@@ -298,6 +316,27 @@ that (`http_classifier.h`):
 - `http_anomaly`: points for double encoding, overlong UTF-8, NUL, unusual
   methods, no User-Agent and the like; `HTTP_ANOMALY` alerts at 15 per
   source per minute.
+
+### Scores
+
+The attack rules (`HTTP_SQLI`, `HTTP_XSS`, `HTTP_TRAVERSAL`, `HTTP_JNDI`,
+`HTTP_SHELLSHOCK`, `HTTP_METADATA_SSRF`, `HTTP_CMD_INJECTION`) add up
+scores per source and block at 10 within a minute:
+
+| finding | score |
+|---|---|
+| a clear attack (injection in an ID-type argument, `../../../etc/passwd`, `${jndi:`, ...) | 10: blocks on its own |
+| a weak sign (absolute path into `/etc/`, one `../` to a `.php` file) | 5 |
+| anything in a free-text argument (`q`, `s`, `search`, `query`, `comment`, `message`, `title`, ...) | 3 |
+
+A request whose findings add up to 10 counts as 10. So someone searching
+for "select * from users where id = 1" or "javascript: the good parts"
+isn't blocked, but sqlmap working through the search box is, after a few
+requests. Every finding is still stored as an event, whatever its score.
+
+To try a rule on live traffic first, add `simulate: true` to it: the
+block step then records "would block" (`simulated` in the actions table)
+and blocks nothing.
 
 `patterns:` on an http_* rule add RE2 matches on the decoded path, query
 (and User-Agent for SQLi and scanners). POST bodies are not in access logs,

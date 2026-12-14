@@ -116,6 +116,7 @@ inline std::vector<Event> http_events_from_line(const ParsedLine& p, const HttpC
     };
     for (const auto& f : classifier.classify(req)) {
         Event e = base(f.type);
+        e.score = f.score;
         e.detail = f.where + (f.detail.empty() ? "" : ": " + f.detail);
         if (e.detail.size() > 200) e.detail.resize(200);
         events.push_back(std::move(e));

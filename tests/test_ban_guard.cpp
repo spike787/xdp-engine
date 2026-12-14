@@ -512,3 +512,14 @@ TEST(SshAccountRulesTest, LoginAfterFiveFailuresAlerts) {
                                   ssh("ssh_success", "bob", t += 1000)});
     EXPECT_TRUE(rules2.empty());
 }
+
+// simulate: true records what the rule would have blocked, and blocks nothing.
+TEST(PlaybookBanGuardTest, SimulatedRuleOnlyRecords) {
+    RunnerHarness h;
+    auto a = RunnerHarness::alert("SSH_BRUTE_FORCE", "203.0.113.77", false, 600);
+    a.simulate = true;
+    h.runner.execute(a);
+    EXPECT_TRUE(h.blocks.empty());
+    ASSERT_FALSE(h.actions.empty());
+    EXPECT_EQ(h.actions.back().action, "simulated");
+}

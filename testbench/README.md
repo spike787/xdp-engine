@@ -14,7 +14,7 @@ quietly only shows the wins.
 | 5 | Port scan | real packets, isolated lab | **Confirmed** — `PORT_SCAN` fired (alert only: the source can be forged) |
 | 6 | Scan-then-brute correlation | real packets + log line, isolated lab | **Confirmed** — `SCAN_THEN_BRUTE` fired, offense escalated |
 | 7 | Volumetric SYN flood | real packets, isolated lab | **Confirmed** — dropped in-kernel by the per-source rate limiter, no decision ever created |
-| 8 | Web recon/scanner | log replay | Detected — `HTTP_SCANNER` |
+| 8 | Web recon/scanner | log replay | Detected — `HTTP_SCANNER`, `HTTP_RECON` |
 | 9 | ICMP sweep | real packets, isolated lab | **Confirmed** — `ICMP_SWEEP` fired (alert only) |
 | 10 | Spoofed-source distributed flood | real packets, isolated lab | Ran — didn't demonstrate the expected gap this time (see below) |
 

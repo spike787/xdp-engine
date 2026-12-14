@@ -3,6 +3,7 @@
 #include "rule_engine.h"
 #include <arpa/inet.h>
 #include <algorithm>
+#include <cctype>
 #include <iostream>
 #include <re2/re2.h>
 #include "addr_prefix.h"
@@ -18,6 +19,7 @@ const std::vector<std::string>& known_event_types() {
         "ssh_failed", "ssh_invalid_user", "ssh_max_auth", "ssh_preauth_close", "ssh_pam_failure", "ssh_success",
         // http_classifier.h
         "http_sqli", "http_xss", "http_traversal", "http_scanner", "http_jndi", "http_shellshock", "http_ssrf",
+        "http_cmdi",
         // http_events.h, one per access-log line (not stored), for rate and 404 rules
         "http_request",
         // http_events.h, a request with protocol/encoding oddities, scored
@@ -56,7 +58,8 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
     static const std::unordered_set<std::string> allowed_keys = {
         "name", "type", "match_type", "threshold", "window_seconds", "steps", "within_seconds", "severity",
         "mitre", "action", "block_seconds", "approval", "patterns", "spoofable", "group_by", "distinct",
-        "detail_contains", "status", "cooldown_seconds", "reset_on", "sum", "max_blocks_per_minute"};
+        "detail_contains", "status", "cooldown_seconds", "reset_on", "sum", "max_blocks_per_minute",
+        "skip_static", "ratio_of", "min_ratio", "simulate"};
     static const std::unordered_set<std::string> severities = {"low", "medium", "high", "critical"};
 
     std::vector<std::string> errors;
@@ -136,6 +139,17 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
                         if (!is_known_event_type(x)) err("reset_on: unknown event type '" + x + "'");
                     }
                 }
+                if (node["skip_static"]) r.skip_static = node["skip_static"].as<bool>();
+                if (node["ratio_of"] || node["min_ratio"]) {
+                    if (!node["ratio_of"] || !node["min_ratio"]) err("ratio_of and min_ratio go together");
+                    else {
+                        r.ratio_of = node["ratio_of"].as<std::string>();
+                        if (!is_known_event_type(r.ratio_of)) err("ratio_of: unknown event type '" + r.ratio_of + "'");
+                        r.min_ratio = node["min_ratio"].as<double>();
+                        if (!(r.min_ratio > 0 && r.min_ratio <= 1)) err("min_ratio must be above 0 and at most 1");
+                        if (r.sum_score) err("ratio_of can't be combined with sum");
+                    }
+                }
                 if (r.match_type == "http_scanner" && !node["patterns"]) {
                     err("http_scanner rule needs patterns (User-Agent substrings of scanning tools)");
                 }
@@ -178,6 +192,10 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
             if (r.block_seconds < 0) err("block_seconds cannot be negative");
 
             if (node["approval"]) r.requires_approval = node["approval"].as<bool>();
+            if (node["simulate"]) {
+                r.simulate = node["simulate"].as<bool>();
+                if (r.simulate && r.action != "block") err("simulate only makes sense with action: block");
+            }
             if (node["max_blocks_per_minute"]) {
                 r.max_blocks_per_minute = node["max_blocks_per_minute"].as<int>();
                 if (r.max_blocks_per_minute < 1) err("max_blocks_per_minute must be at least 1");
@@ -216,6 +234,23 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
     }
 }
 
+bool is_static_asset_path(const std::string& path) {
+    static const char* const kExt[] = {".css", ".js", ".mjs", ".map", ".png", ".jpg", ".jpeg", ".gif", ".webp",
+                                       ".avif", ".svg", ".ico", ".bmp", ".woff", ".woff2", ".ttf", ".otf", ".eot",
+                                       ".mp4", ".webm", ".mp3", ".ogg", ".wav"};
+    const auto slash = path.rfind('/');
+    const auto dot = path.rfind('.');
+    if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) return false;
+    std::string ext;
+    for (std::size_t i = dot; i < path.size() && ext.size() < 8; i++) {
+        ext += static_cast<char>(std::tolower(static_cast<unsigned char>(path[i])));
+    }
+    for (const char* x : kExt) {
+        if (ext == x) return true;
+    }
+    return false;
+}
+
 bool is_spoofable_event_type(const std::string& type) {
     return type == "port_scan" || type == "icmp_seen" || type == "icmp_sweep" || type == "udp_flood" ||
            type == "traffic_surge" || type == "rate_limit_exceeded" || type == "xdp_drop";
@@ -247,7 +282,25 @@ Alert RuleEngine::make_alert(const RuleDef& rule, const Event& e, int64_t t) con
     a.requires_approval = rule.requires_approval;
     a.max_blocks_per_minute = rule.max_blocks_per_minute;
     a.spoofable = rule.spoofable;
+    a.simulate = rule.simulate;
     return a;
+}
+
+// For a rule with ratio_of: are `matched` events at least min_ratio of the
+// key's ratio_of events in the window ending at t?
+bool RuleEngine::ratio_ok(const RuleDef& rule, const std::string& key, std::size_t matched, int64_t t) const {
+    if (rule.ratio_of.empty()) return true;
+    const int64_t win = std::chrono::duration_cast<std::chrono::milliseconds>(rule.window).count();
+    std::size_t total = 0;
+    auto r = totals_.find(rule.name);
+    if (r != totals_.end()) {
+        auto k = r->second.find(key);
+        if (k != r->second.end()) {
+            total = static_cast<std::size_t>(k->second.end() - std::lower_bound(k->second.begin(), k->second.end(), t - win));
+        }
+    }
+    if (total == 0) return true;  // the denominator isn't seen at all (no ratio_of events)
+    return static_cast<double>(matched) >= rule.min_ratio * static_cast<double>(total);
 }
 
 std::vector<Alert> RuleEngine::process(const Event& in) {
@@ -286,6 +339,23 @@ std::vector<Alert> RuleEngine::process(const Event& in) {
                 auto sc = scored_.find(rule.name);
                 if (sc != scored_.end()) sc->second.erase(k);
                 continue;
+            }
+            if (rule.skip_static && (rule.match_type == e.type || rule.ratio_of == e.type) &&
+                is_static_asset_path(e.target)) {
+                continue;
+            }
+            if (!rule.ratio_of.empty() && rule.ratio_of == e.type) {
+                auto& tm = totals_[rule.name];
+                const std::string k = field_of(e, rule.group_by);
+                auto it = tm.find(k);
+                if (it != tm.end() || tm.size() < max_tracked_) {
+                    auto& times = it != tm.end() ? it->second : tm[k];
+                    times.insert(std::upper_bound(times.begin(), times.end(), t), t);
+                    times.erase(times.begin(), std::lower_bound(times.begin(), times.end(), times.back() - win));
+                    if (times.size() > 8192) times.erase(times.begin(), times.end() - 8192);
+                } else {
+                    overflow_++;
+                }
             }
             if (rule.match_type != e.type) continue;
             if (!rule.detail_contains.empty() && e.detail.find(rule.detail_contains) == std::string::npos) continue;
@@ -345,7 +415,7 @@ std::vector<Alert> RuleEngine::process(const Event& in) {
                 times.erase(times.begin(), keep);
                 // Only the newest `threshold` times can ever matter.
                 if (times.size() > rule.threshold) times.erase(times.begin(), times.end() - static_cast<long>(rule.threshold));
-                if (times.size() >= rule.threshold) {
+                if (times.size() >= rule.threshold && ratio_ok(rule, key, times.size(), t)) {
                     fire = true;
                     ip_map.erase(it);
                 }
@@ -365,7 +435,7 @@ std::vector<Alert> RuleEngine::process(const Event& in) {
                 for (auto v = seen.begin(); v != seen.end();) {
                     v = (t - v->second > win) ? seen.erase(v) : std::next(v);
                 }
-                if (seen.size() >= rule.threshold) {
+                if (seen.size() >= rule.threshold && ratio_ok(rule, key, seen.size(), t)) {
                     fire = true;
                     key_map.erase(it);
                 }
@@ -429,6 +499,12 @@ void RuleEngine::sweep_locked(int64_t now_ms) {
                     it = (it->second.empty() || now_ms - it->second.back().first > win) ? sc->second.erase(it) : std::next(it);
                 }
             }
+            auto tt = totals_.find(rule.name);
+            if (tt != totals_.end()) {
+                for (auto it = tt->second.begin(); it != tt->second.end();) {
+                    it = (it->second.empty() || now_ms - it->second.back() > win) ? tt->second.erase(it) : std::next(it);
+                }
+            }
             auto d = distinct_.find(rule.name);
             if (d != distinct_.end()) {
                 for (auto it = d->second.begin(); it != d->second.end();) {
@@ -461,6 +537,7 @@ std::size_t RuleEngine::tracked_sources() {
     for (const auto& [_, m] : seq_states_) n += m.size();
     for (const auto& [_, m] : distinct_) n += m.size();
     for (const auto& [_, m] : scored_) n += m.size();
+    for (const auto& [_, m] : totals_) n += m.size();
     return n;
 }
 
@@ -469,6 +546,7 @@ void RuleEngine::reset_state() {
     windows_.clear();
     distinct_.clear();
     scored_.clear();
+    totals_.clear();
     cooldowns_.clear();
     seq_states_.clear();
     watermark_ms_ = 0;

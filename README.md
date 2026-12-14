@@ -12,10 +12,11 @@ networking stack. On a virtual (veth) test link it dropped 1–2 million
 packets per second from one source; it hasn't been measured on a physical
 network card. Detection runs in two places: in the kernel (port
 scans, ICMP sweeps, SYN and UDP floods) and in user space against SSH, web
-and DNS logs (brute force, SQL injection, XSS, path traversal, scanners,
-DNS tunnelling, multi-stage attacks). Responses are driven by declarative
-YAML rules and playbooks and shown on a live web dashboard. IPv4 and IPv6
-are handled throughout, and blocks can be single addresses or ranges.
+and DNS logs (brute force, SQL injection, XSS, path traversal, command
+injection, scanners, DNS tunnelling, multi-stage attacks). Responses are
+driven by declarative YAML rules and playbooks and shown on a live web
+dashboard. IPv4 and IPv6 are handled throughout, and blocks can be single
+addresses or ranges.
 
 [![Build](https://github.com/spike787/xdp-engine/actions/workflows/build.yml/badge.svg)](https://github.com/spike787/xdp-engine/actions/workflows/build.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)

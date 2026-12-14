@@ -32,6 +32,9 @@ struct Alert {
     // be forged (bare SYN/ICMP packets). PlaybookRunner hands these to
     // BanGuard for scoring instead of blocking outright - see ban_guard.h.
     bool spoofable = false;
+    // rules.yaml `simulate: true`: the block step only records what it
+    // would have blocked.
+    bool simulate = false;
     
     nlohmann::json to_json() const {
         return nlohmann::json{
@@ -85,6 +88,17 @@ struct RuleDef {
     //   sum: score   the threshold is on the sum of the events' scores in
     //                the window, not on how many there were
     bool sum_score = false;
+    //   skip_static  ignore requests for images, scripts, styles and fonts
+    //                (one page view pulls dozens; a broken theme 404s them)
+    bool skip_static = false;
+    //   ratio_of / min_ratio   fire only if the matching events are at
+    //                least this share of all `ratio_of` events from the
+    //                same key in the window (404s as a share of requests)
+    std::string ratio_of;
+    double min_ratio = 0;
+    //   simulate   the block step records "would block" instead (try a
+    //              rule on live traffic first)
+    bool simulate = false;
 
     // For sequence rules
     std::vector<std::string> steps;
@@ -100,6 +114,9 @@ struct RuleDef {
 const std::vector<std::string>& known_event_types();
 
 bool is_spoofable_event_type(const std::string& type);
+
+// A request path for an image, script, stylesheet, font or media file.
+bool is_static_asset_path(const std::string& path);
 
 class RuleEngine {
 public:
@@ -140,6 +157,8 @@ private:
     std::unordered_map<std::string, std::unordered_map<std::string, std::unordered_map<std::string, int64_t>>> distinct_;
     // `sum: score` rules: rule -> key -> (time, score), sorted by time
     std::unordered_map<std::string, std::unordered_map<std::string, std::vector<std::pair<int64_t, int>>>> scored_;
+    // rule -> key -> times of `ratio_of` events (the denominator)
+    std::unordered_map<std::string, std::unordered_map<std::string, std::vector<int64_t>>> totals_;
     // rule -> key -> no alerts before this time
     std::unordered_map<std::string, std::unordered_map<std::string, int64_t>> cooldowns_;
 
@@ -158,6 +177,7 @@ private:
     unsigned ipv6_prefix_ = 64;
     static std::string field_of(const Event& e, const std::string& name);
     Alert make_alert(const RuleDef& rule, const Event& e, int64_t t) const;
+    bool ratio_ok(const RuleDef& rule, const std::string& key, std::size_t matched, int64_t t) const;
     void sweep_locked(int64_t now_ms);
 
     // process() is called concurrently from the SSH-watcher, HTTP-watcher,
