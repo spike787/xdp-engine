@@ -103,6 +103,10 @@ DNS_TUNNEL:
   - step: enrich
   - step: notify
   - step: record
+DNS_TUNNEL_SLOW:
+  - step: enrich
+  - step: notify
+  - step: record
 
 SYN_FLOOD:
   - step: enrich

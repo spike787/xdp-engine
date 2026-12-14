@@ -136,7 +136,8 @@ who is a member of the `xdp-engine` group (the admin group for people).
   inside one `/48` works until the per-neighbourhood cap: after 8 blocks
   there, a further confirmed attack blocks the whole `/48`.
 - **No encrypted-payload inspection.** TLS traffic is only seen through
-  application logs.
+  application logs, and DNS over HTTPS or TLS doesn't appear in the DNS
+  query log, so a tunnel over it isn't seen.
 - **Log files can be forged by local users.** Where sshd logs to a file
   through rsyslog, any local user can write lines in its format with
   `logger`, and get an address blocked. Prefer journald (the default when

@@ -59,7 +59,7 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
         "name", "type", "match_type", "threshold", "window_seconds", "steps", "within_seconds", "severity",
         "mitre", "action", "block_seconds", "approval", "patterns", "spoofable", "group_by", "distinct",
         "detail_contains", "status", "cooldown_seconds", "reset_on", "sum", "max_blocks_per_minute",
-        "skip_static", "ratio_of", "min_ratio", "simulate"};
+        "skip_static", "ratio_of", "min_ratio", "simulate", "ignore_domains"};
     static const std::unordered_set<std::string> severities = {"low", "medium", "high", "critical"};
 
     std::vector<std::string> errors;
@@ -103,8 +103,8 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
                 if (node["group_by"]) {
                     r.group_by = node["group_by"].as<std::string>();
                     if (r.group_by != "src_ip" && r.group_by != "user" && r.group_by != "target" && r.group_by != "global" &&
-                        r.group_by != "src_ip+user") {
-                        err("group_by must be src_ip, user, target, src_ip+user or global");
+                        r.group_by != "src_ip+user" && r.group_by != "src_ip+domain") {
+                        err("group_by must be src_ip, user, target, src_ip+user, src_ip+domain or global");
                     }
                 }
                 if (node["distinct"]) {
@@ -140,6 +140,14 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
                     }
                 }
                 if (node["skip_static"]) r.skip_static = node["skip_static"].as<bool>();
+                if (node["ignore_domains"]) {
+                    for (auto d : node["ignore_domains"].as<std::vector<std::string>>()) {
+                        for (auto& c : d) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                        while (!d.empty() && d.front() == '.') d.erase(d.begin());
+                        if (d.empty()) err("ignore_domains: empty entry");
+                        else r.ignore_domains.push_back(d);
+                    }
+                }
                 if (node["ratio_of"] || node["min_ratio"]) {
                     if (!node["ratio_of"] || !node["min_ratio"]) err("ratio_of and min_ratio go together");
                     else {
@@ -234,6 +242,17 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
     }
 }
 
+bool in_domains(const std::string& name, const std::vector<std::string>& domains) {
+    for (const auto& d : domains) {
+        if (name == d) return true;
+        if (name.size() > d.size() && name[name.size() - d.size() - 1] == '.' &&
+            name.compare(name.size() - d.size(), d.size(), d) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool is_static_asset_path(const std::string& path) {
     static const char* const kExt[] = {".css", ".js", ".mjs", ".map", ".png", ".jpg", ".jpeg", ".gif", ".webp",
                                        ".avif", ".svg", ".ico", ".bmp", ".woff", ".woff2", ".ttf", ".otf", ".eot",
@@ -263,6 +282,7 @@ std::string RuleEngine::field_of(const Event& e, const std::string& name) {
     if (name == "global") return "*";
     // one account from one source; '\n' can't be in either part
     if (name == "src_ip+user") return e.src_ip + "\n" + e.user;
+    if (name == "src_ip+domain") return e.src_ip + "\n" + e.domain;
     return e.src_ip;
 }
 
@@ -358,6 +378,7 @@ std::vector<Alert> RuleEngine::process(const Event& in) {
                 }
             }
             if (rule.match_type != e.type) continue;
+            if (!rule.ignore_domains.empty() && in_domains(e.target, rule.ignore_domains)) continue;
             if (!rule.detail_contains.empty() && e.detail.find(rule.detail_contains) == std::string::npos) continue;
             if (!rule.status.empty() && std::find(rule.status.begin(), rule.status.end(), e.status) == rule.status.end()) {
                 continue;

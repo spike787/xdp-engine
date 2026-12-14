@@ -28,6 +28,7 @@ const RULE_NAMES = {
     HTTP_FLOOD_DISTRIBUTED: "Distributed HTTP flood",
     HTTP_ANOMALY: "Unusual web requests",
     DNS_TUNNEL: "DNS tunnelling",
+    DNS_TUNNEL_SLOW: "Slow DNS tunnelling",
     PORT_SCAN: "Port scan",
     ICMP_SWEEP: "Ping sweep",
     SYN_FLOOD: "SYN flood",
