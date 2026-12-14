@@ -23,6 +23,9 @@ struct Event {
     // (404 rate, distinct paths). Empty / 0 for non-HTTP events.
     std::string target;
     int status = 0;
+    // DNS events: the registered domain of the name looked up
+    // ("tunnel.example" for "a1b2...c3.tunnel.example"). Not stored.
+    std::string domain;
     // false: feeds the rule engine but is not stored or printed (one
     // http_request event per access-log line would swamp the events table).
     bool persist = true;

@@ -430,6 +430,64 @@ TEST(DnsEvents, TunnelRuleCountsDistinctLongNamesPerSource) {
     EXPECT_EQ(alerts, 1u);
 }
 
+namespace {
+// One dnsmasq query line at `sec` seconds past 23:00; returns the rules fired.
+struct DnsFeed {
+    RuleEngine rules{"config/rules.yaml"};
+    LogParser p{"config/parsers/s01-parse/dns-query.yaml"};
+    std::vector<std::string> fired;
+    void query(const std::string& ip, const std::string& name, int sec) {
+        char ts[32];
+        std::snprintf(ts, sizeof ts, "2026-12-10T23:%02d:%02d+0530", sec / 60 % 60, sec % 60);
+        ParsedLine pl;
+        std::string line = std::string(ts) + " query[1] " + name + " from " + ip + "#1";
+        ASSERT_TRUE(p.parse_line(line, pl)) << line;
+        for (const auto& a : rules.process(dns_event_from_line(pl, "dns_log", 0))) fired.push_back(a.rule);
+    }
+    std::size_t count(const std::string& rule) const { return std::count(fired.begin(), fired.end(), rule); }
+};
+std::string encoded(int i) { return "mzxw6ytboi4dcmrq" + std::to_string(100000 + i * 7919) + "qq"; }
+}  // namespace
+
+// A tunnel kept under 40 names a minute: 30 a minute for 10 minutes.
+TEST(DnsEvents, SlowTunnelIsCaughtOverHalfAnHour) {
+    DnsFeed f;
+    for (int i = 0; i < 300; i++) f.query("192.0.2.40", encoded(i) + ".t.example.org", i * 2);
+    EXPECT_EQ(f.count("DNS_TUNNEL"), 0u);
+    EXPECT_EQ(f.count("DNS_TUNNEL_SLOW"), 1u);
+}
+
+// Spread over several of the attacker's subdomains: still one domain.
+TEST(DnsEvents, TunnelCountsPerRegisteredDomain) {
+    DnsFeed f;
+    for (int i = 0; i < 45; i++) f.query("192.0.2.41", encoded(i) + ".x" + std::to_string(i % 5) + ".t.example.co.uk", i);
+    EXPECT_EQ(f.count("DNS_TUNNEL"), 1u);
+    // 45 long names spread over 45 unrelated domains is browsing, not a tunnel
+    DnsFeed g;
+    for (int i = 0; i < 45; i++) g.query("192.0.2.42", encoded(i) + ".site" + std::to_string(i) + ".example", i);
+    EXPECT_EQ(g.count("DNS_TUNNEL"), 0u);
+}
+
+// Antivirus hash lookups look exactly like a tunnel, on purpose.
+TEST(DnsEvents, KnownEncodersAreIgnored) {
+    DnsFeed f;
+    for (int i = 0; i < 600; i++) f.query("192.0.2.43", encoded(i) + "." + encoded(i + 1) + ".sophosxl.net", i);
+    for (int i = 0; i < 100; i++) f.query("192.0.2.43", encoded(i) + ".zen.spamhaus.org", i);
+    EXPECT_TRUE(f.fired.empty());
+    EXPECT_TRUE(in_domains("a.b.sophosxl.net", {"sophosxl.net"}));
+    EXPECT_TRUE(in_domains("sophosxl.net", {"sophosxl.net"}));
+    EXPECT_FALSE(in_domains("evilsophosxl.net", {"sophosxl.net"}));
+}
+
+TEST(DnsEvents, RegisteredDomain) {
+    EXPECT_EQ(registered_domain("a.b.example.com"), "example.com");
+    EXPECT_EQ(registered_domain("x.y.example.co.uk"), "example.co.uk");
+    EXPECT_EQ(registered_domain("example.com"), "example.com");
+    EXPECT_EQ(registered_domain("co.uk"), "co.uk");
+    EXPECT_EQ(registered_domain("localhost"), "localhost");
+    EXPECT_EQ(registered_domain(".com"), ".com");
+}
+
 // ---------------- kernel-side: flood surge detector ----------------
 #include "surge_detector.h"
 

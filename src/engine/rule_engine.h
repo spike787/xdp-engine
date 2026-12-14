@@ -99,6 +99,10 @@ struct RuleDef {
     //   simulate   the block step records "would block" instead (try a
     //              rule on live traffic first)
     bool simulate = false;
+    //   ignore_domains   skip events whose target is one of these names or
+    //                    under one (DNS: services that encode data in
+    //                    lookups on purpose, like antivirus hash checks)
+    std::vector<std::string> ignore_domains;
 
     // For sequence rules
     std::vector<std::string> steps;
@@ -114,6 +118,10 @@ struct RuleDef {
 const std::vector<std::string>& known_event_types();
 
 bool is_spoofable_event_type(const std::string& type);
+
+// `name` is one of `domains` or a subdomain of one ("a.b.example" is under
+// "b.example" and "example", not "ample").
+bool in_domains(const std::string& name, const std::vector<std::string>& domains);
 
 // A request path for an image, script, stylesheet, font or media file.
 bool is_static_asset_path(const std::string& path);

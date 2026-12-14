@@ -251,7 +251,8 @@ and fire at `threshold`. Options:
 
 | option | what it does |
 |---|---|
-| `group_by: src_ip\|user\|target\|src_ip+user\|global` | what the count is kept per (default: source address) |
+| `group_by: src_ip\|user\|target\|src_ip+user\|src_ip+domain\|global` | what the count is kept per (default: source address; `domain` is a DNS name's registered domain) |
+| `ignore_domains: [list]` | skip events whose target is one of these names or under one |
 | `distinct: src_ip\|user\|target` | count different values instead of events |
 | `sum: score` | add up the events' scores instead (anomaly scoring) |
 | `skip_static: true` | ignore requests for images, scripts, styles, fonts and media |
@@ -424,8 +425,12 @@ itself.
 - `SSH_CREDENTIAL_STUFFING`: 10+ different sources failing on accounts
   that don't exist within 10 minutes (alert only).
 - `DNS_TUNNEL` (needs `--dns-log`, a dnsmasq-style query log): 40+
-  different names with a 20+ character label from one source per minute
-  (alert only).
+  different names with a 20+ character label from one source under one
+  registered domain per minute; `DNS_TUNNEL_SLOW`: 150+ in half an hour,
+  for a tunnel that keeps under the first. Both alert only. Antivirus and
+  spam-list lookups, which encode data in names on purpose, are in the
+  rules' `ignore_domains`. DNS over HTTPS or TLS never reaches the query
+  log, so it isn't seen.
 
 `./build/engine --check-config` loads `rules.yaml`, `playbooks.yaml` and the
 parsers without root, lists every problem (unknown type or `match_type`,

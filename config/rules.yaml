@@ -271,18 +271,42 @@
   action: alert
 
 # DNS tunnelling: data carried in the names looked up, so a tunnel asks
-# for many different names with a long (20+ character) label every
-# minute. Normal clients, CDN hash names included, ask for a handful.
-# Needs the engine's --dns-log input. Alert only: the source is usually an
-# internal host that needs looking at, not an outside address to block.
+# for many different names with a long (20+ character) label, all under
+# one domain. Counted per source and registered domain: 40 in a minute, or
+# (DNS_TUNNEL_SLOW) 150 in half an hour, which a tunnel kept under the first
+# rule still reaches in minutes. Normal clients, CDN hash names included,
+# ask for a handful. Services that encode data in lookups on purpose
+# (antivirus hash checks, spam blocklists) are listed in ignore_domains;
+# add your own there. Needs the engine's --dns-log input, so DNS over HTTPS
+# or TLS is not seen. Alert only: the source is usually an internal host
+# that needs looking at, not an outside address to block.
 - name: DNS_TUNNEL
   type: threshold
   match_type: dns_query
   detail_contains: long label
+  group_by: src_ip+domain
   distinct: target
+  ignore_domains: &dns_encoders [sophosxl.net, avqs.mcafee.com, avts.mcafee.com, gti.mcafee.com,
+                                 hash.cymru.com, zen.spamhaus.org, dbl.spamhaus.org, spamhaus.net,
+                                 dnsbl.sorbs.net, multi.surbl.org, multi.uribl.com, bl.spamcop.net,
+                                 b.barracudacentral.org, list.dnswl.org, e5.sk, trendmicro.com]
   threshold: 40
   window_seconds: 60
   cooldown_seconds: 600
+  severity: high
+  mitre: T1071.004
+  action: alert
+
+- name: DNS_TUNNEL_SLOW
+  type: threshold
+  match_type: dns_query
+  detail_contains: long label
+  group_by: src_ip+domain
+  distinct: target
+  ignore_domains: *dns_encoders
+  threshold: 150
+  window_seconds: 1800
+  cooldown_seconds: 3600
   severity: high
   mitre: T1071.004
   action: alert
