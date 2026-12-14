@@ -61,11 +61,11 @@ nginx writes parses (the parser tests and fuzzers cover more shapes):
 ```
 === Attack testbench: log-replay scenarios (1,2,3,4,8) ===
 
-[1] SSH brute force: DETECTED (SSH_BRUTE_FORCE)
+[1] SSH brute force: DETECTED (SSH_BRUTE_FORCE,SSH_BRUTE_FORCE_ACCOUNT)
 [2] Credential stuffing (distributed/slow): DETECTED (SSH_CREDENTIAL_STUFFING)
 [3] SQL injection: DETECTED (HTTP_SQLI)
 [4] Path traversal: DETECTED (HTTP_TRAVERSAL)
-[8] Web recon/scanner: DETECTED (HTTP_SCANNER)
+[8] Web recon/scanner: DETECTED (HTTP_RECON,HTTP_SCANNER)
 
 === 5/5 scenarios behaved as documented ===
 ```

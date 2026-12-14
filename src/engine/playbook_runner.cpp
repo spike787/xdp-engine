@@ -166,6 +166,14 @@ void PlaybookRunner::execute(Alert& alert) {
                            {{"rule", alert.rule}, {"ip", alert.src_ip}, {"step", step}, {"result", result}});
                 continue;
             }
+            if (alert.simulate) {
+                // rules.yaml simulate: true - record what would have happened.
+                result = "simulated";
+                record_action = "simulated";
+                xlog::info("SIMULATE", "would block " + alert.src_ip + " (" + alert.rule + ")",
+                           {{"rule", alert.rule}, {"ip", alert.src_ip}, {"step", step}, {"result", result}});
+                continue;
+            }
             if (alert.requires_approval) {
                 std::lock_guard<std::mutex> lock(approval_mutex_);
                 int id = next_approval_id_++;

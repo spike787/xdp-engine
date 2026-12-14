@@ -50,6 +50,11 @@ HTTP_METADATA_SSRF:
   - step: block
   - step: notify
   - step: record
+HTTP_CMD_INJECTION:
+  - step: enrich
+  - step: block
+  - step: notify
+  - step: record
 HTTP_SCANNER:
   - step: enrich
   - step: block

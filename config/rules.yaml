@@ -59,10 +59,17 @@
   mitre: T1110.004
   action: alert
 
+# Web attack rules score each finding (http_classifier.h): 10 for a clear
+# attack, which blocks on its own; 5 for a weaker sign (an absolute path
+# that names no known file); 3 for anything in a free-text argument (q,
+# search, comment, ...), where people type SQL and paths as text. They
+# block when one source reaches 10 within a minute. Add `simulate: true` to
+# a rule to see what it would block before letting it.
 - name: HTTP_SQLI
   type: threshold
   match_type: http_sqli
-  threshold: 1
+  sum: score
+  threshold: 10
   window_seconds: 60
   severity: critical
   mitre: T1190
@@ -77,7 +84,8 @@
 - name: HTTP_XSS
   type: threshold
   match_type: http_xss
-  threshold: 1
+  sum: score
+  threshold: 10
   window_seconds: 60
   severity: high
   mitre: T1189
@@ -86,13 +94,15 @@
   cooldown_seconds: 300
 
 # Path traversal / local file inclusion, on the decoded and resolved
-# request (http_classifier.h): the path climbs above the web root, or an
-# argument climbs several directories, reaches a system file, or is an
-# absolute path into system directories.
+# request (http_classifier.h): the path climbs above the web root (also
+# Tomcat's "..;"), or an argument climbs several directories, reaches a
+# system file or uses a PHP wrapper (php://filter). An absolute path into
+# /etc/ or C:/ alone is a weak sign.
 - name: HTTP_TRAVERSAL
   type: threshold
   match_type: http_traversal
-  threshold: 1
+  sum: score
+  threshold: 10
   window_seconds: 60
   severity: critical
   mitre: T1190
@@ -105,7 +115,8 @@
 - name: HTTP_JNDI
   type: threshold
   match_type: http_jndi
-  threshold: 1
+  sum: score
+  threshold: 10
   window_seconds: 60
   severity: critical
   mitre: T1190
@@ -118,7 +129,8 @@
 - name: HTTP_SHELLSHOCK
   type: threshold
   match_type: http_shellshock
-  threshold: 1
+  sum: score
+  threshold: 10
   window_seconds: 60
   severity: critical
   mitre: T1190
@@ -127,11 +139,14 @@
   cooldown_seconds: 300
 
 # Server-side request forgery aimed at the cloud metadata service, which
-# hands out the machine's cloud credentials.
+# hands out the machine's cloud credentials: a URL or host in an argument
+# naming it, in any numeric spelling (2852039166, 0xa9.254.169.254,
+# [::ffff:a9fe:a9fe]) or by name (instance-data, metadata.google.internal).
 - name: HTTP_METADATA_SSRF
   type: threshold
   match_type: http_ssrf
-  threshold: 1
+  sum: score
+  threshold: 10
   window_seconds: 60
   severity: high
   mitre: T1552.005
@@ -139,29 +154,51 @@
   block_seconds: 600
   cooldown_seconds: 300
 
-# Requests from known scanning tools, by User-Agent. Reconnaissance rather
-# than a confirmed attack, so a lower severity and a shorter block.
+# Command injection: a shell separator (; | & newline ` $( ) followed by a
+# command, in a decoded argument ("|id", "$(whoami)", ";cat /etc/passwd").
+- name: HTTP_CMD_INJECTION
+  type: threshold
+  match_type: http_cmdi
+  sum: score
+  threshold: 10
+  window_seconds: 60
+  severity: critical
+  mitre: [T1190, T1059.004]
+  action: block
+  block_seconds: 600
+  cooldown_seconds: 300
+
+# Requests from known scanning tools, by User-Agent. 10 in a minute: one
+# curl with a borrowed User-Agent isn't a scan. Put your own scanner's
+# address on the never-block list (--never-block).
 - name: HTTP_SCANNER
   type: threshold
   match_type: http_scanner
-  threshold: 1
+  threshold: 10
   window_seconds: 60
   severity: medium
   mitre: T1595.002
   action: block
   block_seconds: 300
   cooldown_seconds: 300
-  patterns: ["nikto", "sqlmap", "nmap", "masscan", "gobuster", "dirbuster", "wpscan", "acunetix", "nessus", "zgrab"]
+  patterns: ["nikto", "sqlmap", "nmap", "masscan", "gobuster", "dirbuster", "dirsearch", "wpscan", "acunetix",
+             "nessus", "openvas", "zgrab", "ffuf", "fuzz faster u fool", "nuclei", "feroxbuster", "wfuzz", "hydra", "whatweb",
+             "arachni", "jaeles", "netsparker", "qualys"]
 
 # Content discovery and vulnerability scanning by behaviour, whatever the
-# User-Agent says: many different paths that don't exist, from one source,
-# within a minute. Browsing users hit a handful of 404s at most.
+# User-Agent says: 10 different pages that don't exist within a minute,
+# making up at least half of that source's requests. Missing images,
+# scripts and fonts (a broken theme) don't count, and neither does a busy
+# client whose few 404s are a small share of what it fetches.
 - name: HTTP_RECON
   type: threshold
   match_type: http_request
   status: [404]
   distinct: target
-  threshold: 20
+  skip_static: true
+  ratio_of: http_request
+  min_ratio: 0.5
+  threshold: 10
   window_seconds: 60
   cooldown_seconds: 300
   severity: medium
@@ -170,10 +207,13 @@
   block_seconds: 300
 
 # Request flood from one source: 300 requests in 10 s (30 per second,
-# sustained). Raise it if a busy NAT or API client legitimately does that.
+# sustained), not counting images, scripts, styles and fonts, which every
+# page view pulls in bulk. Raise it if a busy NAT or API client
+# legitimately does that.
 - name: HTTP_FLOOD
   type: threshold
   match_type: http_request
+  skip_static: true
   threshold: 300
   window_seconds: 10
   cooldown_seconds: 300

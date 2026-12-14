@@ -17,6 +17,7 @@ const RULE_NAMES = {
     HTTP_XSS: "Cross-site scripting",
     HTTP_TRAVERSAL: "Path traversal",
     HTTP_SCANNER: "Vulnerability scanner",
+    HTTP_CMD_INJECTION: "Command injection",
     SSH_BRUTE_FORCE_ACCOUNT: "SSH guessing one account",
     SSH_LOGIN_AFTER_FAILURES: "SSH login after many failures",
     HTTP_JNDI: "Log4Shell (JNDI lookup)",
@@ -382,6 +383,7 @@ function outcomeOf(alert, actions) {
         return out("blocked", "blocked /48", "Too many blocks in this network: blocked all of " + a.type.slice(6));
     }
     if ((a = has((t) => t === "detected"))) return out("would", "would block", "Detect mode: not blocked");
+    if ((a = has((t) => t === "simulated"))) return out("would", "would block", "This rule is in simulate mode: not blocked");
     if ((a = has((t) => t.startsWith("pending")))) return out("would", "pending", "Waiting for approval (engine-cli approve)");
     if ((a = has((t) => t === "failed" || t === "block_failed"))) return out("not", "failed", "The block could not be recorded");
     if ((a = has((t) => t === "deny" || t === "auto-deny"))) return out("not", "denied", "Block denied");
