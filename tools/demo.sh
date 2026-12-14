@@ -58,7 +58,16 @@ case "${1:-start}" in
         for f in engine engine-cli local-api bouncer-xdp xdp_prog.bpf.o; do
             [[ -e build/$f ]] || die "build/$f is missing: run make first (as yourself, not root)"
         done
-        [[ ! -e $STATE ]] || die "a demo is already running (sudo make demo-stop removes it)"
+        if [[ -e $STATE ]]; then
+            # Left behind by a demo that was killed? Then clear it and go on.
+            work=$(cat "$STATE")
+            alive=no
+            if [[ -r $work/pids ]]; then
+                while read -r pid; do kill -0 "$pid" 2>/dev/null && alive=yes; done <"$work/pids"
+            fi
+            [[ $alive == no ]] || die "a demo is already running (sudo make demo-stop removes it)"
+            stop
+        fi
         # The rest runs with its own /sys/fs/bpf, so its pins can't clash
         # with an installed bouncer-xdp. When it exits, that mount goes and
         # the XDP program with it.
@@ -72,7 +81,7 @@ mount -t bpf bpf /sys/fs/bpf
 WORK=$(mktemp -d /tmp/xdp-engine-demo.XXXXXX)
 echo "$WORK" >"$STATE"
 trap 'stop' EXIT
-trap 'exit 130' INT TERM
+trap 'exit 130' INT TERM HUP
 chmod 755 "$WORK"
 mkdir "$WORK/state"
 cp -r config "$WORK/config"
