@@ -252,7 +252,8 @@ sudo systemctl enable --now xdp-engine-api xdp-engine-bouncer xdp-engine
 `--enforce`, a random Local API token) and the detection settings from
 `config/` (`rules.yaml`, `playbooks.yaml`, `parsers/`), which you edit
 there. Check them with `/opt/xdp-engine/engine --check-config
-/etc/xdp-engine`.
+/etc/xdp-engine`, then apply them with `sudo systemctl reload xdp-engine`
+(no restart, rule counts kept).
 
 Each service has its own user, and none stays root:
 
@@ -307,6 +308,7 @@ there.
 | `approve <id>` / `deny <id>` | Answer a block waiting for approval (rules with `approval: true`; cancelled after 2 minutes) |
 | `export [events\|alerts\|all] [prefix]` | Write CSV files: `events` (default), `alerts` (with MITRE IDs) or both. A relative prefix goes into `exports/` next to the database (as a service, `/var/lib/xdp-engine/exports/`; default name `export_<time>`), readable by the owner and the `xdp-engine` group only. An existing file is never overwritten. The database keeps events for 24 hours and alerts, actions and old decisions for 7 days |
 | `help` | List the commands |
+| `reload` | Re-read `rules.yaml`, `playbooks.yaml`, `known_ips.txt` and `blocklist.txt`. Everything is checked first; on an error nothing changes and the reply says why. Rules whose counting is unchanged keep their counts. Same as `sudo systemctl reload xdp-engine` (SIGHUP). Parser changes still need a restart |
 | `quit` | In the engine's own terminal: stop reading commands there; the engine keeps running. From `engine-cli` it does nothing |
 | `shutdown` | Stop the engine. Blocks already in the kernel stay; nothing new is detected until it starts again. As a service, systemd doesn't restart it after a clean `shutdown`: use `sudo systemctl restart xdp-engine` |
 

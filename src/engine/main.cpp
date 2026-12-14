@@ -27,9 +27,11 @@
 #include <ctime>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "blocklist.h"
@@ -58,6 +60,7 @@
 namespace {
 
 std::atomic<bool> g_running{true};
+std::atomic<bool> g_reload{false};  // SIGHUP
 
 // The folder a database file is in.
 std::string db_folder(const std::string& db_path) {
@@ -233,6 +236,10 @@ int run_engine(const Options& o) {
     sigemptyset(&sa.sa_mask);
     sigaction(SIGINT, &sa, nullptr);
     sigaction(SIGTERM, &sa, nullptr);
+    struct sigaction hup{};
+    hup.sa_handler = [](int) { g_reload = true; };
+    sigemptyset(&hup.sa_mask);
+    sigaction(SIGHUP, &hup, nullptr);
 
     std::atomic<bool> enforce_mode{o.enforce};
     const char* mode_str = o.enforce ? "ENFORCE" : "DETECT";
@@ -333,11 +340,50 @@ int run_engine(const Options& o) {
         log_info("watching " + o.iface +
                  (maps.present() ? " (XDP is attached by bouncer-xdp)" : " (no XDP: logs only, bouncer-nft enforces)") +
                  ". Commands: mode [detect|enforce|show] | allow <ip> | unallow <ip> | block <ip> | unblock <ip> | "
-                 "list | stats | alerts | export [events|alerts|all] | approve <id> | deny <id> | shutdown (help lists all)");
+                 "list | stats | alerts | export [events|alerts|all] | approve <id> | deny <id> | reload | shutdown (help lists all)");
 
         // --- Commands, until stopped ----------------------------------------
         CommandHandler commands{storage, blocklist, runner, enforce_mode, g_running,
                                 [&maps] { return maps.syn_limit(); }, export_dir_for(o.db_path)};
+        // Re-read rules.yaml, playbooks.yaml and the label lists (engine-cli
+        // reload, or SIGHUP). All checked first; nothing changes on an error.
+        std::mutex reload_mutex;
+        auto reload = [&]() -> std::string {
+            std::lock_guard<std::mutex> lock(reload_mutex);
+            try {
+                RuleEngine fresh_rules{paths::config("rules.yaml")};
+                PlaybookRunner fresh_runner{paths::config("playbooks.yaml"), paths::config("known_ips.txt"),
+                                            paths::config("blocklist.txt"), nullptr, nullptr, nullptr, nullptr, nullptr};
+                auto report = cross_check_config(fresh_rules, fresh_runner);
+                if (!report.errors.empty()) {
+                    std::string msg = "reload refused, nothing changed:";
+                    for (const auto& e : report.errors) msg += "\n  " + e;
+                    return msg;
+                }
+                for (const auto& w : report.warnings) xlog::warn("CONFIG", w);
+                http.set_classifier(std::make_shared<const HttpClassifier>(fresh_rules));
+                const std::size_t fresh = rules.adopt_rules(fresh_rules);
+                runner.adopt_config(fresh_runner);
+                const std::size_t n = fresh_rules.get_rules().size();
+                std::string msg = "reloaded " + std::to_string(n) + " rules and " +
+                                  std::to_string(fresh_runner.playbooks().size()) + " playbooks; " +
+                                  (fresh == 0 ? std::string("every rule kept its counts")
+                                              : std::to_string(fresh) + " new or changed rule(s) start counting afresh");
+                xlog::info("CONFIG", msg);
+                return msg;
+            } catch (const std::exception& e) {
+                std::string msg = std::string("reload refused, nothing changed: ") + e.what();
+                xlog::warn("CONFIG", msg);
+                return msg;
+            }
+        };
+        commands.set_reload(reload);
+        std::jthread hup_thread{[&reload](std::stop_token st) {
+            while (!st.stop_requested()) {
+                if (g_reload.exchange(false)) reload();
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            }
+        }};
         ControlServer control{control_fd, control_gid, commands};
         run_until_stopped(commands, g_running);
 

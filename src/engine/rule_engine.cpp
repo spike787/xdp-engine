@@ -562,6 +562,48 @@ std::size_t RuleEngine::tracked_sources() {
     return n;
 }
 
+namespace {
+// What a rule's saved state means: if any of this changes, the old counts
+// count something else.
+std::string state_shape(const RuleDef& r) {
+    std::string s = r.type + "|" + r.match_type + "|" + r.group_by + "|" + r.distinct + "|" +
+                    (r.sum_score ? "sum" : "") + "|" + r.detail_contains + "|" + r.ratio_of + "|" +
+                    (r.skip_static ? "static" : "") + "|";
+    for (int st : r.status) s += std::to_string(st) + ",";
+    s += "|";
+    for (const auto& x : r.steps) s += x + ",";
+    s += "|";
+    for (const auto& x : r.reset_on) s += x + ",";
+    s += "|";
+    for (const auto& x : r.ignore_domains) s += x + ",";
+    return s;
+}
+}  // namespace
+
+std::size_t RuleEngine::adopt_rules(const RuleEngine& fresh) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::unordered_map<std::string, std::string> before;
+    for (const auto& r : rules_) before[r.name] = state_shape(r);
+    std::size_t started_empty = 0;
+    std::unordered_set<std::string> keep;
+    for (const auto& r : fresh.rules_) {
+        auto it = before.find(r.name);
+        if (it != before.end() && it->second == state_shape(r)) keep.insert(r.name);
+        else started_empty++;
+    }
+    auto prune = [&](auto& by_rule) {
+        for (auto it = by_rule.begin(); it != by_rule.end();) it = keep.count(it->first) ? std::next(it) : by_rule.erase(it);
+    };
+    prune(windows_);
+    prune(distinct_);
+    prune(scored_);
+    prune(totals_);
+    prune(cooldowns_);
+    prune(seq_states_);
+    rules_ = fresh.rules_;
+    return started_empty;
+}
+
 void RuleEngine::reset_state() {
     std::lock_guard<std::mutex> lock(mutex_);
     windows_.clear();

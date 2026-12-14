@@ -43,10 +43,12 @@ CommandHandler::Next CommandHandler::handle(const std::string& line, const Reply
             return Next::CloseConsole;
         }
         out("the engine keeps running; to stop it: engine-cli shutdown");
+    } else if (cmd == "reload") {
+        out(reload_ ? reload_() : "reload isn't available here");
     } else if (cmd == "help") {
         out("mode [detect|enforce], block ADDR [SECONDS] [force], unblock ADDR, allow ADDR [force], unallow ADDR, "
             "list, stats, "
-            "alerts, approve ID, deny ID, export [events|alerts|all] [PREFIX], shutdown");
+            "alerts, approve ID, deny ID, export [events|alerts|all] [PREFIX], reload, shutdown");
     } else if (cmd == "mode") {
         if (arg == "enforce") set_mode(true, out);
         else if (arg == "detect") set_mode(false, out);

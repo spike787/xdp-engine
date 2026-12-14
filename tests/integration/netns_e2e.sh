@@ -12,6 +12,8 @@
 #   3. the block stays in force while the engine is stopped and after it restarts,
 #      and across a bouncer restart even with local-api down;
 #   4. packets with forged source addresses raise alerts but never create blocks;
+#   4b. engine-cli reload and SIGHUP re-read the settings, and a broken file
+#      changes nothing;
 #   5. local-api serves the dashboard, and its data (behind the token) shows the block;
 #   6. the bouncer token reads /decisions and nothing else;
 #   7. with bouncer-nft instead of XDP (engine --no-xdp), blocks still work.
@@ -79,7 +81,7 @@ has_alert() { [ "$(alert_count "$1" "$2")" -gt 0 ]; }
 start_engine() {
     ENGINE_RUNS=$((ENGINE_RUNS + 1))
     ./build/engine "$HOST_IF" --enforce --auth-log "$WORK/auth.log" \
-        --db "$WORK/engine.db" --state-dir "$WORK/state" "$@" \
+        --db "$WORK/engine.db" --state-dir "$WORK/state" --config-dir "$WORK/config" "$@" \
         >"$WORK/engine.$ENGINE_RUNS.log" 2>&1 &
     ENGINE_PID=$!
     for _ in $(seq 120); do
@@ -128,6 +130,7 @@ mountpoint -q /sys/fs/bpf || mount -t bpf bpf /sys/fs/bpf
 WORK=$(mktemp -d /tmp/xdp-e2e.XXXXXX)
 trap cleanup EXIT
 mkdir "$WORK/state"
+cp -r config "$WORK/config"
 : >"$WORK/auth.log"
 
 echo "== setting up $HOST_IF ($HOST_IP) <-> $PEER_IF in namespace $NS"
@@ -228,6 +231,24 @@ if can_connect "$CLIENT_IP"; then
 else
     fail "$CLIENT_IP was locked out by packets it never sent"
 fi
+
+echo "== 4b. reloading the settings"
+out=$(./build/engine-cli reload 2>&1)
+if grep -q "every rule kept its counts" <<<"$out"; then pass "engine-cli reload: $out"; else fail "engine-cli reload said: $out"; fi
+cp "$WORK/config/rules.yaml" "$WORK/rules.good"
+echo "- {name: BROKEN}" >>"$WORK/config/rules.yaml"
+out=$(./build/engine-cli reload 2>&1)
+if grep -q "reload refused, nothing changed" <<<"$out"; then pass "a broken rules.yaml is refused"; else fail "broken rules.yaml: $out"; fi
+cp "$WORK/rules.good" "$WORK/config/rules.yaml"
+sed -i '/^- name: HTTP_FLOOD$/,/^$/{/skip_static/d}' "$WORK/config/rules.yaml"
+kill -HUP "$ENGINE_PID"
+if wait_for 5 grep -q "1 new or changed rule(s) start counting afresh" "$WORK/engine.$ENGINE_RUNS.log"; then
+    pass "SIGHUP reloads, keeping the other rules' counts"
+else
+    fail "no reload after SIGHUP: $(tail -n 3 "$WORK/engine.$ENGINE_RUNS.log")"
+fi
+cp "$WORK/rules.good" "$WORK/config/rules.yaml"
+if kill -0 "$ENGINE_PID" 2>/dev/null; then pass "the engine is still running"; else fail "the engine stopped"; fi
 
 echo "== 5. the dashboard"
 ui_headers=$(curl -s -D - -o /dev/null "http://127.0.0.1:$API_PORT/ui/")

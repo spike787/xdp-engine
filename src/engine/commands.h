@@ -38,6 +38,9 @@ public:
     // One command line; each reply line goes to `out`.
     Next handle(const std::string& line, const Reply& out, From from = From::Socket);
 
+    // What `reload` runs: re-reads the settings, returns what happened.
+    void set_reload(std::function<std::string()> reload) { reload_ = std::move(reload); }
+
 private:
     void set_mode(bool enforce, const Reply& out);
     void export_csv(const std::string& type, const std::string& prefix_arg, const Reply& out);
@@ -49,4 +52,5 @@ private:
     std::atomic<bool>& running_;
     std::function<int()> syn_limit_;
     std::string export_dir_;
+    std::function<std::string()> reload_;
 };
