@@ -12,7 +12,7 @@ Wants=xdp-engine-api.service
 Type=simple
 EnvironmentFile=/etc/xdp-engine/xdp-engine.env
 WorkingDirectory=/opt/xdp-engine
-ExecStart=/opt/xdp-engine/engine ${IFACE} --user xdp-engine --db /var/lib/xdp-engine/engine.db --state-dir /var/lib/xdp-engine/state $ENGINE_ARGS
+ExecStart=/opt/xdp-engine/engine ${IFACE} --user xdp-engine --config-dir /etc/xdp-engine --db /var/lib/xdp-engine/engine.db --state-dir /var/lib/xdp-engine/state $ENGINE_ARGS
 Restart=on-failure
 RestartSec=2
 

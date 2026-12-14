@@ -1,5 +1,6 @@
 # bouncer-xdp: loads the XDP program onto $IFACE, then switches to the
-# xdp-engine user and keeps the kernel block list in step with Local API.
+# xdp-engine-bouncer user and keeps the kernel block list in step with
+# Local API.
 # Starts as root only for the load; it holds no capabilities afterwards.
 [Unit]
 Description=xdp-engine XDP bouncer
@@ -12,9 +13,10 @@ Type=simple
 EnvironmentFile=/etc/xdp-engine/xdp-engine.env
 WorkingDirectory=/opt/xdp-engine
 ExecStart=/opt/xdp-engine/bouncer-xdp ${IFACE} --user xdp-engine-bouncer $BOUNCER_ARGS
-# An explicit stop removes the XDP program; a crash restart re-attaches
-# and re-reads the block list within one poll.
-ExecStop=/opt/xdp-engine/bouncer-xdp cleanup ${IFACE}
+# Stopping leaves the XDP program and its block list in place, so a restart
+# or an upgrade never opens a gap: the new program is swapped in where the
+# old one runs, keeping the blocks. uninstall.sh (or
+# "bouncer-xdp cleanup IFACE") removes it.
 Restart=on-failure
 RestartSec=2
 

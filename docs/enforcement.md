@@ -58,6 +58,16 @@ longest ago is forgotten. The block and allow lists only take memory for
 what is in them (up to 262,144 and 65,536 entries); a block that doesn't
 fit fails and shows as `failed` on the dashboard.
 
+Stopping the bouncer, or a crash, leaves the program attached and the
+block list in force. On start it loads the program again and swaps it
+into the pinned link in one step (`bpf_link_update`), so there is never a
+moment with no program. Pinned maps the new program can use as they are
+are kept; a map whose size or layout changed (an upgrade, a new
+`--state-entries`) is created new and its entries copied across. The
+start-up line says which: "replaced the program on IFACE in place; kept
+N maps, rebuilt M". Restarting the bouncer is how an upgrade takes
+effect, with no gap in blocking even if Local API is down then.
+
 To detach and remove the pins:
 
 ```bash
@@ -88,7 +98,8 @@ entry, the next poll puts it back. A table left by an older version
 
 It runs `nft` directly from a fixed path (`/usr/sbin/nft`, `/sbin/nft`,
 `/usr/bin/nft` or `/bin/nft`, found at start), with no shell and an empty
-environment. To remove the table:
+environment. Stopping it leaves the table and its blocks (each with its
+own timeout) in place. To remove the table:
 
 ```bash
 sudo ./build/bouncer-nft cleanup

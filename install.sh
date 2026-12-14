@@ -16,9 +16,13 @@
 # command the firewall.
 #
 # Run from the source folder:  sudo ./install.sh
-# Programs come from build/ and settings from config/.
+# Programs come from build/; the detection settings (config/) go to
+# /etc/xdp-engine/, where you edit them.
 # The build runs as you (the user who ran sudo), never as root.
-# Safe to run again to upgrade: settings and data are kept.
+# Safe to run again to upgrade: data and every settings file you changed
+# are kept. Where a file you changed has a newer default, the default is
+# put beside it as <file>.new for you to compare. Remove with
+# sudo ./uninstall.sh.
 set -euo pipefail
 
 PREFIX=/opt/xdp-engine
@@ -87,22 +91,13 @@ find dashboard -maxdepth 1 -type f \( -name '*.html' -o -name '*.css' -o -name '
     -exec install -m 0644 -o root -g root {} "$PREFIX/dashboard/" \;
 install -d -m 0755 -o root -g root "$PREFIX/dashboard/fonts"
 install -m 0644 -o root -g root dashboard/fonts/*.woff2 dashboard/fonts/*.txt "$PREFIX/dashboard/fonts/"
-# Detection settings: rules, playbooks, parsers and the optional label
-# lists (known_ips.txt, blocklist.txt), as in the source folder's config/.
-rm -rf "$PREFIX/config.new"
-cp -r config "$PREFIX/config.new"
-for f in known_ips.txt blocklist.txt; do
-    if [[ ! -f config/$f && -f $PREFIX/config/$f ]]; then
-        cp "$PREFIX/config/$f" "$PREFIX/config.new/"
-    elif [[ ! -f config/$f && -f $PREFIX/$f ]]; then
-        mv "$PREFIX/$f" "$PREFIX/config.new/"
-    fi
-done
-chown -R root:root "$PREFIX/config.new"
-chmod -R u=rwX,go=rX "$PREFIX/config.new"
-rm -rf "$PREFIX/config"
-mv "$PREFIX/config.new" "$PREFIX/config"
+# This version's default settings, never edited: install compares against
+# them to tell which of your files you changed.
+DEFAULTS=$PREFIX/config
 # Older installs kept these next to the programs.
+for f in known_ips.txt blocklist.txt; do
+    [[ -f $PREFIX/$f && ! -f $DEFAULTS/$f ]] && mkdir -p "$DEFAULTS" && mv "$PREFIX/$f" "$DEFAULTS/"
+done
 rm -rf "$PREFIX/parsers" "$PREFIX/rules.yaml" "$PREFIX/playbooks.yaml"
 ln -sf "$PREFIX/engine-cli" /usr/local/bin/engine-cli
 
@@ -121,7 +116,50 @@ chmod 2750 "$DATA"
 [[ -d $DATA/exports ]] && chmod 2750 "$DATA/exports"
 install -d -m 0700 -o "$SVC_USER" -g "$DATA_GROUP" "$DATA/state"
 
-install -d -m 0750 -o root -g "$ADMIN_GROUP" "$CONF"
+# Settings anyone on the host may read (the engine reads them after
+# switching user); only the .env file, which holds tokens, is private.
+install -d -m 0755 -o root -g root "$CONF"
+chown root:root "$CONF"
+chmod 0755 "$CONF"
+if [[ -d $DEFAULTS && ! -e $CONF/rules.yaml ]]; then
+    # Older installs ran from $DEFAULTS. Bring over the label lists, and
+    # keep a copy in case rules were edited there.
+    for f in known_ips.txt blocklist.txt; do
+        [[ -f $DEFAULTS/$f ]] && install -m 0644 -o root -g root "$DEFAULTS/$f" "$CONF/$f"
+    done
+    if ! diff -rq -x known_ips.txt -x blocklist.txt config "$DEFAULTS" >/dev/null 2>&1; then
+        rm -rf "$CONF/config-before-upgrade"
+        cp -r "$DEFAULTS" "$CONF/config-before-upgrade"
+        echo "  settings now live in $CONF; the old ones are in $CONF/config-before-upgrade"
+    fi
+    rm -rf "$DEFAULTS"
+fi
+kept_edits=()
+while IFS= read -r -d '' src; do
+    rel=${src#config/}
+    dst=$CONF/$rel
+    install -d -m 0755 -o root -g root "$(dirname "$dst")"
+    if [[ ! -e $dst ]] || cmp -s "$dst" "$src" || { [[ -f $DEFAULTS/$rel ]] && cmp -s "$dst" "$DEFAULTS/$rel"; }; then
+        # new, already current, or unchanged since the last install
+        install -m 0644 -o root -g root "$src" "$dst"
+        rm -f "$dst.new"
+    else
+        install -m 0644 -o root -g root "$src" "$dst.new"
+        kept_edits+=("$dst")
+    fi
+done < <(find config -type f \( -name '*.yaml' -o -name '*.yml' \) -print0)
+rm -rf "$DEFAULTS.new"
+install -d -m 0755 -o root -g root "$DEFAULTS.new"
+cp -r config/. "$DEFAULTS.new/"
+rm -f "$DEFAULTS.new/known_ips.txt" "$DEFAULTS.new/blocklist.txt"
+chown -R root:root "$DEFAULTS.new"
+chmod -R u=rwX,go=rX "$DEFAULTS.new"
+rm -rf "$DEFAULTS"
+mv "$DEFAULTS.new" "$DEFAULTS"
+for f in "${kept_edits[@]}"; do
+    echo "  kept your $f; the new default is beside it as $f.new"
+done
+
 if [[ ! -f $CONF/xdp-engine.env ]]; then
     iface=$(ip route show default 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')
     token=$(head -c 24 /dev/urandom | base64 | tr -d '/+=')
@@ -147,6 +185,7 @@ cat <<EOF
 
 Done.
 Settings: $CONF/xdp-engine.env (interface, engine options such as --enforce)
+          $CONF/rules.yaml, playbooks.yaml, parsers/ (check with: $PREFIX/engine --check-config --config-dir $CONF)
 Start:    sudo systemctl enable --now xdp-engine-api xdp-engine-bouncer xdp-engine
 Status:   systemctl status xdp-engine     Logs: journalctl -u xdp-engine -f
 Dashboard: http://127.0.0.1:8088/ui/ (your LOCAL_API_PORT; sign in with LOCAL_API_TOKEN from $CONF/xdp-engine.env)

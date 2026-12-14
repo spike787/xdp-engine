@@ -118,8 +118,9 @@ who is a member of the `xdp-engine` group (the admin group for people).
   down, and the XDP program ignores an expired entry it meets.
 - **Fail static.** If Local API is unreachable, bouncers leave the current
   blocks in place rather than dropping them all or blocking everyone.
-  Enforcement survives a bouncer restart (pinned maps and link; the
-  nftables table persists). Detaching is an explicit `cleanup`.
+  Enforcement survives a bouncer stop, restart or upgrade (pinned maps and
+  link, the program swapped in place; the nftables table persists).
+  Detaching is an explicit `cleanup` or `uninstall.sh`.
 - **Self-repair.** `bouncer-nft` re-reads its table every poll and rebuilds
   anything flushed or deleted.
 - **SSH log injection.** The sshd pattern is anchored to the end of the

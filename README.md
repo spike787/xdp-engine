@@ -78,7 +78,8 @@ and [`THREAT_MODEL.md`](docs/THREAT_MODEL.md) for trust boundaries and assumptio
 
 The engine looks for `config/` in the folder it's started from, then
 next to its own folder (`build/../config`), then inside it (the installed
-`/opt/xdp-engine/config`); `--config-dir DIR` overrides that.
+`/opt/xdp-engine/config`); `--config-dir DIR` overrides that (the
+service uses `/etc/xdp-engine`).
 
 ## Requirements
 
@@ -241,10 +242,12 @@ sudo systemctl enable --now xdp-engine-api xdp-engine-bouncer xdp-engine
 ```
 
 `install.sh` builds as you (not as root), copies the programs to
-`/opt/xdp-engine` (with `config/` as `/opt/xdp-engine/config`), keeps data
-in `/var/lib/xdp-engine` and settings in
-`/etc/xdp-engine/xdp-engine.env` (interface, engine options such as
-`--enforce`, a random Local API token).
+`/opt/xdp-engine`, keeps data in `/var/lib/xdp-engine` and settings in
+`/etc/xdp-engine/`: `xdp-engine.env` (interface, engine options such as
+`--enforce`, a random Local API token) and the detection settings from
+`config/` (`rules.yaml`, `playbooks.yaml`, `parsers/`), which you edit
+there. Check them with `/opt/xdp-engine/engine --check-config
+/etc/xdp-engine`.
 
 Each service has its own user, and none stays root:
 
@@ -268,8 +271,13 @@ The engine starts in alert-only mode. To block, add `--enforce` to
 `ENGINE_ARGS` in the settings file and run `sudo systemctl restart
 xdp-engine`. Logs: `journalctl -u xdp-engine -f`. To stop and disable
 everything: `sudo systemctl disable --now xdp-engine xdp-engine-bouncer
-xdp-engine-api`. Running `install.sh` again upgrades and keeps settings and
-data. See [Enforcement](docs/enforcement.md#services) for the details.
+xdp-engine-api` (blocks already in the kernel stay; restarting the
+bouncer never lifts them). Running `install.sh` again upgrades: data and
+every settings file you changed are kept, and where a changed file has a
+newer default it is put beside it as `<file>.new`. `sudo ./uninstall.sh`
+removes the services, programs and XDP program and keeps data and
+settings; `--purge` removes those too. See
+[Enforcement](docs/enforcement.md#services) for the details.
 
 ## Console commands
 
@@ -308,7 +316,7 @@ there.
 | `config/parsers/s01-parse/*.yaml` | Per-log-source parsers — see [Detection internals](docs/detection.md) |
 | `/etc/xdp-engine/xdp-engine.env` | Service settings: interface, Local API token, engine options (`install.sh` writes it) |
 
-As a service, every path is absolute (`/opt/xdp-engine/config`,
+As a service, these live in `/etc/xdp-engine/` and every path is absolute (`/etc/xdp-engine`,
 `/var/lib/xdp-engine/engine.db`, `/var/lib/xdp-engine/state`). Run by
 hand, relative paths (`--db`, `--state-dir`, `--config-dir`, the logs)
 are taken from the folder you start in. The start-up banner prints them

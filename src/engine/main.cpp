@@ -74,8 +74,17 @@ std::string export_dir_for(const std::string& db_path) { return db_folder(db_pat
 std::optional<int> run_subcommand(int argc, char** argv) {
     const std::string cmd = argv[1];
     if (cmd == "--check-config" || cmd == "check-config") {
-        return check_config(argc > 2 ? argv[2] : paths::config("rules.yaml"),
-                            argc > 3 ? argv[3] : paths::config("playbooks.yaml"));
+        // [--config-dir DIR | DIR] or [rules.yaml [playbooks.yaml]]
+        std::vector<std::string> rest(argv + 2, argv + argc);
+        if (rest.size() >= 2 && rest[0] == "--config-dir") {
+            paths::init_config_dir(rest[1]);
+            rest.erase(rest.begin(), rest.begin() + 2);
+        } else if (!rest.empty() && std::filesystem::is_directory(rest[0])) {
+            paths::init_config_dir(rest[0]);
+            rest.erase(rest.begin());
+        }
+        return check_config(!rest.empty() ? rest[0] : paths::config("rules.yaml"),
+                            rest.size() > 1 ? rest[1] : paths::config("playbooks.yaml"));
     }
     if (cmd == "cleanup") {
         // ADR-0002: bouncer-xdp attaches the XDP program and detaches it.

@@ -1,5 +1,5 @@
 # bouncer-nft: the nftables alternative to xdp-engine-bouncer (use one or
-# the other). Switches to the xdp-engine user and keeps only CAP_NET_ADMIN,
+# the other). Switches to the xdp-engine-bouncer user and keeps only CAP_NET_ADMIN,
 # which the nft commands it runs need.
 [Unit]
 Description=xdp-engine nftables bouncer
@@ -11,7 +11,9 @@ Conflicts=xdp-engine-bouncer.service
 Type=simple
 EnvironmentFile=/etc/xdp-engine/xdp-engine.env
 ExecStart=/opt/xdp-engine/bouncer-nft --user xdp-engine-bouncer
-ExecStop=/opt/xdp-engine/bouncer-nft cleanup
+# Stopping leaves the table and its blocks (each with its own timeout) in
+# place; a restart carries on from them. uninstall.sh (or
+# "bouncer-nft cleanup") removes the table.
 Restart=on-failure
 RestartSec=2
 
