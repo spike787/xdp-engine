@@ -5,6 +5,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
 
 int main(int argc, char** argv) {
@@ -27,7 +28,9 @@ int main(int argc, char** argv) {
     
     struct sockaddr_un addr{};
     addr.sun_family = AF_UNIX;
-    strncpy(addr.sun_path, "/run/xdp_engine.sock", sizeof(addr.sun_path) - 1);
+    // XDP_ENGINE_SOCKET: another engine's socket (the demo's, say)
+    const char* path = std::getenv("XDP_ENGINE_SOCKET");
+    strncpy(addr.sun_path, (path && *path) ? path : "/run/xdp_engine.sock", sizeof(addr.sun_path) - 1);
     
     if (connect(fd, (struct sockaddr*)&addr, sizeof(addr)) != 0) {
         const int err = errno;

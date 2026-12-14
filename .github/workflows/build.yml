@@ -127,3 +127,5 @@ jobs:
       run: make -j"$(nproc)" all
     - name: End-to-end test
       run: sudo tests/integration/netns_e2e.sh
+    - name: Demo
+      run: sudo DEMO_CHECK=1 make demo

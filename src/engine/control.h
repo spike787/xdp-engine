@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <cstdlib>
 #include <string>
 #include <thread>
 
@@ -15,7 +16,13 @@
 // Root can always use the socket; so can members of the group, when it
 // exists (install.sh creates it and adds the installing user), which is what
 // lets engine-cli work without sudo.
-constexpr const char* kControlSocket = "/run/xdp_engine.sock";
+// XDP_ENGINE_SOCKET moves it, so a second engine (make demo) doesn't take
+// over the installed one's socket; engine-cli reads the same variable.
+constexpr const char* kDefaultControlSocket = "/run/xdp_engine.sock";
+inline const char* control_socket_path() {
+    const char* p = std::getenv("XDP_ENGINE_SOCKET");
+    return (p && *p) ? p : kDefaultControlSocket;
+}
 constexpr const char* kControlGroup = "xdp-engine";
 
 // Creates and binds the socket. Done before the engine gives up root, since

@@ -16,6 +16,7 @@
 #include "privdrop.h"
 
 int open_control_socket(gid_t& allowed_gid, std::string& note) {
+    const char* const kControlSocket = control_socket_path();
     allowed_gid = static_cast<gid_t>(-1);
     unlink(kControlSocket);
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -139,7 +140,7 @@ void ControlServer::run(std::stop_token st) {
     close(fd_);
     // Fails harmlessly once running as the service user: /run is root's.
     // The next start removes the stale file before binding.
-    unlink(kControlSocket);
+    unlink(control_socket_path());
 }
 
 void run_until_stopped(CommandHandler& commands, const std::atomic<bool>& running) {

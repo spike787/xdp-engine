@@ -98,8 +98,8 @@ smallest packets is 14.88 million packets per second.
    `--open-firewall` if firewalld drops the lab's traffic (it trusts the
    lab interface until `stop`; nothing else is opened).
 2. **Start enforcement, Local API, and the engine on the virtual
-   interface** (three terminals, in this order — see the main README's
-   [startup sequence](../README.md#running-the-stack)):
+   interface** (three terminals, in this order — see
+   [running by hand](running.md)):
    ```bash
    sudo ./build/bouncer-xdp veth-bench --lapi-token your-secret
    LOCAL_API_TOKEN=your-secret ./build/local-api engine.db 8088

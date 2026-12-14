@@ -1,0 +1,27 @@
+# engine-cli
+
+Run `engine-cli <command>` from any terminal (installed as
+`/usr/local/bin/engine-cli`, or `./build/engine-cli` in the source
+folder). It talks to the engine over `/run/xdp_engine.sock`, which root
+and members of the `xdp-engine` group can use; anyone else needs `sudo`.
+`XDP_ENGINE_SOCKET` points it at another engine's socket (the demo's,
+for one). When the engine runs in a terminal (not as a service), you can
+also type the commands there.
+
+| Command | Action |
+|---|---|
+| `mode enforce` | Switch to blocking (the dashboard shows "enforcing") |
+| `mode detect` | Switch to alerts only (the dashboard shows "detect only") |
+| `mode` | Print the current mode |
+| `block <ADDR> [TTL]` | Record a block decision (address or range, IPv4 or IPv6), default TTL 600 s; refused if it overlaps the allowlist |
+| `unblock <ADDR>` | Record an unblock decision |
+| `allow <ADDR>` / `unallow <ADDR>` | Add or remove an address or range on the allowlist. A range wider than a /16 (IPv4) or /32 (IPv6) needs `force` at the end, for `allow` and `block` alike |
+| `list` | Every active decision, `[pending]` or `[enforced]` |
+| `stats` | Packet counters: dropped, passed, TCP/UDP/ICMP |
+| `alerts` | The 10 most recent alerts |
+| `approve <id>` / `deny <id>` | Answer a block waiting for approval (rules with `approval: true`; cancelled after 2 minutes) |
+| `export [events\|alerts\|all] [prefix]` | Write CSV files: `events` (default), `alerts` (with MITRE IDs) or both. A relative prefix goes into `exports/` next to the database (as a service, `/var/lib/xdp-engine/exports/`; default name `export_<time>`), readable by the owner and the `xdp-engine` group only. An existing file is never overwritten. The database keeps events for 24 hours and alerts, actions and old decisions for 7 days |
+| `reload` | Re-read `rules.yaml`, `playbooks.yaml`, `known_ips.txt` and `blocklist.txt`. Everything is checked first; on an error nothing changes and the reply says why. Rules whose counting is unchanged keep their counts. Same as `sudo systemctl reload xdp-engine` (SIGHUP). Parser changes still need a restart |
+| `help` | List the commands |
+| `quit` | In the engine's own terminal: stop reading commands there; the engine keeps running. From `engine-cli` it does nothing |
+| `shutdown` | Stop the engine. Blocks already in the kernel stay; nothing new is detected until it starts again. As a service, systemd doesn't restart it after a clean `shutdown`: use `sudo systemctl restart xdp-engine` |

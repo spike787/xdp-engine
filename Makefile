@@ -77,7 +77,7 @@ TSAN_CXXFLAGS := -std=c++20 -fsanitize=thread -g -O1 -Wall -Wextra -pthread $(IN
 PROGRAMS := $(B)/xdp_prog.bpf.o $(B)/engine $(B)/engine-cli $(B)/local-api \
             $(B)/bouncer-xdp $(B)/bouncer-nft $(B)/bench_flood $(B)/replay-cli
 
-.PHONY: all test test-asan test-tsan asan fuzz xdp-prog-test clean \
+.PHONY: all test test-asan test-tsan asan fuzz xdp-prog-test clean demo demo-stop \
         engine engine-cli local-api bouncer-xdp bouncer-nft bench replay-cli \
         fuzz-url-decode fuzz-sanitize-utf8 fuzz-log-parser
 
@@ -193,6 +193,13 @@ $(B)/fuzz-log-parser: tools/fuzz_log_parser.cpp src/engine/rule_engine.cpp $(FUZ
 # xdp-prog-test (ADR-0008/0014): loads build/xdp_prog.bpf.o and runs
 # synthetic packets through it with BPF_PROG_TEST_RUN. Needs CAP_BPF, so
 # it isn't part of `all`/`test`: run `sudo ./build/xdp-prog-test`.
+# The whole stack and five attacks on a throwaway virtual network (build
+# first as yourself, then: sudo make demo). See tools/demo.sh.
+demo:
+	./tools/demo.sh start
+demo-stop:
+	./tools/demo.sh stop
+
 xdp-prog-test: $(B)/xdp-prog-test
 $(B)/xdp-prog-test: $(O)/tools/xdp_prog_test.o $(B)/xdp_prog.bpf.o
 	$(CXX) $(CXXFLAGS) $(filter %.o,$<) -o $@ -lbpf -lelf -lz
