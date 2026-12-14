@@ -91,6 +91,7 @@ inline bool is_v4(const lpm_key& k) {
 // mistake or an attack: the bouncers refuse such blocks by default, and
 // the engine's console asks for "force".
 inline constexpr unsigned kMinPrefix4 = 16;
+inline constexpr unsigned kDefaultIpv6SourcePrefix = 64;
 inline constexpr unsigned kMinPrefix6 = 32;
 inline bool broader_than(const lpm_key& k, unsigned min4 = kMinPrefix4, unsigned min6 = kMinPrefix6) {
     return family_prefixlen(k) < (is_v4(k) ? min4 : min6);
@@ -145,6 +146,23 @@ inline bool contains(const lpm_key& outer, const lpm_key& inner) {
 inline std::optional<std::string> canonical(const std::string& text) {
     auto k = parse(text);
     if (!k) return std::nullopt;
+    return format(*k);
+}
+
+// Who a source is, for counting and blocking: an IPv4 address as itself,
+// an IPv6 address as the /`v6_prefix` it lies in (a host can pick any
+// address in its /64), a range as itself. Text that isn't an address is
+// returned unchanged.
+inline std::string source_identity(const std::string& text, unsigned v6_prefix = kDefaultIpv6SourcePrefix) {
+    auto k = parse(text);
+    if (!k) return text;
+    if (!is_v4(*k) && k->prefixlen > v6_prefix) {
+        addr16 a{};
+        std::memcpy(a.w, k->addr, 16);
+        mask(a, v6_prefix);
+        std::memcpy(k->addr, a.w, 16);
+        k->prefixlen = v6_prefix;
+    }
     return format(*k);
 }
 

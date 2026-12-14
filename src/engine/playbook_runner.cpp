@@ -193,7 +193,21 @@ void PlaybookRunner::execute(Alert& alert) {
                 rule_blocks.pop_front();
             }
 
-            if (guard.verdict != BanVerdict::Block) {
+            const bool go = guard.verdict == BanVerdict::Block || guard.verdict == BanVerdict::BlockNeighbourhood;
+            const std::string target = guard.target.empty() ? alert.src_ip : guard.target;
+            if (guard.verdict == BanVerdict::BlockNeighbourhood) {
+                xlog::warn("PLAYBOOK", alert.rule + ": " + std::to_string(guard_.config().per_subnet_cap) +
+                                           " blocks in " + target + " within " +
+                                           std::to_string(guard_.config().subnet_window.count()) +
+                                           " s; blocking the whole /48",
+                           {{"ip", alert.src_ip}, {"rule", alert.rule}, {"range", target}});
+            } else if (guard.verdict == BanVerdict::SubnetCap) {
+                xlog::warn("PLAYBOOK", alert.rule + ": " + std::to_string(guard_.config().per_subnet_cap) +
+                                           " blocks in " + BanGuard::neighbourhood(alert.src_ip) +
+                                           " already; not blocking " + alert.src_ip,
+                           {{"ip", alert.src_ip}, {"rule", alert.rule}});
+            }
+            if (!go) {
                 result = std::string("skipped: ") + ban_verdict_name(guard.verdict);
                 record_action = std::string("skipped: ") + ban_verdict_name(guard.verdict);
                 if (guard.verdict == BanVerdict::ScoreOnly) {
@@ -208,7 +222,7 @@ void PlaybookRunner::execute(Alert& alert) {
                 record_action = result;
             } else if (block_cb_) {
                 int duration = guard.block_seconds;
-                int cb_res = block_cb_(alert.src_ip, alert.rule, duration);
+                int cb_res = block_cb_(target, alert.rule, duration);
                 if (cb_res == 1) {
                     result = "skipped: allowlisted/dry-run";
                     record_action = result;
@@ -221,8 +235,8 @@ void PlaybookRunner::execute(Alert& alert) {
                     if (record_cb_) record_cb_({alert.ts_iso, alert.src_ip, "block_failed", alert.rule});
                     break; // Stop on failed block
                 } else {
-                    record_action = "block";
-                    guard_.record_block(alert.src_ip, alert.spoofable, now);
+                    record_action = target == alert.src_ip ? "block" : "block " + target;
+                    guard_.record_block(target, alert.spoofable, now);
                     alert.block_seconds = duration; // Update for record step
                     if (alert.spoofable) {
                         // Short, unescalated: a forged source must not

@@ -99,8 +99,9 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
                 }
                 if (node["group_by"]) {
                     r.group_by = node["group_by"].as<std::string>();
-                    if (r.group_by != "src_ip" && r.group_by != "user" && r.group_by != "target" && r.group_by != "global") {
-                        err("group_by must be src_ip, user, target or global");
+                    if (r.group_by != "src_ip" && r.group_by != "user" && r.group_by != "target" && r.group_by != "global" &&
+                        r.group_by != "src_ip+user") {
+                        err("group_by must be src_ip, user, target, src_ip+user or global");
                     }
                 }
                 if (node["distinct"]) {
@@ -221,11 +222,12 @@ bool is_spoofable_event_type(const std::string& type) {
 }
 
 // The event field a rule groups or counts by.
-const std::string& RuleEngine::field_of(const Event& e, const std::string& name) {
-    static const std::string global = "*";
+std::string RuleEngine::field_of(const Event& e, const std::string& name) {
     if (name == "user") return e.user;
     if (name == "target") return e.target;
-    if (name == "global") return global;
+    if (name == "global") return "*";
+    // one account from one source; '\n' can't be in either part
+    if (name == "src_ip+user") return e.src_ip + "\n" + e.user;
     return e.src_ip;
 }
 
@@ -248,7 +250,13 @@ Alert RuleEngine::make_alert(const RuleDef& rule, const Event& e, int64_t t) con
     return a;
 }
 
-std::vector<Alert> RuleEngine::process(const Event& e) {
+std::vector<Alert> RuleEngine::process(const Event& in) {
+    // An IPv6 host usually holds a whole /64 and can use any address in it:
+    // rules count, key and block it by that prefix (ipv6_prefix_), as the
+    // kernel already does. The stored event keeps the full address.
+    Event ev = in;
+    ev.src_ip = addrpfx::source_identity(in.src_ip, ipv6_prefix_);
+    const Event& e = ev;
     std::lock_guard<std::mutex> lock(mutex_);
     std::vector<Alert> generated_alerts;
 
@@ -270,7 +278,7 @@ std::vector<Alert> RuleEngine::process(const Event& e) {
         if (rule.type == "threshold") {
             if (!rule.reset_on.empty() &&
                 std::find(rule.reset_on.begin(), rule.reset_on.end(), e.type) != rule.reset_on.end()) {
-                const std::string& k = field_of(e, rule.group_by);
+                const std::string k = field_of(e, rule.group_by);
                 auto w = windows_.find(rule.name);
                 if (w != windows_.end()) w->second.erase(k);
                 auto d = distinct_.find(rule.name);
@@ -284,7 +292,7 @@ std::vector<Alert> RuleEngine::process(const Event& e) {
             if (!rule.status.empty() && std::find(rule.status.begin(), rule.status.end(), e.status) == rule.status.end()) {
                 continue;
             }
-            const std::string& key = field_of(e, rule.group_by);
+            const std::string key = field_of(e, rule.group_by);
             if (rule.cooldown_ms > 0) {
                 auto& cd = cooldowns_[rule.name];
                 auto c = cd.find(key);

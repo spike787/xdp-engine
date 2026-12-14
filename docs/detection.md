@@ -145,7 +145,9 @@ IPv4 stored as `::ffff:a.b.c.d`.
 - Only first fragments are classified; later fragments carry no ports.
 - Detection state for an IPv6 source is kept per `/64`, so one host can't
   dodge the per-source limits by rotating addresses inside its own block.
-  Alerts name the `/64`.
+  Alerts name the `/64`. The log rules do the same (SSH, HTTP and DNS
+  events from one `/64` count as one source); `--ipv6-prefix N` (48 to
+  128) changes the size, and 128 counts each address on its own.
 - ICMPv6 echo requests count toward `ICMP_SWEEP`; neighbour discovery is
   ignored.
 - Findings go to the engine through a 1 MiB ring buffer with a budget per
@@ -209,7 +211,10 @@ spoofable rule anyway, BanGuard handles it as below.
    blocks per minute, so spoofed scans can't use up the per-rule caps
    that real blocks rely on (below).
 3. **Per-neighbourhood cap.** At most 8 automatic blocks per `/24`
-   (IPv4) or `/48` (IPv6) in 10 minutes.
+   (IPv4) or `/48` (IPv6) in 10 minutes. Past that, a confirmed
+   (non-spoofable) IPv6 attack blocks the whole `/48` instead, since one
+   site is rotating through its `/64`s; it doesn't if the `/48` holds a
+   never-block address. IPv4 just stops at the cap.
 
 Each rule may also cause at most `max_blocks_per_minute` automatic blocks
 (default 20). The cap is per rule, so many sources tripping one rule
@@ -246,7 +251,7 @@ and fire at `threshold`. Options:
 
 | option | what it does |
 |---|---|
-| `group_by: src_ip\|user\|target\|global` | what the count is kept per (default: source address) |
+| `group_by: src_ip\|user\|target\|src_ip+user\|global` | what the count is kept per (default: source address) |
 | `distinct: src_ip\|user\|target` | count different values instead of events |
 | `sum: score` | add up the events' scores instead (anomaly scoring) |
 | `detail_contains: text` | only events whose detail contains it (e.g. `invalid user`) |
@@ -370,6 +375,13 @@ itself.
 - `SSH_BRUTE_FORCE`: 8 failed logins from one source within an hour; a
   successful login from it resets the count, so a shared office address
   where people mistype passwords isn't flagged.
+- `SSH_BRUTE_FORCE_ACCOUNT`: 10 failed logins for one user from one source
+  within an hour. Only a login *as that user* resets it, so an attacker
+  with one valid account can't log into it between guesses at root to
+  keep the count above at zero.
+- `SSH_LOGIN_AFTER_FAILURES`: a successful login after 5 failures from
+  the same source within 10 minutes (alert only: the guessing may have
+  worked).
 - `SSH_CREDENTIAL_STUFFING`: 10+ different sources failing on accounts
   that don't exist within 10 minutes (alert only).
 - `DNS_TUNNEL` (needs `--dns-log`, a dnsmasq-style query log): 40+

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include <gtest/gtest.h>
+#include <algorithm>
+#include <cstdio>
 #include <fstream>
 #include <unistd.h>
 #include <sstream>
@@ -110,11 +112,28 @@ TEST(BanGuardTest, Ipv6SubnetCapIsPerSlash48) {
         ASSERT_EQ(g.evaluate(a, false, 600, t0).verdict, BanVerdict::Block) << a;
         g.record_block(a, false, t0);
     }
-    EXPECT_EQ(g.evaluate("2001:db8:1:ffff::9", false, 600, t0).verdict, BanVerdict::SubnetCap);
+    // Past the cap, a confirmed IPv6 attack blocks the whole /48 (one site
+    // rotating /64s); a forgeable one doesn't.
+    auto d = g.evaluate("2001:db8:1:ffff::/64", false, 600, t0);
+    EXPECT_EQ(d.verdict, BanVerdict::BlockNeighbourhood);
+    EXPECT_EQ(d.target, "2001:db8:1::/48");
+    EXPECT_EQ(g.evaluate("2001:db8:1:ffff::/64", true, 600, t0).verdict, BanVerdict::ScoreOnly);
     EXPECT_EQ(g.evaluate("2001:db8:2::9", false, 600, t0).verdict, BanVerdict::Block);
     EXPECT_EQ(BanGuard::neighbourhood("2001:db8:1:2::/64"), "2001:db8:1::/48");
     EXPECT_EQ(BanGuard::neighbourhood("10.20.30.40"), "10.20.30.0/24");
     EXPECT_EQ(BanGuard::neighbourhood("10.20.0.0/16"), "10.20.0.0/16");
+}
+
+// A /48 holding a never-block address is never blocked whole.
+TEST(BanGuardTest, NeighbourhoodBlockRespectsNeverBlock) {
+    BanGuardConfig c;
+    c.per_subnet_cap = 1;
+    BanGuard g(c);
+    g.add_never_block("2001:db8:7:9::53");
+    auto t0 = BanGuard::Clock::now();
+    ASSERT_EQ(g.evaluate("2001:db8:7:1::/64", false, 600, t0).verdict, BanVerdict::Block);
+    g.record_block("2001:db8:7:1::/64", false, t0);
+    EXPECT_EQ(g.evaluate("2001:db8:7:2::/64", false, 600, t0).verdict, BanVerdict::SubnetCap);
 }
 
 TEST(BanGuardTest, PerSubnetCapLimitsBlocksInOneSlash24) {
@@ -391,4 +410,105 @@ TEST(PlaybookEnrichTest, KnownIpsAcceptIpv6AndRanges) {
                                   "in_public_blocklist", "unknown", "in_public_blocklist"};
     EXPECT_EQ(labels, want);
     for (const auto& f : {book, known, bl}) std::remove(f.c_str());
+}
+
+// ---- IPv6 identity ----
+
+// An attacker who changes the low 64 bits on every attempt is still one
+// source: rules key IPv6 by /64.
+TEST(Ipv6IdentityTest, RotatingAddressesInOneSlash64AreOneSource) {
+    RuleEngine engine("config/rules.yaml");
+    std::vector<Alert> alerts;
+    for (int i = 1; i <= 40; i++) {
+        char ip[64];
+        std::snprintf(ip, sizeof ip, "2001:db8:1:2::%x", i);
+        Event e{"2026-12-02T00:00:00Z", "ssh_log", "ssh_failed", ip, "root", 3};
+        e.event_time_ms = 1796000000000 + i * 1000;
+        for (auto& a : engine.process(e)) alerts.push_back(a);
+    }
+    bool brute = false;
+    for (const auto& a : alerts) {
+        if (a.rule != "SSH_BRUTE_FORCE") continue;
+        brute = true;
+        EXPECT_EQ(a.src_ip, "2001:db8:1:2::/64");
+    }
+    EXPECT_TRUE(brute);
+    // IPv4 is unchanged, and --ipv6-prefix 128 restores per-address keys.
+    EXPECT_EQ(addrpfx::source_identity("198.51.100.7"), "198.51.100.7");
+    EXPECT_EQ(addrpfx::source_identity("2001:db8:1:2::9", 128), "2001:db8:1:2::9");
+    EXPECT_EQ(addrpfx::source_identity("2001:db8::/48"), "2001:db8::/48");
+}
+
+TEST(Ipv6IdentityTest, PlaybookBlocksTheSiteAfterTheCap) {
+    RunnerHarness h;
+    for (int i = 1; i <= 9; i++) {
+        char ip[64];
+        std::snprintf(ip, sizeof ip, "2001:db8:9:%x::/64", i);
+        auto a = RunnerHarness::alert("SSH_BRUTE_FORCE", ip, false, 600);
+        h.runner.execute(a);
+    }
+    ASSERT_EQ(h.blocks.size(), 9u);
+    EXPECT_EQ(h.blocks.back().first, "2001:db8:9::/48");
+}
+
+// ---- SSH accounts ----
+
+namespace {
+std::vector<std::string> fired(RuleEngine& engine, const std::vector<Event>& events) {
+    std::vector<std::string> out;
+    for (const auto& e : events) {
+        for (const auto& a : engine.process(e)) out.push_back(a.rule);
+    }
+    return out;
+}
+Event ssh(const char* type, const char* user, int64_t t) {
+    Event e{"", "ssh_log", type, "203.0.113.31", user, 3};
+    e.event_time_ms = t;
+    return e;
+}
+}  // namespace
+
+// Interleaving logins to a known low-privilege account with guesses at
+// root resets the per-source count, but not root's own.
+TEST(SshAccountRulesTest, ValidLoginElsewhereDoesNotResetGuessesAtRoot) {
+    RuleEngine engine("config/rules.yaml");
+    std::vector<Event> evs;
+    int64_t t = 1796000000000;
+    for (int round = 0; round < 5; round++) {
+        for (int i = 0; i < 7; i++) evs.push_back(ssh("ssh_failed", "root", t += 1000));
+        evs.push_back(ssh("ssh_success", "intern", t += 1000));
+    }
+    auto rules = fired(engine, evs);
+    EXPECT_EQ(std::count(rules.begin(), rules.end(), "SSH_BRUTE_FORCE"), 0);
+    EXPECT_GE(std::count(rules.begin(), rules.end(), "SSH_BRUTE_FORCE_ACCOUNT"), 1);
+}
+
+// The person who finally types the right password: their own success
+// clears their own count.
+TEST(SshAccountRulesTest, OwnSuccessResetsTheAccountCount) {
+    RuleEngine engine("config/rules.yaml");
+    std::vector<Event> evs;
+    int64_t t = 1796000000000;
+    for (int round = 0; round < 3; round++) {
+        for (int i = 0; i < 4; i++) evs.push_back(ssh("ssh_failed", "alice", t += 1000));
+        evs.push_back(ssh("ssh_success", "alice", t += 1000));
+    }
+    auto rules = fired(engine, evs);
+    EXPECT_EQ(std::count(rules.begin(), rules.end(), "SSH_BRUTE_FORCE_ACCOUNT"), 0);
+    EXPECT_EQ(std::count(rules.begin(), rules.end(), "SSH_BRUTE_FORCE"), 0);
+}
+
+TEST(SshAccountRulesTest, LoginAfterFiveFailuresAlerts) {
+    RuleEngine engine("config/rules.yaml");
+    std::vector<Event> evs;
+    int64_t t = 1796000000000;
+    for (int i = 0; i < 6; i++) evs.push_back(ssh("ssh_failed", "root", t += 1000));
+    evs.push_back(ssh("ssh_success", "root", t += 1000));
+    auto rules = fired(engine, evs);
+    EXPECT_EQ(std::count(rules.begin(), rules.end(), "SSH_LOGIN_AFTER_FAILURES"), 1);
+    // two typos then in: nothing
+    RuleEngine engine2("config/rules.yaml");
+    auto rules2 = fired(engine2, {ssh("ssh_failed", "bob", t += 1000), ssh("ssh_failed", "bob", t += 1000),
+                                  ssh("ssh_success", "bob", t += 1000)});
+    EXPECT_TRUE(rules2.empty());
 }

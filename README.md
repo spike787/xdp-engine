@@ -217,6 +217,8 @@ Useful options:
   second, all sources) that can count as a flood from many addresses.
 - `--db-max-mb N` (default 1024): past this the oldest events, actions and
   alerts are removed; decisions never are.
+- `--ipv6-prefix N` (default 64): the log rules count an IPv6 source by
+  this prefix, so rotating addresses inside one `/64` stays one source.
 - `--log-level debug|info|warn|error` and `--log-format text|json`. Every
   line is flushed as it's written; with `json`, stdout is one JSON object
   per line and the startup checks go to stderr.

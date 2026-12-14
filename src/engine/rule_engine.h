@@ -111,6 +111,11 @@ public:
 
     RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per_rule = kDefaultMaxTrackedPerRule);
     std::vector<Alert> process(const Event& e);
+
+    // Rules see an IPv6 source as its /N (default 64; 128 = each address on
+    // its own). Set before processing starts.
+    void set_ipv6_prefix(unsigned bits) { ipv6_prefix_ = bits; }
+    unsigned ipv6_prefix() const { return ipv6_prefix_; }
     const std::vector<RuleDef>& get_rules() const { return rules_; }
     // Forgets everything learned from events (windows, counts, sequences,
     // cooldowns), as if freshly loaded. The rules themselves stay.
@@ -150,7 +155,8 @@ private:
     uint64_t since_sweep_ = 0;
     std::atomic<uint64_t> overflow_{0};  // read without the lock by the metrics thread
 
-    static const std::string& field_of(const Event& e, const std::string& name);
+    unsigned ipv6_prefix_ = 64;
+    static std::string field_of(const Event& e, const std::string& name);
     Alert make_alert(const RuleDef& rule, const Event& e, int64_t t) const;
     void sweep_locked(int64_t now_ms);
 
