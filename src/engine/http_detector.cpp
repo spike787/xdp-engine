@@ -17,7 +17,7 @@ HttpDetector::HttpDetector(const std::string& log_file, const RuleEngine& rule_e
       state_dir_{std::move(state_dir)},
       cb_{std::move(cb)},
       trusted_{std::move(trusted)},
-      classifier_(rule_engine) {
+      classifier_(std::make_shared<const HttpClassifier>(rule_engine)) {
     watcher_ = std::jthread([this](std::stop_token st) { watch_loop(st); });
 }
 
@@ -87,5 +87,10 @@ void HttpDetector::process_line(const std::string& line) {
         ip_it->second = *client;
     }
     // Decoding and classification are shared with replay-cli (http_events.h).
-    for (const auto& e : http_events_from_line(parsed, classifier_, parser_.source(), evtime::now_ms())) cb_(e);
+    std::shared_ptr<const HttpClassifier> classifier;
+    {
+        std::lock_guard<std::mutex> lock(classifier_mutex_);
+        classifier = classifier_;
+    }
+    for (const auto& e : http_events_from_line(parsed, *classifier, parser_.source(), evtime::now_ms())) cb_(e);
 }

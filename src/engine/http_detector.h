@@ -7,6 +7,8 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <vector>
 #include "event.h"
 #include "rule_engine.h"
@@ -23,6 +25,12 @@ public:
     ~HttpDetector();
 
     void process_line(const std::string& line);
+
+    // Uses `classifier` from the next line on (a config reload).
+    void set_classifier(std::shared_ptr<const HttpClassifier> classifier) {
+        std::lock_guard<std::mutex> lock(classifier_mutex_);
+        classifier_ = std::move(classifier);
+    }
 
     static constexpr std::size_t kMaxLineBytes = kMaxLogLine;
     // Lines longer than kMaxLineBytes: not classified, but each raises an
@@ -50,8 +58,10 @@ private:
     LogParser parser_{paths::config("parsers/s01-parse/nginx-access.yaml")};
 
     // Decides what a request is (http_classifier.h); replay-cli uses the
-    // same class. Built in the constructor, from the rules.
-    HttpClassifier classifier_;
+    // same class. Built in the constructor, from the rules; replaced on a
+    // reload.
+    std::mutex classifier_mutex_;
+    std::shared_ptr<const HttpClassifier> classifier_;
 
     // Declared LAST on purpose: members are destroyed in reverse order, so
     // the watcher thread (which reads parser_/classifier_/cb_) must go first.

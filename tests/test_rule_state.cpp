@@ -2,7 +2,9 @@
 // Event time, bounded rule state, and SSH parser coverage.
 #include <gtest/gtest.h>
 #include <cstdio>
+#include <atomic>
 #include <fstream>
+#include <thread>
 #include <string>
 #include <unistd.h>
 #include "event_time.h"
@@ -225,4 +227,69 @@ TEST(EventTime, UtcConversionMatchesTimegmEveryDay1970To2100) {
             }
         }
     }
+}
+
+// ---- reload ----
+namespace {
+std::string write_rules(const std::string& name, const std::string& yaml) {
+    std::string path = tmp_path(name) + std::to_string(getpid()) + ".yaml";
+    std::ofstream(path) << yaml;
+    return path;
+}
+Event failed_login(int64_t t) {
+    Event e{"", "ssh_log", "ssh_failed", "203.0.113.50", "root", 3};
+    e.event_time_ms = t;
+    return e;
+}
+const char* kReloadBrute = "- {name: BRUTE, type: threshold, match_type: ssh_failed, threshold: 5, window_seconds: 600, "
+                     "severity: high, action: alert}\n";
+}  // namespace
+
+TEST(RuleReload, UnchangedRulesKeepTheirCounts) {
+    RuleEngine engine(write_rules("reload_a_", kReloadBrute));
+    int64_t t = 1796000000000;
+    for (int i = 0; i < 4; i++) EXPECT_TRUE(engine.process(failed_login(t += 1000)).empty());
+    // same rule plus a new one: BRUTE keeps its 4
+    RuleEngine fresh(write_rules("reload_b_", std::string(kReloadBrute) +
+                                                  "- {name: OTHER, type: threshold, match_type: ssh_success, threshold: 1, "
+                                                  "window_seconds: 60, severity: low, action: alert}\n"));
+    EXPECT_EQ(engine.adopt_rules(fresh), 1u);
+    EXPECT_EQ(engine.get_rules().size(), 2u);
+    EXPECT_EQ(engine.process(failed_login(t += 1000)).size(), 1u);
+}
+
+TEST(RuleReload, NewThresholdAppliesToTheKeptCount) {
+    RuleEngine engine(write_rules("reload_c_", kReloadBrute));
+    int64_t t = 1796000000000;
+    for (int i = 0; i < 3; i++) engine.process(failed_login(t += 1000));
+    RuleEngine fresh(write_rules("reload_d_", "- {name: BRUTE, type: threshold, match_type: ssh_failed, threshold: 4, "
+                                              "window_seconds: 600, severity: high, action: alert}\n"));
+    EXPECT_EQ(engine.adopt_rules(fresh), 0u);
+    EXPECT_EQ(engine.process(failed_login(t += 1000)).size(), 1u);
+}
+
+TEST(RuleReload, ChangedRuleStartsEmpty) {
+    RuleEngine engine(write_rules("reload_e_", kReloadBrute));
+    int64_t t = 1796000000000;
+    for (int i = 0; i < 4; i++) engine.process(failed_login(t += 1000));
+    // now counted per user: the old per-address counts mean something else
+    RuleEngine fresh(write_rules("reload_f_", "- {name: BRUTE, type: threshold, match_type: ssh_failed, threshold: 5, "
+                                              "window_seconds: 600, group_by: user, severity: high, action: alert}\n"));
+    EXPECT_EQ(engine.adopt_rules(fresh), 1u);
+    EXPECT_TRUE(engine.process(failed_login(t += 1000)).empty());
+}
+
+// A reload lands while events are being processed (TSan checks this).
+TEST(RuleReload, WhileEventsFlow) {
+    RuleEngine engine(write_rules("reload_g_", kReloadBrute));
+    RuleEngine fresh(write_rules("reload_h_", kReloadBrute));
+    std::atomic<bool> stop{false};
+    std::thread feeder([&] {
+        int64_t t = 1796000000000;
+        while (!stop) engine.process(failed_login(t += 10));
+    });
+    for (int i = 0; i < 200; i++) engine.adopt_rules(fresh);
+    stop = true;
+    feeder.join();
+    EXPECT_EQ(engine.get_rules().size(), 1u);
 }

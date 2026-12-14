@@ -116,6 +116,14 @@ PlaybookRunner::PlaybookRunner(const std::string& yaml_path, const std::string& 
     }
 }
 
+void PlaybookRunner::adopt_config(const PlaybookRunner& fresh) {
+    std::lock_guard<std::mutex> lock(exec_mutex_);
+    playbooks_ = fresh.playbooks_;
+    ladders_ = fresh.ladders_;
+    known_ips_ = fresh.known_ips_;
+    known_ranges_ = fresh.known_ranges_;
+}
+
 int PlaybookRunner::ladder_seconds(const Alert& alert, int offense_count) const {
     auto it = ladders_.find(alert.rule);
     if (it != ladders_.end() && !it->second.empty()) {

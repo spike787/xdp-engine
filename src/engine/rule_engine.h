@@ -146,6 +146,13 @@ public:
     // cooldowns), as if freshly loaded. The rules themselves stay.
     void reset_state();
 
+    // Takes the rules of `fresh` (a newly loaded rules.yaml). A rule that
+    // keeps its name and what it counts (type, match_type, group_by,
+    // distinct, sum, steps and the event filters) keeps its windows and
+    // counts; a new threshold or window applies to them from now. Other
+    // rules start empty. Returns how many rules started empty.
+    std::size_t adopt_rules(const RuleEngine& fresh);
+
     // Drop state whose window has passed, as of event time `now_ms`.
     // process() calls this itself periodically; exposed for tests.
     void sweep(int64_t now_ms);

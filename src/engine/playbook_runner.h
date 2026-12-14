@@ -37,6 +37,10 @@ public:
     BanGuard& ban_guard() { return guard_; }
 
     // rule name -> steps, as loaded (for the config cross-check).
+    // Takes the playbooks, escalation ladders and address labels of
+    // `fresh` (newly loaded files). Pending approvals, cooldowns, block
+    // counts and BanGuard's scores carry on.
+    void adopt_config(const PlaybookRunner& fresh);
     const std::unordered_map<std::string, std::vector<std::string>>& playbooks() const { return playbooks_; }
 
     // Block length for this alert at this offense count. With no explicit
