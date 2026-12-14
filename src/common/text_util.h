@@ -40,11 +40,13 @@ inline std::string url_decode(const std::string& src) {
 }
 
 
-// max_bytes bounds the OUTPUT. 128 is a display/storage default; detection
-// code must pass a larger cap (kDetectionFieldCap) so that truncation can
-// never hide the part of a field that a rule would have matched.
+// max_bytes bounds the OUTPUT. 128 is a display/storage default. Detection
+// code passes kDetectionFieldCap, the longest log line the parsers accept
+// (kMaxLogLine), so a field is never cut short of what a rule would match:
+// the line bound already bounds the work.
 constexpr std::size_t kDisplayFieldCap = 128;
-constexpr std::size_t kDetectionFieldCap = 8192;
+constexpr std::size_t kMaxLogLine = 262144;
+constexpr std::size_t kDetectionFieldCap = kMaxLogLine;
 
 inline std::string sanitize_utf8(std::string_view sv, std::size_t max_bytes = kDisplayFieldCap) {
     std::string out;

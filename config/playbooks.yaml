@@ -56,7 +56,6 @@ ICMP_SWEEP:
 
 SCAN_THEN_BRUTE:
   - step: enrich
-  - step: block
   - step: notify
   - step: record
 
@@ -77,6 +76,11 @@ HTTP_FLOOD:
   - step: record
 
 HTTP_ANOMALY:
+  - step: enrich
+  - step: notify
+  - step: record
+
+HTTP_OVERSIZED:
   - step: enrich
   - step: notify
   - step: record

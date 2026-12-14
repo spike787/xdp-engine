@@ -4,6 +4,7 @@
 #include <chrono>
 
 #include "engine_log.h"
+#include "event_time.h"
 
 std::optional<std::pair<std::string, std::string>> describe_event(const Event& e) {
     auto paren = [](const std::string& s) { return s.empty() ? std::string() : " (" + s + ")"; };
@@ -27,6 +28,31 @@ std::optional<std::pair<std::string, std::string>> describe_event(const Event& e
     return std::nullopt;
 }
 
+bool MinuteBudget::take(const std::string& kind, int64_t now_ms) {
+    const int64_t minute = now_ms / 60000;
+    std::uint64_t over_last_minute = 0;
+    bool ok = false;
+    {
+        std::lock_guard<std::mutex> l(mutex_);
+        Slot& s = slots_[kind];
+        if (s.minute != minute) {
+            over_last_minute = s.over;
+            s = Slot{minute, 0, 0};
+        }
+        ok = s.used < per_minute_;
+        if (ok) s.used++;
+        else s.over++;
+    }
+    if (!ok) refused_.fetch_add(1, std::memory_order_relaxed);
+    if (over_last_minute > 0) {
+        xlog::warn("STORAGE", kind + ": " + std::to_string(over_last_minute) + " more " + what_ +
+                                  " in a minute than the " + std::to_string(per_minute_) +
+                                  " stored per minute (likely forged sources); not stored",
+                   {{"kind", kind}, {"not_stored", std::to_string(over_last_minute)}});
+    }
+    return ok;
+}
+
 void EventSink::run_rules(const Event& e) {
     events_.fetch_add(1, std::memory_order_relaxed);
     const auto t0 = std::chrono::steady_clock::now();
@@ -36,6 +62,8 @@ void EventSink::run_rules(const Event& e) {
                        std::memory_order_relaxed);
     alerts_.fetch_add(alerts.size(), std::memory_order_relaxed);
     for (auto& a : alerts) {
+        // Forgeable alerts past the budget: no log line, no playbook, no row.
+        if (a.spoofable && !alert_budget_.take(a.rule, evtime::now_ms())) continue;
         print_log("[ALERT]", a.rule + " from " + a.src_ip + " (" + a.severity + ", action " + a.action + ")",
                   "\x1b[35m",
                   {{"rule", a.rule}, {"ip", a.src_ip}, {"severity", a.severity}, {"action", a.action},
@@ -46,7 +74,7 @@ void EventSink::run_rules(const Event& e) {
 }
 
 void EventSink::operator()(const Event& e) {
-    if (!e.persist) {
+    if (!e.persist || (is_spoofable_event_type(e.type) && !event_budget_.take(e.type, evtime::now_ms()))) {
         run_rules(e);
         return;
     }

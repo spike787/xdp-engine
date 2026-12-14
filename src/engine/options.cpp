@@ -82,6 +82,12 @@ std::optional<Options> parse_options(const std::vector<std::string>& args, std::
             if (!number(arg, args[++i], o.surge_min_syn_pps)) return std::nullopt;
         } else if (arg == "--surge-min-udp" && has_value) {
             if (!number(arg, args[++i], o.surge_min_udp_pps)) return std::nullopt;
+        } else if (arg == "--db-max-mb" && has_value) {
+            if (!number(arg, args[++i], o.db_max_mb)) return std::nullopt;
+            if (o.db_max_mb < 16) {
+                error = "--db-max-mb must be at least 16";
+                return std::nullopt;
+            }
         } else {
             error = "unknown option " + arg + " (run without arguments for usage)";
             return std::nullopt;
@@ -99,7 +105,7 @@ void print_usage(const char* argv0) {
     std::cerr << "Usage: sudo " << argv0
               << " <iface> [--enforce] [--allow IP|RANGE]... [--never-block IP|RANGE]... [--trusted-proxy IP|RANGE]... "
                  "[--auth-log P|journald] "
-                 "[--access-log P] [--dns-log P] [--surge-min-syn N] [--surge-min-udp N] [--state-dir D] [--db FILE] "
+                 "[--access-log P] [--dns-log P] [--surge-min-syn N] [--surge-min-udp N] [--state-dir D] [--db FILE] [--db-max-mb N] "
                  "[--config-dir D] [--user NAME] [--log-level L] [--log-format text|json]\n";
     std::cerr << "       sudo " << argv0 << " cleanup <iface>\n";
     std::cerr << "       sudo " << argv0 << " report [DB]   (report.md next to the database)\n";

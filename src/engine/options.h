@@ -25,6 +25,7 @@ struct Options {
     std::string run_as;      // --user: switch to this user once set up
     // Floor for a flood from many sources to count (packets/s, all sources).
     double surge_min_syn_pps = 300, surge_min_udp_pps = 250;
+    double db_max_mb = 1024;  // history is cut back, oldest first, past this (storage.h)
     xlog::Level log_level = xlog::Level::Info;
     bool log_json = false;
 };

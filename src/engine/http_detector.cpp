@@ -44,11 +44,12 @@ void HttpDetector::watch_loop(std::stop_token st) {
 }
 
 void HttpDetector::process_line(const std::string& line) {
-    // nginx limits a request line to 8 KiB by default, so no legitimate access
-    // log entry comes anywhere near this. Longer lines are not classified,
-    // but they are counted and reported - never silently dropped.
+    // Far beyond what nginx logs for one request even with every byte
+    // escaped. Not classified, but never silently dropped: counted, and an
+    // http_oversized event for the client so a rule can alert on it.
     if (line.size() > kMaxLineBytes) {
         oversized_dropped_.fetch_add(1, std::memory_order_relaxed);
+        if (auto e = oversized_line_event(line, parser_.source(), evtime::now_ms())) cb_(*e);
         static auto last_warn = std::chrono::steady_clock::time_point{};
         auto now = std::chrono::steady_clock::now();
         if (now - last_warn > std::chrono::seconds(5)) {

@@ -23,7 +23,7 @@ struct Alert {
     int block_seconds;
     std::string ts_iso;
     int64_t ts_ms = 0;  // event time of the event that fired the rule (Unix ms)
-    std::string label; // Added for enrichment
+    std::string label;  // from known_ips.txt or blocklist.txt (the enrich step), or "unknown"
     bool requires_approval = false;
     // Most automatic blocks this rule may cause per minute (rules.yaml
     // max_blocks_per_minute); past it, blocks are skipped and recorded so.
@@ -56,7 +56,7 @@ struct RuleDef {
     std::size_t threshold = 1; // For threshold
     std::chrono::seconds window;
     std::string severity;
-    std::vector<std::string> mitre; // Changed to vector since prompt says mitre: [T1046, T1110]
+    std::vector<std::string> mitre;  // ATT&CK technique IDs; one or a list in rules.yaml
     std::string action;
     int block_seconds;
     bool requires_approval = false;

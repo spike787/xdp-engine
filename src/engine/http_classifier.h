@@ -259,7 +259,9 @@ public:
         std::string v;
         v.reserve(s.size());
         for (unsigned char c : s) v += static_cast<char>(std::tolower(c));
-        for (int round = 0; round < 64; round++) {
+        // Each round replaces a "${...}" with less than it, so the string
+        // shrinks every time and this ends; no round limit to hide behind.
+        while (true) {
             // innermost "${...}": a "${" with no other "${" before its "}"
             std::size_t open = std::string::npos;
             std::size_t close = std::string::npos;

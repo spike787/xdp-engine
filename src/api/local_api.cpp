@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Local API: the shared control plane (docs/adr/0001-architecture.md).
 //
-// Bouncers (currently: bouncer-xdp, see docs/adr/0002-bouncer-xdp-separation.md;
-// later: standalone nftables/proxy bouncers) poll GET /decisions to learn
-// which IPs to block. GET /export gives the evidence/forensics dump
-// requested alongside it: alerts and raw events as CSV or JSON.
+// Bouncers (bouncer-xdp and bouncer-nft) poll GET /decisions to learn which
+// addresses and ranges to block. GET /export gives alerts and raw events as
+// CSV or JSON. /metrics serves Prometheus, /ui/ the dashboard.
 //
 // This binary opens the SAME SQLite file the agent writes to (WAL mode,
 // safe for concurrent readers) rather than owning its own copy of the

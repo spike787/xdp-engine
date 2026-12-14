@@ -130,7 +130,7 @@ TEST(JournalTailer, EntryBecomesAParsableSshdLine) {
     std::string line, cursor;
     ASSERT_TRUE(JournalTailer::entry_to_line(
         R"({"__CURSOR":"s=abc;i=1","__REALTIME_TIMESTAMP":"1796838858123456","_HOSTNAME":"web1",)"
-        R"("SYSLOG_IDENTIFIER":"sshd","SYSLOG_PID":"4242",)"
+        R"("_COMM":"sshd","_UID":"0","_PID":"4242","SYSLOG_IDENTIFIER":"sshd","SYSLOG_PID":"1",)"
         R"("MESSAGE":"Failed password for invalid user admin from 203.0.113.9 port 4000 ssh2"})",
         line, cursor));
     EXPECT_EQ(cursor, "s=abc;i=1");
@@ -147,11 +147,33 @@ TEST(JournalTailer, ByteArrayMessagesAndNewlinesAreHandled) {
     std::string line, cursor;
     // "Accepted\npassword" as journald's byte-array form (non-UTF-8-safe export)
     ASSERT_TRUE(JournalTailer::entry_to_line(
-        R"({"__REALTIME_TIMESTAMP":"1796838858000000","_COMM":"sshd","_PID":"9",)"
+        R"({"__REALTIME_TIMESTAMP":"1796838858000000","_COMM":"sshd","_UID":"0","_PID":"9",)"
         R"("MESSAGE":[65,99,99,101,112,116,101,100,10,112,97,115,115]})", line, cursor));
     EXPECT_EQ(line, "2026-12-09T17:54:18.000Z localhost sshd[9]: Accepted pass");
     EXPECT_FALSE(JournalTailer::entry_to_line("not json", line, cursor));
-    EXPECT_FALSE(JournalTailer::entry_to_line(R"({"MESSAGE":"x"})", line, cursor));  // no timestamp
+    EXPECT_FALSE(JournalTailer::entry_to_line(R"({"MESSAGE":"x","_COMM":"sshd","_UID":"0"})", line, cursor));
+}
+
+// `logger -t sshd` sets SYSLOG_IDENTIFIER, which anyone can do; journald's
+// own _COMM and _UID say who really wrote the entry.
+TEST(JournalTailer, ForgedSshdEntriesAreIgnored) {
+    std::string line, cursor;
+    const std::string forged =
+        R"({"__REALTIME_TIMESTAMP":"1796838858000000","_COMM":"logger","_UID":"30033","_PID":"77",)"
+        R"("SYSLOG_IDENTIFIER":"sshd","SYSLOG_PID":"4242",)"
+        R"("MESSAGE":"Failed password for root from 203.0.113.50 port 50001 ssh2"})";
+    EXPECT_FALSE(JournalTailer::entry_to_line(forged, line, cursor));
+    // A process that names itself sshd but isn't root
+    EXPECT_FALSE(JournalTailer::entry_to_line(
+        R"({"__REALTIME_TIMESTAMP":"1796838858000000","_COMM":"sshd","_UID":"1000","_PID":"5",)"
+        R"("MESSAGE":"Failed password for root from 203.0.113.50 port 50001 ssh2"})",
+        line, cursor));
+    // The newer sshd-session process
+    EXPECT_TRUE(JournalTailer::entry_to_line(
+        R"({"__REALTIME_TIMESTAMP":"1796838858000000","_COMM":"sshd-session","_UID":"0","_PID":"6",)"
+        R"("MESSAGE":"Failed password for root from 203.0.113.50 port 50001 ssh2"})",
+        line, cursor));
+    EXPECT_NE(line.find(" sshd-session[6]: "), std::string::npos) << line;
 }
 
 TEST(JournalTailer, FollowsJournalctlAndResumesFromSavedCursor) {
@@ -163,8 +185,8 @@ TEST(JournalTailer, FollowsJournalctlAndResumesFromSavedCursor) {
         f << "#!/bin/sh\n"
           << "echo \"$@\" >> " << args_log << "\n"
           << "n=$(wc -l < " << args_log << ")\n"
-          << "echo '{\"__CURSOR\":\"c'$n'\",\"__REALTIME_TIMESTAMP\":\"1796838858000000\",\"SYSLOG_IDENTIFIER\":\"sshd\","
-             "\"_PID\":\"1\",\"MESSAGE\":\"Failed password for root from 203.0.113.9 port 4000 ssh2\"}'\n"
+          << "echo '{\"__CURSOR\":\"c'$n'\",\"__REALTIME_TIMESTAMP\":\"1796838858000000\",\"_COMM\":\"sshd\","
+             "\"_UID\":\"0\",\"_PID\":\"1\",\"MESSAGE\":\"Failed password for root from 203.0.113.9 port 4000 ssh2\"}'\n"
           << "sleep 30\n";
     }
     fs::permissions(fake, fs::perms::owner_all);
@@ -190,6 +212,7 @@ TEST(JournalTailer, FollowsJournalctlAndResumesFromSavedCursor) {
     std::getline(a, l1);
     std::getline(a, l2);
     EXPECT_NE(l1.find("--lines=0"), std::string::npos) << l1;            // first start: from now
-    EXPECT_NE(l1.find("SYSLOG_IDENTIFIER=sshd"), std::string::npos) << l1;
+    EXPECT_NE(l1.find("_COMM=sshd"), std::string::npos) << l1;
+    EXPECT_NE(l1.find("_UID=0"), std::string::npos) << l1;
     EXPECT_NE(l2.find("--after-cursor=c1"), std::string::npos) << l2;    // restart: resume
 }

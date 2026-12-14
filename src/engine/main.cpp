@@ -198,6 +198,11 @@ int run_engine(const Options& o) {
     try {
         // --- Setup, as root -------------------------------------------------
         Storage storage{o.db_path};
+        {
+            RetentionPolicy retention;
+            retention.max_bytes = static_cast<int64_t>(o.db_max_mb * 1024 * 1024);
+            storage.set_retention(retention);
+        }
         storage.insert_action({get_iso_time_str(), "", "mode_change", mode_str});
         struct timespec init_ts;
         clock_gettime(CLOCK_REALTIME, &init_ts);
@@ -266,6 +271,9 @@ int run_engine(const Options& o) {
                 {"kernel_events_suppressed", losses.suppressed},
                 {"kernel_events_lost", losses.lost},
                 {"storage_rows_dropped", storage.dropped_rows()},
+                {"storage_rows_skipped_low_disk", storage.skipped_rows()},
+                {"forged_events_not_stored", sink.events_not_stored()},
+                {"forged_alerts_not_stored", sink.alerts_not_stored()},
                 {"rule_state_overflow", rules.tracking_overflow()},
                 {"http_lines_oversized", http.oversized_dropped()},
                 {"http_lines_unparsed", http.unparsed_lines()},
@@ -278,7 +286,7 @@ int run_engine(const Options& o) {
 
         log_info("watching " + o.iface + " (XDP is attached by bouncer-xdp)" +
                  ". Commands: mode [detect|enforce|show] | allow <ip> | unallow <ip> | block <ip> | unblock <ip> | "
-                 "list | stats | alerts | export [events|alerts|all] | approve <id> | deny <id> | quit");
+                 "list | stats | alerts | export [events|alerts|all] | approve <id> | deny <id> | shutdown (help lists all)");
 
         // --- Commands, until stopped ----------------------------------------
         CommandHandler commands{storage, blocklist, runner, enforce_mode, g_running,

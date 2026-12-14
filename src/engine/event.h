@@ -8,10 +8,10 @@
 
 struct Event {
     std::string ts_iso;   // ISO 8601 timestamp
-    std::string source;   // "ssh_log" or "xdp_ringbuf"
-    std::string type;     // "ssh_failed" or "packet_dropped"
-    std::string src_ip;   // The IP address associated with the event
-    std::string user;     // Username (if applicable, e.g., for SSH)
+    std::string source;   // "ssh_log", "http_log", "dns_log" (the parser's source) or "xdp"
+    std::string type;     // e.g. "ssh_failed", "http_sqli", "port_scan" (rule_engine.cpp lists them all)
+    std::string src_ip;   // canonical address, or a range for kernel IPv6 events (/64)
+    std::string user;     // user name, for SSH events
     int severity = 1;     // 1 (least) to 5 (most), stored with the event; alerts use the rule's word instead
     // When it happened, Unix ms, from the log line / journald / kernel.
     // 0 = unknown: the rule engine then uses the wall clock.

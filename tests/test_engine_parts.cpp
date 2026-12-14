@@ -22,6 +22,8 @@
 #include "playbook_runner.h"
 #include "storage.h"
 
+#include <sqlite3.h>
+
 // ---- Options ----
 
 namespace {
@@ -299,4 +301,35 @@ TEST_F(CommandFixture, QuitLeavesTheEngineRunning) {
     EXPECT_TRUE(running);
     EXPECT_EQ(commands->handle("shutdown", reply, CommandHandler::From::Console), CommandHandler::Next::Continue);
     EXPECT_FALSE(running);
+}
+
+// A block that can't be written is reported as failed: nothing would
+// enforce it, so the playbook must not count it as a block.
+TEST(BlockListTest, UnrecordedBlockIsAFailure) {
+    const std::string path = tmp_path("unrecorded_") + std::to_string(getpid()) + ".db";
+    std::remove(path.c_str());
+    {
+        Storage storage(path);
+        BlockList blocks(-1, -1, -1, -1, {}, &storage);
+        EXPECT_TRUE(blocks.block("203.0.113.5", "R", std::chrono::seconds(600), false, true));
+        sqlite3* raw = nullptr;
+        ASSERT_EQ(sqlite3_open(path.c_str(), &raw), SQLITE_OK);
+        sqlite3_exec(raw, "DROP TABLE decisions", nullptr, nullptr, nullptr);
+        sqlite3_close(raw);
+        EXPECT_FALSE(blocks.block("203.0.113.6", "R", std::chrono::seconds(600), false, true));
+        EXPECT_FALSE(blocks.unblock("203.0.113.5"));
+    }
+    for (const char* suffix : {"", "-wal", "-shm"}) std::remove((path + suffix).c_str());
+}
+
+// Forgeable events and alerts: at most the budget per kind per minute.
+TEST(MinuteBudgetTest, CapsEachKindPerMinute) {
+    MinuteBudget b("events", 3);
+    const int64_t t = 1'700'000'000'000;
+    int ok = 0;
+    for (int i = 0; i < 10; i++) ok += b.take("port_scan", t);
+    EXPECT_EQ(ok, 3);
+    EXPECT_TRUE(b.take("icmp_sweep", t));      // its own budget
+    EXPECT_TRUE(b.take("port_scan", t + 60000));  // the next minute
+    EXPECT_EQ(b.refused(), 7u);
 }

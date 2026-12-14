@@ -78,22 +78,31 @@ bool BlockList::block(const std::string& text, std::string_view reason, std::chr
         return false;
     }
     std::string label = manual ? "manual" : "automatic";
+    long long expires_unix =
+        (duration.count() > 0) ? static_cast<long long>(std::time(nullptr)) + duration.count() : 0;
+    if (!storage_->insert_decision({*canon, "block", std::string(reason), std::string(reason), expires_unix,
+                                    static_cast<int>(duration.count()), host_})) {
+        // Not recorded, so no bouncer will enforce it: say so, and let the
+        // caller record a failed block instead of a block.
+        print_log("[ERROR]", "block of " + *canon + " NOT recorded (database write failed); not enforced",
+                  "\x1b[31m", {{"ip", *canon}});
+        return false;
+    }
     print_log("[BLOCKED]",
               *canon + " ttl=" + std::to_string(duration.count()) + "s " + label +
                   " (decision recorded, bouncer-xdp will enforce)",
               "\x1b[31m", {{"ip", *canon}, {"ttl", std::to_string(duration.count())}, {"kind", label}});
-    long long expires_unix =
-        (duration.count() > 0) ? static_cast<long long>(std::time(nullptr)) + duration.count() : 0;
-    storage_->insert_decision({*canon, "block", std::string(reason), std::string(reason), expires_unix,
-                               static_cast<int>(duration.count()), host_});
     return true;
 }
 
 bool BlockList::unblock(const std::string& text) {
     auto canon = addrpfx::canonical(text);
     if (!canon) return false;
+    if (storage_ && !storage_->insert_decision({*canon, "unblock", "manual unblock", "", 0, 0, host_})) {
+        print_log("[ERROR]", "unblock of " + *canon + " NOT recorded (database write failed)", "\x1b[31m");
+        return false;
+    }
     print_log("[RELEASE]", *canon + " (manual unblock, decision recorded)");
-    if (storage_) storage_->insert_decision({*canon, "unblock", "manual unblock", "", 0, 0, host_});
     return true;
 }
 

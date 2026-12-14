@@ -5,6 +5,7 @@
 // Access-log line -> events. Used by the live HttpDetector and by
 // replay-cli alike, so both see exactly the same events for the same line.
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -59,7 +60,28 @@ inline std::pair<int, std::string> http_anomaly_score(const HttpRequest& r) {
     if (r.user_agent.empty() || r.user_agent == "-") add(2, "no User-Agent");
     if (r.status == 400 || r.status == 405 || r.status == 414 || r.status == 431) add(1, "rejected by the server");
     if (r.query.size() > 1024) add(1, "very long query");
+    if (r.user_agent.size() > 2048 || r.referer.size() > 2048) add(3, "very long header");
     return {score, why};
+}
+
+// A web log line too long to parse (over kMaxLogLine): an http_oversized
+// event for its client, taken from the first word as in every access-log
+// format here. nullopt if that isn't an address.
+inline std::optional<Event> oversized_line_event(const std::string& line, const std::string& source,
+                                                 int64_t now_ms) {
+    std::size_t sp = line.find(' ');
+    if (line.front() == '{' || sp == std::string::npos || sp > 64) return std::nullopt;
+    auto ip = addrpfx::canonical_addr(line.substr(0, sp));
+    if (!ip) return std::nullopt;
+    Event e;
+    e.event_time_ms = now_ms;
+    e.ts_iso = evtime::to_iso(now_ms);
+    e.source = source;
+    e.type = "http_oversized";
+    e.src_ip = *ip;
+    e.severity = 3;
+    e.detail = "log line of " + std::to_string(line.size()) + " bytes, not inspected";
+    return e;
 }
 
 // `fallback_ms` is used when the line has no parseable time.

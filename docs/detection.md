@@ -183,11 +183,12 @@ Some event types come from a single packet with no handshake, so their
 source address can be forged: `port_scan`, `icmp_seen`,
 `rate_limit_exceeded` and `xdp_drop`. A rule is *spoofable* when it relies
 only on those (set `spoofable: true|false` in `rules.yaml` to override; a
-sequence rule is spoofable only if every step is). `SCAN_THEN_BRUTE` is
-not, because its `ssh_failed` step needs a completed TCP connection.
+sequence rule is spoofable if any step is). `SCAN_THEN_BRUTE` is: its scan
+can be forged "from" an admin, whose next password typo would complete the
+sequence.
 
-In the shipped `rules.yaml`, `PORT_SCAN` and `ICMP_SWEEP` are
-`action: alert`: they never block. If you set `action: block` on a
+In the shipped `rules.yaml`, `PORT_SCAN`, `ICMP_SWEEP` and
+`SCAN_THEN_BRUTE` are `action: alert`: they never block. If you set `action: block` on a
 spoofable rule anyway, BanGuard handles it as below.
 
 `PlaybookRunner` passes every automatic block through `BanGuard`
@@ -285,6 +286,10 @@ that (`http_classifier.h`):
   different 404 paths per minute), `HTTP_FLOOD` (300+ requests in 10 s
   from one source) and `HTTP_FLOOD_DISTRIBUTED` (300+ requests to one path
   in 10 s, from any number of sources).
+- `http_oversized`: a log line over 256 KB, which isn't inspected. Rule
+  `HTTP_OVERSIZED` alerts. Shorter lines are inspected in full, fields
+  and arguments included, however much nginx's `\xHH` escaping lengthens
+  them.
 - `http_anomaly`: points for double encoding, overlong UTF-8, NUL, unusual
   methods, no User-Agent and the like; `HTTP_ANOMALY` alerts at 15 per
   source per minute.

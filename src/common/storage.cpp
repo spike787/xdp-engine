@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "storage.h"
+
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 #include <stdexcept>
@@ -62,10 +64,13 @@ int64_t parse_bound_ms(const std::string& s, bool upper) {
 }  // namespace
 
 Storage::Storage(const std::string& db_path, std::size_t queue_limit) : queue_limit_(queue_limit) {
+    const auto slash = db_path.rfind('/');
+    dir_ = slash == std::string::npos ? "." : db_path.substr(0, slash == 0 ? 1 : slash);
     open_db(db_path, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
     exec_schema();
     migrate();
     prepare_statements();
+    check_free_space();
 }
 
 Storage::Storage(const std::string& db_path, ReadOnly) : queue_limit_(kDefaultQueueLimit) {
@@ -286,6 +291,10 @@ Storage::~Storage() {
 }
 
 void Storage::enqueue(QueuedRow row) {
+    if (low_disk_.load(std::memory_order_relaxed) && !std::holds_alternative<ActionRecord>(row)) {
+        skipped_.fetch_add(1);
+        return;
+    }
     {
         std::lock_guard<std::mutex> l(q_mutex_);
         if (queue_.size() >= queue_limit_) {
@@ -310,6 +319,7 @@ void Storage::writer_loop() {
     // First prune a minute after start, then once a minute. Retention is by
     // event time, so rows older than the policy go on the next prune.
     int64_t last_prune = evtime::now_ms();
+    int64_t last_space_check = 0;
     std::vector<QueuedRow> batch;
     batch.reserve(kBatch);
     for (;;) {
@@ -339,6 +349,10 @@ void Storage::writer_loop() {
                 last_prune = now;
                 prune_locked(now);
             }
+        }
+        if (now - last_space_check >= 10000) {
+            last_space_check = now;
+            check_free_space();
         }
         {
             std::lock_guard<std::mutex> l(q_mutex_);
@@ -423,7 +437,64 @@ long long Storage::prune_locked(int64_t now_ms) {
         now_ms - retention_.decisions_ms, now_ms / 1000, true);
     // Offense counts reset after 7 days anyway (get_offense_count).
     run("DELETE FROM offenders WHERE last_offense < ?", now_ms / 1000 - 7 * 24 * 3600);
+    return deleted + trim_to_size_locked();
+}
+
+// Bytes of data in the file: pages in use (freed pages are reused, so the
+// file itself stops growing once rows are deleted).
+static int64_t used_bytes(sqlite3* db) {
+    auto pragma = [&](const char* sql) {
+        int64_t v = 0;
+        sqlite3_stmt* st = nullptr;
+        if (sqlite3_prepare_v2(db, sql, -1, &st, nullptr) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW) {
+            v = sqlite3_column_int64(st, 0);
+        }
+        sqlite3_finalize(st);
+        return v;
+    };
+    return (pragma("PRAGMA page_count") - pragma("PRAGMA freelist_count")) * pragma("PRAGMA page_size");
+}
+
+long long Storage::trim_to_size_locked() {
+    sqlite3* db = db_.get();
+    if (retention_.max_bytes <= 0 || used_bytes(db) <= retention_.max_bytes) return 0;
+    // Down to 90%, oldest first: events, then actions, then alerts.
+    const int64_t target = retention_.max_bytes / 10 * 9;
+    long long deleted = 0;
+    for (const char* table : {"events", "actions", "alerts"}) {
+        const std::string sql = std::string("DELETE FROM ") + table + " WHERE id IN (SELECT id FROM " + table +
+                                " ORDER BY id LIMIT 5000)";
+        while (used_bytes(db) > target) {
+            if (sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr) != SQLITE_OK) break;
+            const int n = sqlite3_changes(db);
+            if (n == 0) break;
+            deleted += n;
+        }
+        if (used_bytes(db) <= target) break;
+    }
+    xlog::warn("STORAGE", "database over its size limit (" + std::to_string(retention_.max_bytes >> 20) +
+                              " MB): removed the " + std::to_string(deleted) + " oldest history rows");
     return deleted;
+}
+
+void Storage::check_free_space() {
+    struct statvfs fs{};
+    if (dir_.empty() || statvfs(dir_.c_str(), &fs) != 0) return;
+    const int64_t free_bytes = static_cast<int64_t>(fs.f_bavail) * static_cast<int64_t>(fs.f_frsize);
+    int64_t min_free = 0;
+    {
+        std::lock_guard<std::mutex> l(db_mutex_);
+        min_free = retention_.min_free_bytes;
+    }
+    const bool low = free_bytes < min_free;
+    if (low != low_disk_.exchange(low)) {
+        if (low) {
+            xlog::warn("STORAGE", "only " + std::to_string(free_bytes >> 20) + " MB free next to the database: " +
+                                      "not storing events or alerts until there is more (decisions still stored)");
+        } else {
+            xlog::info("STORAGE", "free space is back; storing events and alerts again");
+        }
+    }
 }
 
 void Storage::insert_event(const Event& e) { enqueue(e); }
@@ -690,7 +761,7 @@ void Storage::generate_report(const std::string& path) {
     out << "\n";
 }
 
-void Storage::insert_decision(const Decision& d) {
+bool Storage::insert_decision(const Decision& d) {
     std::lock_guard<std::mutex> lock(db_mutex_);
     sqlite3_reset(insert_decision_stmt_.get());
     sqlite3_bind_text(insert_decision_stmt_.get(), 1, d.ip.c_str(), -1, SQLITE_STATIC);
@@ -701,9 +772,10 @@ void Storage::insert_decision(const Decision& d) {
     sqlite3_bind_int(insert_decision_stmt_.get(), 6, d.ttl_seconds);
     sqlite3_bind_text(insert_decision_stmt_.get(), 7, d.host.c_str(), -1, SQLITE_STATIC);
     sqlite3_bind_int64(insert_decision_stmt_.get(), 8, evtime::now_ms());
-    if (sqlite3_step(insert_decision_stmt_.get()) != SQLITE_DONE) {
-        xlog::error("STORAGE", std::string("decision insert failed: ") + sqlite3_errmsg(db_.get()));
-    }
+    const bool ok = sqlite3_step(insert_decision_stmt_.get()) == SQLITE_DONE;
+    if (!ok) xlog::error("STORAGE", std::string("decision insert failed: ") + sqlite3_errmsg(db_.get()));
+    sqlite3_reset(insert_decision_stmt_.get());
+    return ok;
 }
 
 std::vector<Decision> Storage::get_active_decisions() {
