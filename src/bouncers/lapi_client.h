@@ -14,6 +14,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -134,13 +135,23 @@ private:
     curl_slist* headers_ = nullptr;
 };
 
+// The narrowest decisions a bouncer accepts (addr_prefix.h kMinPrefix4/6
+// by default; --min-prefix4/--min-prefix6). Wider ones are refused, so a
+// bad or forged decision such as 0.0.0.0/1 can't cut the host off.
+struct PrefixLimits {
+    unsigned v4 = addrpfx::kMinPrefix4;
+    unsigned v6 = addrpfx::kMinPrefix6;
+};
+
 // GET /decisions' JSON -> what to block now: canonical address or range
 // (addr_prefix.h) -> expiry (Unix seconds, 0 = permanent), IPv4 and IPv6
-// alike. Entries that aren't an address or range are skipped. The same
-// address twice: the later expiry, or permanent, wins. False with `error`
-// set if the body isn't the expected JSON.
+// alike. Entries that aren't an address or range are skipped; wider than
+// `limits` go to `refused` instead. The same address twice: the later
+// expiry, or permanent, wins. False with `error` set if the body isn't the
+// expected JSON.
 inline bool parse_decisions(const std::string& body, std::unordered_map<std::string, long long>& out,
-                            std::string& error) {
+                            std::string& error, PrefixLimits limits = {},
+                            std::vector<std::string>* refused = nullptr) {
     try {
         auto arr = nlohmann::json::parse(body);
         if (!arr.is_array()) {
@@ -152,6 +163,10 @@ inline bool parse_decisions(const std::string& body, std::unordered_map<std::str
             if (!d.is_object()) continue;
             auto canon = addrpfx::canonical(d.value("ip", ""));
             if (!canon) continue;
+            if (addrpfx::broader_than(*addrpfx::parse(*canon), limits.v4, limits.v6)) {
+                if (refused) refused->push_back(*canon);
+                continue;
+            }
             long long exp = d.value("expires_at_unix", 0LL);
             auto it = parsed.find(*canon);
             if (it == parsed.end()) parsed[*canon] = exp;
@@ -167,7 +182,16 @@ inline bool parse_decisions(const std::string& body, std::unordered_map<std::str
 
 // Fetches and parses GET /decisions. False on any network, auth or parse
 // failure: the caller then keeps what it enforces (fail static).
-inline bool fetch_decisions(LapiClient& lapi, std::unordered_map<std::string, long long>& out, std::string& error) {
+inline bool fetch_decisions(LapiClient& lapi, std::unordered_map<std::string, long long>& out, std::string& error,
+                            PrefixLimits limits = {}, std::vector<std::string>* refused = nullptr) {
     std::string body;
-    return lapi.get_decisions(body, error) && parse_decisions(body, out, error);
+    return lapi.get_decisions(body, error) && parse_decisions(body, out, error, limits, refused);
+}
+
+// --min-prefix4 / --min-prefix6: a whole number up to 32 / 128.
+inline std::optional<unsigned> parse_prefix_limit(const std::string& s, unsigned max) {
+    if (s.empty() || s.size() > 3 || s.find_first_not_of("0123456789") != std::string::npos) return std::nullopt;
+    const unsigned v = static_cast<unsigned>(std::stoul(s));
+    if (v > max) return std::nullopt;
+    return v;
 }

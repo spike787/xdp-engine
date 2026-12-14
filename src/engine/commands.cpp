@@ -19,8 +19,19 @@
 
 CommandHandler::Next CommandHandler::handle(const std::string& line, const Reply& out, From from) {
     std::istringstream iss{line};
-    std::string cmd, arg, arg2;
-    iss >> cmd >> arg >> arg2;
+    std::string cmd, arg, arg2, arg3;
+    iss >> cmd >> arg >> arg2 >> arg3;
+    // A trailing "force" confirms an allow or block wider than a /16
+    // (IPv4) or /32 (IPv6): `allow 10.0.0.0/8 force`.
+    const bool force = arg2 == "force" || arg3 == "force";
+    if (arg2 == "force") arg2.clear();
+    auto too_wide = [&](const std::string& what) {
+        auto k = addrpfx::parse(arg);
+        if (!k || force || !addrpfx::broader_than(*k)) return false;
+        out(what + " " + *addrpfx::canonical(arg) + " covers more than a /" + std::to_string(addrpfx::kMinPrefix4) +
+            " (IPv4) or /" + std::to_string(addrpfx::kMinPrefix6) + " (IPv6); add \"force\" if you mean it");
+        return true;
+    };
 
     if (cmd == "shutdown") {
         running_ = false;
@@ -33,7 +44,8 @@ CommandHandler::Next CommandHandler::handle(const std::string& line, const Reply
         }
         out("the engine keeps running; to stop it: engine-cli shutdown");
     } else if (cmd == "help") {
-        out("mode [detect|enforce], block ADDR [SECONDS], unblock ADDR, allow ADDR, unallow ADDR, list, stats, "
+        out("mode [detect|enforce], block ADDR [SECONDS] [force], unblock ADDR, allow ADDR [force], unallow ADDR, "
+            "list, stats, "
             "alerts, approve ID, deny ID, export [events|alerts|all] [PREFIX], shutdown");
     } else if (cmd == "mode") {
         if (arg == "enforce") set_mode(true, out);
@@ -46,6 +58,7 @@ CommandHandler::Next CommandHandler::handle(const std::string& line, const Reply
         set_mode(false, out);
     } else if (cmd == "allow") {
         if (!addrpfx::parse(arg)) out("invalid address or range (e.g. 1.2.3.4, 10.0.0.0/8, 2001:db8::/48)");
+        else if (too_wide("allowing")) return Next::Continue;
         else if (blocklist_.allow_entry(arg)) out("allowed " + *addrpfx::canonical(arg));
         else out("failed to allow " + arg);
     } else if (cmd == "unallow") {
@@ -64,6 +77,7 @@ CommandHandler::Next CommandHandler::handle(const std::string& line, const Reply
         if (!addrpfx::parse(arg)) {
             out("invalid address or range (e.g. 1.2.3.4, 10.0.0.0/24, 2001:db8::1, 2001:db8::/64)");
         } else if (cmd == "block") {
+            if (too_wide("blocking")) return Next::Continue;
             try {
                 int seconds = arg2.empty() ? 600 : std::stoi(arg2);
                 out(blocklist_.block(arg, "manual", std::chrono::seconds(seconds), false, true) ? "ok"

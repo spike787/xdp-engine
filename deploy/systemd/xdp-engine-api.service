@@ -6,8 +6,10 @@ After=network.target
 
 [Service]
 Type=simple
-User=xdp-engine
-Group=xdp-engine
+User=xdp-engine-api
+Group=xdp-engine-api
+# reads the engine's database; it can't write it
+SupplementaryGroups=xdp-engine-data
 EnvironmentFile=/etc/xdp-engine/xdp-engine.env
 WorkingDirectory=/var/lib/xdp-engine
 ExecStart=/opt/xdp-engine/local-api /var/lib/xdp-engine/engine.db ${LOCAL_API_PORT}
@@ -18,7 +20,6 @@ CapabilityBoundingSet=
 AmbientCapabilities=
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/var/lib/xdp-engine
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

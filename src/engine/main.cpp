@@ -17,6 +17,8 @@
 //   check_config.cpp   --check-config
 #include <signal.h>
 #include <sys/stat.h>
+#include <dirent.h>
+#include <fcntl.h>
 #include <unistd.h>
 
 #include <filesystem>
@@ -153,6 +155,36 @@ bool drop_privileges(const Options& o, const PreflightResult& pre) {
     if (auto e = privdrop::drop_to(*pre.drop_target, {CAP_DAC_READ_SEARCH}, "[engine]"); !e.empty()) {
         std::cerr << "FAIL: could not switch to user " << o.run_as << ": " << e << "\n";
         return false;
+    }
+    // CAP_DAC_READ_SEARCH lets the engine read any file. Keep it only if the
+    // user can't read a log without it (each log, and its folder, which is
+    // listed to follow rotation).
+    std::vector<std::string> unreadable;
+    const bool dropped = capdrop::drop_if_not_needed(CAP_DAC_READ_SEARCH, [&] {
+        for (const std::string& p : {o.auth_log, o.access_log, o.dns_log}) {
+            if (p.empty() || p == "journald") continue;
+            const auto slash = p.rfind('/');
+            const std::string dir = slash == std::string::npos ? "." : p.substr(0, slash == 0 ? 1 : slash);
+            const int fd = open(p.c_str(), O_RDONLY | O_CLOEXEC);
+            const bool file_ok = fd >= 0 || errno == ENOENT;
+            if (fd >= 0) close(fd);
+            DIR* d = opendir(dir.c_str());
+            if (d) closedir(d);
+            if (!file_ok || !d) unreadable.push_back(p);
+        }
+        return unreadable.empty();
+    });
+    if (dropped) {
+        log_info("all logs readable as " + o.run_as + ": no capabilities kept");
+    } else {
+        std::string list;
+        for (const auto& p : unreadable) list += (list.empty() ? "" : ", ") + p;
+        log_warn("keeping CAP_DAC_READ_SEARCH (read any file) to read " + list + "; give user " + o.run_as +
+                 " read access (group adm, or an ACL) and it is dropped at the next start");
+    }
+    if (o.auth_log == "journald" && !privdrop::in_any_group({"systemd-journal", "adm", "wheel"})) {
+        log_warn("user " + o.run_as + " is in none of systemd-journal, adm, wheel: journalctl will not show sshd's "
+                 "entries (sudo usermod -aG systemd-journal " + o.run_as + ")");
     }
     return true;
 }

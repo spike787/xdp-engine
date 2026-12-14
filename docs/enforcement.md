@@ -33,7 +33,7 @@ expiry with it.
 ```bash
 sudo ./build/bouncer-xdp wlp8s0
 sudo ./build/bouncer-xdp wlp8s0 --lapi-url http://127.0.0.1:8088 --lapi-token your-secret --poll-interval 2
-sudo ./build/bouncer-xdp wlp8s0 --user xdp-engine
+sudo ./build/bouncer-xdp wlp8s0 --user xdp-engine-bouncer
 ```
 
 It pins every map and the XDP link under `/sys/fs/bpf/xdp_engine/`, so
@@ -72,7 +72,7 @@ sudo ./build/bouncer-xdp cleanup wlp8s0
 ```bash
 sudo ./build/bouncer-nft
 sudo ./build/bouncer-nft --iface wlp8s0
-sudo ./build/bouncer-nft --user xdp-engine
+sudo ./build/bouncer-nft --user xdp-engine-bouncer
 ```
 
 It owns `table inet xdp_engine`: two range-capable sets, `blocked_ips`
@@ -106,6 +106,7 @@ sudo ./build/bouncer-nft cleanup
 | `--lapi-insecure-skip-verify` | `LAPI_TLS_INSECURE_SKIP_VERIFY=1` | don't check the server certificate (lab only) |
 | `--user NAME` | | switch to this user after setup |
 | `--state-entries N` | | bouncer-xdp only: sources each XDP detector tracks (see above) |
+| `--min-prefix4 N` / `--min-prefix6 N` | | refuse decisions wider than /N (defaults 16 and 32), so a bad decision can't cut the host off |
 
 See [Local API](local-api.md#tls-and-mtls-adr-0012) for the server side
 of TLS.
@@ -115,8 +116,9 @@ static"): they neither drop them all nor block everyone.
 
 ## Privileges
 
-Installed with `install.sh`, every program runs as the `xdp-engine` user
-([ADR-0015](adr/0015-service-user.md)). A program given `--user` does its
+Installed with `install.sh`, each program runs as its own user
+([ADR-0015](adr/0015-service-user.md)): the engine as `xdp-engine`,
+local-api as `xdp-engine-api`, the bouncers as `xdp-engine-bouncer`. A program given `--user` does its
 privileged setup as root, then switches user permanently, keeps only the
 capabilities below, and sets `NO_NEW_PRIVS`. Every program, with or
 without `--user`, then installs a seccomp filter that refuses system calls
@@ -125,10 +127,10 @@ it never needs (mount, ptrace, namespaces, modules, the clock and others;
 
 | Program | Root for | Keeps afterwards |
 |---|---|---|
-| `local-api` | nothing; started as `xdp-engine` | nothing |
+| `local-api` | nothing; started as `xdp-engine-api` | nothing |
 | `bouncer-xdp` | loading and attaching XDP, pinning | nothing |
 | `bouncer-nft` | nothing beyond switching user | `CAP_NET_ADMIN`, passed to the `nft` it runs |
-| `engine` | opening the pinned maps, creating the control socket, handing its database to the user | `CAP_DAC_READ_SEARCH`, to read root-only logs |
+| `engine` | opening the pinned maps, creating the control socket, handing its database to the user | nothing, or `CAP_DAC_READ_SEARCH` if a log is root-only |
 | `cleanup` subcommands | detaching, unpinning, removing the table | run as root, once |
 
 Without `--user` (running from a source checkout with `sudo`, as the demo
@@ -147,14 +149,14 @@ sudo systemctl enable --now xdp-engine-api xdp-engine-bouncer xdp-engine
 | Path | Contents | Owner |
 |---|---|---|
 | `/opt/xdp-engine/` | programs, and `config/` (rules, playbooks, parsers) copied from the source folder | root, read-only to others |
-| `/var/lib/xdp-engine/` | `engine.db`, read positions (`state/`) | `xdp-engine`, group-readable |
+| `/var/lib/xdp-engine/` | `engine.db`, read positions (`state/`), `exports/` | `xdp-engine`, readable by group `xdp-engine-data` |
 | `/etc/xdp-engine/xdp-engine.env` | `IFACE`, `LOCAL_API_TOKEN`, `LOCAL_API_BOUNCER_TOKEN`, `LOCAL_API_URL`, `LOCAL_API_PORT`, `ENGINE_ARGS`, `BOUNCER_ARGS` | root, readable by group `xdp-engine` |
 | `/etc/systemd/system/xdp-engine*.service` | the units, from `deploy/systemd/` | root |
 
 `install.sh` builds as the user who ran `sudo`, never as root. It writes
-the settings file only once, with a random token, and adds you to the
-`xdp-engine` group: after logging out and back in, `engine-cli` works
-without `sudo`. Running it again upgrades programs and units and keeps
+the settings file only once, with random tokens, and adds you to the
+`xdp-engine` and `xdp-engine-data` groups: after logging out and back in,
+`engine-cli` works without `sudo`. Running it again upgrades programs and units and keeps
 settings and data. It installs `config/` from the source folder each
 time, so make detection changes there and re-run it.
 

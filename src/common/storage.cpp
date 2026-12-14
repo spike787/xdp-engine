@@ -99,6 +99,13 @@ void Storage::open_db(const std::string& db_path, int flags) {
     }
     char name[256] = {};
     host_ = gethostname(name, sizeof name - 1) == 0 && name[0] ? name : "local";
+    if (!(flags & SQLITE_OPEN_READONLY)) {
+        // Keep the -wal and -shm files when the engine closes the database.
+        // local-api runs as another user with read access only, and SQLite
+        // can only read a WAL database without write access if they exist.
+        int persist = 1;
+        sqlite3_file_control(db_.get(), "main", SQLITE_FCNTL_PERSIST_WAL, &persist);
+    }
 }
 
 void Storage::prepare_statements() {

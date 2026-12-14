@@ -46,20 +46,33 @@ probes may use `perf_event_open`).
 
 | Program | Setup as root | Keeps afterwards |
 |---|---|---|
-| `local-api` | none: started as `xdp-engine` by systemd | nothing |
-| `bouncer-xdp` | load and attach XDP, pin maps | nothing |
-| `bouncer-nft` | none beyond switching user | `CAP_NET_ADMIN` (ambient, for the `nft` it runs) |
-| `engine` | open the pinned maps, create the control socket, hand its database and state folder to the user | `CAP_DAC_READ_SEARCH` |
+| Program | User | Setup as root | Keeps afterwards |
+|---|---|---|---|
+| `local-api` | `xdp-engine-api` (+ group `xdp-engine-data`) | none: started as its user by systemd | nothing |
+| `bouncer-xdp` | `xdp-engine-bouncer` | load and attach XDP, pin maps | nothing |
+| `bouncer-nft` | `xdp-engine-bouncer` | none beyond switching user | `CAP_NET_ADMIN` (ambient, for the `nft` it runs) |
+| `engine` | `xdp-engine` (primary group `xdp-engine-data`) | open the pinned maps, create the control socket, hand its database and state folder to the user | `CAP_DAC_READ_SEARCH`, only if needed |
 
-The engine keeps `CAP_DAC_READ_SEARCH` because auth and web logs are
-usually readable by root only (`/var/log/secure` is `0600` on Fedora) and
-are reopened on rotation. The capability lets it read them, and any
-other file, without being able to change anything.
+One user per program, so that taking over one doesn't give the others'
+powers. In particular `local-api`, which parses HTTP from the network,
+can only read the database: the folder is `2750 xdp-engine:xdp-engine-data`
+and the files `0640`. SQLite can read a WAL database without write access
+only while its `-wal` and `-shm` files exist, so the engine keeps them
+when it closes the database (`SQLITE_FCNTL_PERSIST_WAL`).
+
+The engine starts with `CAP_DAC_READ_SEARCH`, then tries each log and its
+folder without it. If all can be read, it gives the capability up for
+good; if not, it keeps it and names the logs that need it.
+`/var/log/secure` is `0600 root` on Fedora with rsyslog; with journald the
+service user reads the journal through group `systemd-journal`, which
+`install.sh` adds it to (and `adm`, which owns `auth.log` and nginx logs
+on Debian and Ubuntu).
 
 **Control socket.** `/run/xdp_engine.sock` is owned by root and group
 `xdp-engine`, mode `0660`, when that group exists (otherwise `0600` as
-before). The engine also checks the peer's credentials: root, its own
-user, or a member of the group. `engine-cli` explains whether the engine
+before). The engine also checks the peer's credentials: root, or a member
+of the group. Not its own user: no service user is in the group, so a
+broken-into service can't send commands. `engine-cli` explains whether the engine
 isn't running or the caller lacks access.
 
 **Services** (`deploy/systemd/`): `xdp-engine-api`, `xdp-engine-bouncer`,
@@ -70,11 +83,13 @@ options that don't interfere with BPF. Settings live in
 `/etc/xdp-engine/xdp-engine.env`.
 
 **Installer** (`install.sh`): builds as the user who ran `sudo`, never as
-root; creates the `xdp-engine` user and group; installs the programs
-root-owned under `/opt/xdp-engine`, data under `/var/lib/xdp-engine`
-(owned by `xdp-engine`) and settings readable only by root and the group;
-writes the settings file once, with a random Local API token; and adds the
-invoking user to the group.
+root; creates the three users and the groups `xdp-engine` (people) and
+`xdp-engine-data` (may read the database), and takes the engine's user out
+of `xdp-engine` on upgrade; installs the programs root-owned under
+`/opt/xdp-engine`, data under `/var/lib/xdp-engine` (owned by
+`xdp-engine`, readable by `xdp-engine-data`) and settings readable only by
+root and `xdp-engine`; writes the settings file once, with random tokens;
+and adds the invoking user to both groups.
 
 **Start-up order.** The engine waits up to 20 s for `bouncer-xdp`'s pinned
 link (pinned last, after every map, so its presence means "ready") and
@@ -85,10 +100,10 @@ interface.
 ## Consequences
 
 - Membership of `xdp-engine` is control of the engine: members can block,
-  unblock, allow and switch modes. Treat it as an admin group.
-- `CAP_DAC_READ_SEARCH` is broad for reading. The alternative, adding the
-  service user to log-owning groups, doesn't work where logs are
-  root-only.
+  unblock, allow and switch modes. Treat it as an admin group, for people
+  only.
+- `CAP_DAC_READ_SEARCH`, where still kept, is broad for reading. Groups
+  are used first; the capability only covers logs that are root-only.
 - The engine's database must be in a folder the service user can write
   (SQLite creates `-wal` and `-shm` files next to it); the engine refuses
   `--user` with a `--db` it couldn't keep writing.

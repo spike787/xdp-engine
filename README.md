@@ -241,17 +241,25 @@ sudo systemctl enable --now xdp-engine-api xdp-engine-bouncer xdp-engine
 `/opt/xdp-engine` (with `config/` as `/opt/xdp-engine/config`), keeps data
 in `/var/lib/xdp-engine` and settings in
 `/etc/xdp-engine/xdp-engine.env` (interface, engine options such as
-`--enforce`, a random Local API token). It creates an `xdp-engine` user and
-group and adds you to the group, so after logging out and back in
-`engine-cli` works without `sudo`.
+`--enforce`, a random Local API token).
 
-Nothing stays root. `local-api` runs as `xdp-engine` from the start.
-`bouncer-xdp` and `engine` start as root only to load the XDP program and
-open its maps, then switch to `xdp-engine` (`--user xdp-engine`) with no
-capabilities, except that `engine` keeps `CAP_DAC_READ_SEARCH` to read
-root-only logs. `xdp-engine-nft` is the nftables alternative to
-`xdp-engine-bouncer`; it keeps only `CAP_NET_ADMIN`. The unit files are in
-`deploy/systemd/`.
+Each service has its own user, and none stays root:
+
+| Service | User | Can |
+|---|---|---|
+| `xdp-engine` (the engine) | `xdp-engine` | write the database; root only at start, to open the XDP maps |
+| `xdp-engine-api` (local-api, dashboard) | `xdp-engine-api` | read the database (group `xdp-engine-data`), nothing else |
+| `xdp-engine-bouncer` / `xdp-engine-nft` | `xdp-engine-bouncer` | update the block list it enforces; root only at start, to load XDP |
+
+Group `xdp-engine` is for people: members may use `engine-cli` and read
+the settings file. No service user is in it, so a service that is broken
+into can't command the firewall. `install.sh` adds you to it and to
+`xdp-engine-data` (to read exports); log out and back in, and `engine-cli`
+works without `sudo`. The engine keeps `CAP_DAC_READ_SEARCH` (read any
+file) only if it can't read a log otherwise, and says so at start;
+`install.sh` adds it to the `systemd-journal` and `adm` groups so it
+usually needn't. `xdp-engine-nft` keeps `CAP_NET_ADMIN`. The unit files
+are in `deploy/systemd/`.
 
 The engine starts in alert-only mode. To block, add `--enforce` to
 `ENGINE_ARGS` in the settings file and run `sudo systemctl restart
@@ -276,7 +284,7 @@ there.
 | `mode` | Print the current operating mode |
 | `block <ADDR> [TTL]` | Record a block decision (address or range, IPv4 or IPv6), default TTL 600 s; refused if it overlaps the allowlist |
 | `unblock <ADDR>` | Record an unblock decision |
-| `allow <ADDR>` / `unallow <ADDR>` | Add/remove an address or range on the kernel allowlist |
+| `allow <ADDR>` / `unallow <ADDR>` | Add/remove an address or range on the kernel allowlist. A range wider than a /16 (IPv4) or /32 (IPv6) needs `force` at the end, for `allow` and `block` alike |
 | `list` | Show every active decision, `[pending]` or `[enforced]` |
 | `stats` | Packet counters: dropped, passed, TCP/UDP/ICMP |
 | `alerts` | The 10 most recent alerts |

@@ -40,6 +40,8 @@ inline constexpr unsigned kNativeArch = AUDIT_ARCH_AARCH64;
 inline constexpr unsigned kNativeArch = 0;  // unknown: no filter
 #endif
 
+static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "the clone flag check reads the low word first");
+
 // The refused calls. #ifdef because not every architecture has every one
 // (aarch64 has no iopl, ioperm or uselib).
 inline std::vector<int> denied() {
@@ -167,14 +169,45 @@ inline std::vector<int> denied() {
 #ifdef __NR_lookup_dcookie
         __NR_lookup_dcookie,
 #endif
+#ifdef __NR_kcmp
+        __NR_kcmp,
+#endif
+#ifdef __NR_io_uring_setup
+        __NR_io_uring_setup,
+#endif
+#ifdef __NR_io_uring_enter
+        __NR_io_uring_enter,
+#endif
+#ifdef __NR_io_uring_register
+        __NR_io_uring_register,
+#endif
     };
 }
 
+// clone() flags that create namespaces. clone() is how threads and child
+// processes are made, so it can't be refused outright; these flags are.
+inline constexpr unsigned kNamespaceCloneFlags = 0x00020000u    // CLONE_NEWNS
+                                                 | 0x02000000u  // CLONE_NEWCGROUP
+                                                 | 0x04000000u  // CLONE_NEWUTS
+                                                 | 0x08000000u  // CLONE_NEWIPC
+                                                 | 0x10000000u  // CLONE_NEWUSER
+                                                 | 0x20000000u  // CLONE_NEWPID
+                                                 | 0x40000000u; // CLONE_NEWNET
+
 // Sets no_new_privs (seccomp needs it without CAP_SYS_ADMIN) and installs
 // the filter on every thread of the process. Returns "" or what failed.
-inline std::string install() {
+// `allow_bpf`: the engine and the bouncers update BPF maps for their whole
+// life; local-api never touches BPF, so it refuses bpf() too.
+//
+// Besides the list above: clone() with any namespace flag is refused, and
+// clone3() answers ENOSYS (its flags sit in memory a filter can't read), so
+// glibc falls back to clone() for threads and child processes.
+inline std::string install(bool allow_bpf = true) {
     if (kNativeArch == 0) return "no system call filter for this architecture";
-    const std::vector<int> nrs = denied();
+    std::vector<int> nrs = denied();
+#ifdef __NR_bpf
+    if (!allow_bpf) nrs.push_back(__NR_bpf);
+#endif
 
     std::vector<sock_filter> prog;
     auto stmt = [&](unsigned short code, unsigned k) { prog.push_back(BPF_STMT(code, k)); };
@@ -196,14 +229,29 @@ inline std::string install() {
     jump(BPF_JMP | BPF_JGE | BPF_K, 0x40000000u, 0, 1);
     stmt(BPF_RET | BPF_K, kill);
 #endif
-    // One "equal: go to the EPERM return" per call. That return sits right
-    // after the ALLOW at the end, so the i-th of n tests jumps n - i over
-    // the remaining tests and the ALLOW.
-    for (std::size_t i = 0; i < nrs.size(); i++) {
-        jump(BPF_JMP | BPF_JEQ | BPF_K, static_cast<unsigned>(nrs[i]), static_cast<unsigned char>(nrs.size() - i), 0);
+    const unsigned eperm = SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA);
+#ifdef __NR_clone3
+    jump(BPF_JMP | BPF_JEQ | BPF_K, __NR_clone3, 0, 1);
+    stmt(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (ENOSYS & SECCOMP_RET_DATA));
+#endif
+    // Then, with n calls in the list:
+    //   test i (0..n-1): equal -> the EPERM return, n + 1 - i ahead
+    //   clone?           yes -> the flag check, 2 ahead
+    //   ALLOW
+    //   EPERM
+    //   load clone's flags (low 32 bits of the first argument)
+    //   any namespace flag? -> EPERM : ALLOW
+    const std::size_t n = nrs.size();
+    for (std::size_t i = 0; i < n; i++) {
+        jump(BPF_JMP | BPF_JEQ | BPF_K, static_cast<unsigned>(nrs[i]), static_cast<unsigned char>(n + 1 - i), 0);
     }
+    jump(BPF_JMP | BPF_JEQ | BPF_K, __NR_clone, 2, 0);
     stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
-    stmt(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA));
+    stmt(BPF_RET | BPF_K, eperm);
+    stmt(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args));  // little-endian: the low word
+    jump(BPF_JMP | BPF_JSET | BPF_K, kNamespaceCloneFlags, 0, 1);
+    stmt(BPF_RET | BPF_K, eperm);
+    stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
 
     sock_fprog fprog{static_cast<unsigned short>(prog.size()), prog.data()};
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) return std::string("PR_SET_NO_NEW_PRIVS: ") + std::strerror(errno);

@@ -1,7 +1,7 @@
 # ADR 0006: Capability drop instead of root
 
 ## Status
-Accepted. Completed by [ADR-0015](0015-service-user.md): after dropping capabilities each program now also switches to the `xdp-engine` user (`--user`), and the manual non-root recipe below is replaced by the systemd units and `install.sh`.
+Accepted. Completed by [ADR-0015](0015-service-user.md): after dropping capabilities each program now also switches to its own service user (`--user`), and the manual non-root recipe below is replaced by the systemd units and `install.sh`. The `XDP_ENGINE_GROUP` option described below, which made the pinned maps group-writable, was removed: the engine opens the maps as root before switching user, so they stay root-only.
 
 ## Context
 

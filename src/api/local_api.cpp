@@ -458,7 +458,7 @@ int main(int argc, char** argv) {
                   << (bind_addr == "0.0.0.0" ? "127.0.0.1" : bind_addr) << ":" << port << "/ui/ (files in "
                   << dashboard_dir << ")" << std::endl;
     }
-    if (auto e = syscall_filter::install(); !e.empty()) {
+    if (auto e = syscall_filter::install(/*allow_bpf=*/false); !e.empty()) {
         std::cerr << "[local-api] warning: system call filter not installed: " << e << "\n";
     }
     std::error_code abs_ec;
