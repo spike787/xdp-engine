@@ -289,7 +289,13 @@ std::string RuleEngine::field_of(const Event& e, const std::string& name) {
 Alert RuleEngine::make_alert(const RuleDef& rule, const Event& e, int64_t t) const {
     Alert a;
     a.rule = rule.name;
-    a.src_ip = e.src_ip;
+    // A rule counted over everyone (global) or per target fires on the last
+    // event, whose source is one of many, often an innocent client: name
+    // no source rather than the wrong one.
+    a.src_ip = (rule.type == "threshold" && (rule.group_by == "global" || rule.group_by == "target" ||
+                                             rule.group_by == "user"))
+                   ? ""
+                   : e.src_ip;
     a.severity = rule.severity;
     if (!rule.mitre.empty()) {
         a.mitre = rule.mitre[0];

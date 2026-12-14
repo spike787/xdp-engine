@@ -55,6 +55,9 @@
   distinct: src_ip
   threshold: 10
   window_seconds: 600
+  # On a server facing the Internet this is background noise: once an
+  # hour is enough to know it's going on.
+  cooldown_seconds: 3600
   severity: high
   mitre: T1110.004
   action: alert

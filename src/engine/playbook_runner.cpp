@@ -116,6 +116,17 @@ PlaybookRunner::PlaybookRunner(const std::string& yaml_path, const std::string& 
     }
 }
 
+bool PlaybookRunner::add_never_block(const std::string& text) {
+    std::lock_guard<std::mutex> lock(exec_mutex_);
+    auto k = addrpfx::parse(text);
+    if (!k) return false;
+    const std::string f = addrpfx::format(*k);
+    for (const auto& n : guard_.never_block()) {
+        if (n == f) return false;
+    }
+    return guard_.add_never_block(f);
+}
+
 void PlaybookRunner::adopt_config(const PlaybookRunner& fresh) {
     std::lock_guard<std::mutex> lock(exec_mutex_);
     playbooks_ = fresh.playbooks_;

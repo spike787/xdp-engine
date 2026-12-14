@@ -3,6 +3,7 @@
 // decoded request (http_classifier.h, libinjection).
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <cmath>
 #include <unistd.h>
 #include <fstream>
 #include <memory>
@@ -508,6 +509,33 @@ TEST(SurgeDetector, BusyServerRaisesTheBar) {
     for (int i = 0; i < 100; i++) EXPECT_FALSE(d.update(3000));  // a busy server's normal load
     EXPECT_FALSE(d.update(6000));                                 // 2x: still normal enough
     EXPECT_TRUE(d.update(20000));
+}
+
+// A flood that ramps up 2% a second, always under 4x the last few seconds,
+// used to carry "usual" up with it and never alert.
+TEST(SurgeDetector, SlowRampIsSeen) {
+    SurgeDetector d;
+    for (int i = 0; i < 60; i++) d.update(300);
+    double pps = 300;
+    int alerted_at = -1;
+    for (int i = 0; i < 600 && alerted_at < 0; i++) {
+        pps *= 1.02;
+        if (d.update(pps)) alerted_at = i;
+    }
+    EXPECT_GE(alerted_at, 0) << "never alerted; usual reached " << d.usual();
+    EXPECT_LT(pps, 300 * 12);
+}
+
+// A day's real rise, tenfold over six hours, is followed without alerts.
+TEST(SurgeDetector, DailyRiseIsNotASurge) {
+    SurgeDetector d;
+    double pps = 300;
+    for (int i = 0; i < 60; i++) d.update(pps);
+    const double step = std::pow(10.0, 1.0 / (6 * 3600));
+    for (int i = 0; i < 6 * 3600; i++) {
+        pps *= step;
+        ASSERT_FALSE(d.update(pps)) << "at " << pps << " pps, second " << i;
+    }
 }
 
 TEST(SurgeDetector, NothingDuringWarmup) {

@@ -68,6 +68,7 @@ it.
 |---|---|
 | `LOCAL_API_BIND` | Listen address. Default `127.0.0.1`. |
 | `LOCAL_API_TOKEN` | Bearer token. Required unless the bind address is loopback. |
+| `LOCAL_API_ALLOWED_HOSTS` | On loopback, requests must name `localhost`, `127.x.x.x` or `::1` in their `Host` header (DNS rebinding protection); this comma-separated list adds names, for a tunnel or proxy that keeps its own. |
 | `LOCAL_API_BOUNCER_TOKEN` | Optional token that can only read `/decisions` (for bouncers). Must differ from `LOCAL_API_TOKEN`. |
 | `LOCAL_API_DASHBOARD_DIR` | Where the dashboard's files are. Default: the first of `./dashboard`, `<program folder>/../dashboard` and `<program folder>/dashboard` (installed: `/opt/xdp-engine/dashboard`) that has `index.html`. Without one, `/ui/` isn't served. |
 

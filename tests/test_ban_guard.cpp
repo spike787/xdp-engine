@@ -523,3 +523,17 @@ TEST(PlaybookBanGuardTest, SimulatedRuleOnlyRecords) {
     ASSERT_FALSE(h.actions.empty());
     EXPECT_EQ(h.actions.back().action, "simulated");
 }
+
+// Local API on loopback refuses requests addressed to another name (DNS
+// rebinding from a browser on this machine).
+TEST(LocalApiHost, OnlyLocalNames) {
+    const std::vector<std::string> allowed = {"localhost", "127.0.0.1", "::1", "tunnel.example"};
+    for (const char* ok : {"", "localhost", "LOCALHOST:8088", "127.0.0.1:8088", "127.0.0.5", "[::1]:8088", "localhost.",
+                           "tunnel.example:9000"}) {
+        EXPECT_TRUE(host_header_allowed(ok, allowed)) << ok;
+    }
+    for (const char* bad : {"attacker.example", "attacker.example:8088", "127.0.0.1.attacker.example", "[2001:db8::1]",
+                            "localhost.attacker.example", "[::1"}) {
+        EXPECT_FALSE(host_header_allowed(bad, allowed)) << bad;
+    }
+}

@@ -35,6 +35,9 @@ public:
     // every automatic block (ban_guard.h). Populate never-block entries
     // before any thread calls execute().
     BanGuard& ban_guard() { return guard_; }
+    // Adds a never-block entry while alerts may be running (the guard is
+    // used under exec_mutex_). True if it wasn't there already.
+    bool add_never_block(const std::string& text);
 
     // rule name -> steps, as loaded (for the config cross-check).
     // Takes the playbooks, escalation ladders and address labels of

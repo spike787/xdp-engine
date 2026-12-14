@@ -164,8 +164,10 @@ if [[ ! -f $CONF/xdp-engine.env ]]; then
     iface=$(ip route show default 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')
     token=$(head -c 24 /dev/urandom | base64 | tr -d '/+=')
     bouncer_token=$(head -c 24 /dev/urandom | base64 | tr -d '/+=')
+    webhook_secret=$(head -c 24 /dev/urandom | base64 | tr -d '/+=')
     sed -e "s/^IFACE=.*/IFACE=${iface:-eth0}/" -e "s/^LOCAL_API_TOKEN=.*/LOCAL_API_TOKEN=$token/" \
         -e "s/^LOCAL_API_BOUNCER_TOKEN=.*/LOCAL_API_BOUNCER_TOKEN=$bouncer_token/" \
+        -e "s/^NOTIFY_WEBHOOK_SECRET=.*/NOTIFY_WEBHOOK_SECRET=$webhook_secret/" \
         deploy/xdp-engine.env >"$CONF/xdp-engine.env"
     echo "  wrote $CONF/xdp-engine.env (interface ${iface:-eth0}, new random tokens)"
 fi
