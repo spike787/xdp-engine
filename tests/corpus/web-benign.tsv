@@ -1,0 +1,56 @@
+# Ordinary requests sent through a real nginx by
+# tests/integration/real_services.sh, including ones that look like attacks
+# to a naive matcher. Each is sent once, from its own address; none may
+# raise an alert or a block.
+#
+/
+/index.html
+/robots.txt
+/favicon.ico
+/.well-known/acme-challenge/Yk3n2mQp9
+/wp-content/uploads/2026/01/photo.jpg
+/assets/app.4f9c2.js
+/assets/site.css?v=12
+/blog/2026/12/hello-world
+/products?page=2&sort=-date
+/products?id=12345
+/products?id=abc-def-123
+/products?ids=1,2,3,4
+/search?q=select+*+from+users+where+id+%3D+1
+/search?q=javascript%3A+the+good+parts
+/search?q=how+to+use+%3Cscript%3E+tags
+/search?q=C%3A%5CProgram+Files%5C
+/search?q=what+is+169.254.169.254
+/search?q=..%2F..%2Fetc%2Fpasswd+explained
+/search?q=caf%C3%A9+cr%C3%A8me
+/search?q=1%27+or+1%3D1
+/search?s=drop+table+tutorial
+/comments?comment=use+%60ls+-la%60+to+list+files
+/comments?message=hello%3B+world+%26+friends
+/profile?name=O%27Brien
+/profile?name=D%27Angelo&city=L%27Aquila
+/signup?email=a.b%2Btag%40example.com
+/login?next=/dev/dashboard
+/login?redirect=/account/settings
+/docs?path=/usr/share/doc
+/docs?path=docs/intro.md
+/files?file=report-2026.pdf
+/files?path=/var/www/uploads/a.png
+/books?next=/lib/books/42
+/go?url=https://example.com/page
+/go?url=http://localhost:3000/callback
+/tags?tags=rock+%26+roll
+/companies?co=AT%26T
+/menu?x=salt%3B+pepper
+/menu?x=fish+%26+chips%3B+cat+videos
+/api/items?filter=price%3E10&limit=50
+/api/v1/users/42?fields=name,email
+/jsonp?callback=jQuery123_456
+/events?time=10%3A30&tz=Asia%2FKolkata
+/track?utm_source=newsletter&utm_medium=email&utm_campaign=dec
+/view?metadata=true
+/calc?expr=2*(3%2B4)
+/shop	Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36
+/	Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)
+/	curl/8.5.0
+/status	Prometheus/2.53.0

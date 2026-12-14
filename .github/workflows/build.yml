@@ -86,6 +86,11 @@ jobs:
           ./build/fuzz-${t//_/-} -max_total_time=60 -max_len=100000 -timeout=5 \
             -artifact_prefix=build/fuzz-artifacts/ "fuzz/corpus/$t"
         done
+        # Long lines (up to the 256 KB cap and past it): libFuzzer grows
+        # inputs slowly on its own, so start from long seeds at full length.
+        echo "== log_parser, long lines"
+        ./build/fuzz-log-parser -max_total_time=60 -max_len=300000 -len_control=0 -timeout=10 \
+          -artifact_prefix=build/fuzz-artifacts/ "fuzz/corpus/log_parser"
     - name: Keep crashing inputs
       if: failure()
       uses: actions/upload-artifact@v4
@@ -127,5 +132,10 @@ jobs:
       run: make -j"$(nproc)" all
     - name: End-to-end test
       run: sudo tests/integration/netns_e2e.sh
+    - name: Real nginx and sshd
+      run: |
+        sudo apt-get install -y nginx-light openssh-server sshpass
+        sudo systemctl stop nginx || true
+        sudo tests/integration/real_services.sh
     - name: Demo
       run: sudo DEMO_CHECK=1 make demo

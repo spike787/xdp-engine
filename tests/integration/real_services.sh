@@ -1,0 +1,261 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+#
+# The engine against real servers: nginx and OpenSSH, on a virtual network
+# like netns_e2e.sh's, with the engine running as an unprivileged user.
+#   1. a corpus of web attacks through nginx: at least MIN_RECALL raise an
+#      alert, and a detected attacker is blocked in the kernel;
+#   2. a corpus of ordinary requests (many that look like attacks to a
+#      naive matcher): none raises an alert or a block;
+#   3. a 20 KB request line with an injection at the end is still caught;
+#   4. sshd: password guessing is blocked; a user with two typos isn't;
+#      a login after six failures raises an alert and isn't blocked;
+#   5. the engine runs without capabilities, with seccomp, and refuses
+#      control commands from an ordinary user.
+#
+# Needs: root, nginx, sshd, sshpass, python3, iproute2 and a built tree
+# (make). sshd's messages go through a minimal syslog formatter, as rsyslog
+# would write them to /var/log/auth.log.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+NS=xe-real
+HOST_IF=xe-real-h
+PEER_IF=xe-real-p
+HOST_IP=10.202.0.1
+SSH_GUESSER=10.202.0.2
+SSH_USER=10.202.0.3
+SSH_LUCKY=10.202.0.4
+LONG_LINE=10.202.0.5
+WEB_PORT=8080
+SSH_PORT=2222
+API_PORT=18089
+RUN_AS=xe-e2e
+LOGIN=xe-e2e-login
+MIN_RECALL=${MIN_RECALL:-0.95}
+
+[[ $EUID -eq 0 ]] || { echo "run as root" >&2; exit 1; }
+for t in nginx sshd sshpass python3; do
+    command -v "$t" >/dev/null || [[ -x /usr/sbin/$t ]] || { echo "needs $t" >&2; exit 1; }
+done
+[[ ! -e /sys/fs/bpf/xdp_engine/link_xdp_firewall ]] || {
+    echo "an XDP program is already pinned (installed services?); stop them first" >&2
+    exit 1
+}
+
+WORK=$(mktemp -d /tmp/xe-real.XXXXXX)
+chmod 755 "$WORK"
+BG_PIDS=()
+failures=0
+pass() { echo "PASS: $*"; }
+fail() {
+    echo "FAIL: $*"
+    failures=$((failures + 1))
+}
+die() {
+    echo "FAIL: $*"
+    for f in "$WORK"/*.log; do echo "--- $f"; tail -n 15 "$f"; done
+    exit 1
+}
+cleanup() {
+    for p in "${BG_PIDS[@]}"; do kill "$p" 2>/dev/null || true; done
+    for f in nginx.pid sshd.pid; do
+        [[ -r $WORK/$f ]] && kill "$(cat "$WORK/$f")" 2>/dev/null
+    done
+    sleep 1
+    ./build/bouncer-xdp cleanup "$HOST_IF" >/dev/null 2>&1 || true
+    ip link del "$HOST_IF" 2>/dev/null || true
+    ip netns del "$NS" 2>/dev/null || true
+    userdel "$RUN_AS" 2>/dev/null || true
+    userdel -r "$LOGIN" 2>/dev/null || true
+    rm -f "$WORK/control.sock"
+    if [[ $WORK == /tmp/xe-real.* ]]; then rm -rf "$WORK"; fi
+}
+trap cleanup EXIT
+wait_for() {
+    local tries=$(($1 * 4))
+    shift
+    for _ in $(seq "$tries"); do
+        if "$@"; then return 0; fi
+        sleep 0.25
+    done
+    return 1
+}
+alerts_for() {
+    python3 - "$WORK/db/engine.db" "$1" <<'EOF'
+import sqlite3, sys
+db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+print(" ".join(sorted({r for (r,) in db.execute("SELECT rule FROM alerts WHERE src_ip = ?", (sys.argv[2],))})))
+EOF
+}
+has_alert() { [[ " $(alerts_for "$2") " == *" $1 "* ]]; }
+tcp_ok() {  # tcp_ok SOURCE PORT: a TCP connection from SOURCE succeeds
+    ip netns exec "$NS" python3 -c 'import socket, sys
+socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=2, source_address=(sys.argv[3], 0)).close()' \
+        "$HOST_IP" "$2" "$1" 2>/dev/null
+}
+web_ok() { ip netns exec "$NS" curl -s -o /dev/null -m 2 --interface "$1" "http://$HOST_IP:$WEB_PORT/"; }
+ssh_try() {  # ssh_try SOURCE USER PASSWORD
+    ip netns exec "$NS" sshpass -p "$3" ssh -b "$1" -p "$SSH_PORT" -o StrictHostKeyChecking=no \
+        -o UserKnownHostsFile=/dev/null -o PubkeyAuthentication=no -o ConnectTimeout=3 \
+        -o NumberOfPasswordPrompts=1 -o LogLevel=QUIET "$2@$HOST_IP" true
+}
+
+echo "== setup"
+ip netns add "$NS"
+ip link add "$HOST_IF" type veth peer name "$PEER_IF"
+ip link set "$PEER_IF" netns "$NS"
+ip addr add "$HOST_IP/16" dev "$HOST_IF"
+ip link set "$HOST_IF" up
+ip netns exec "$NS" ip link set lo up
+for a in "$SSH_GUESSER" "$SSH_USER" "$SSH_LUCKY" "$LONG_LINE"; do ip netns exec "$NS" ip addr add "$a/16" dev "$PEER_IF"; done
+for i in $(seq 1 120); do
+    ip netns exec "$NS" ip addr add "10.202.1.$i/16" dev "$PEER_IF"
+    ip netns exec "$NS" ip addr add "10.202.2.$i/16" dev "$PEER_IF"
+done
+ip netns exec "$NS" ip link set "$PEER_IF" up
+
+mkdir -p "$WORK/www/cgi-bin" "$WORK/db" "$WORK/state" "$WORK/nginx-tmp"
+echo "hello" >"$WORK/www/index.html"
+chmod -R a+rX "$WORK/www"
+cat >"$WORK/nginx.conf" <<EOF
+user nobody nogroup;
+worker_processes 1;
+pid $WORK/nginx.pid;
+error_log $WORK/nginx-error.log;
+events { worker_connections 256; }
+http {
+    access_log $WORK/access.log combined;
+    client_body_temp_path $WORK/nginx-tmp;
+    large_client_header_buffers 4 64k;
+    server {
+        listen $HOST_IP:$WEB_PORT;
+        root $WORK/www;
+    }
+}
+EOF
+nginx -c "$WORK/nginx.conf" || die "nginx did not start"
+wait_for 5 web_ok "10.202.2.120" || die "nginx does not answer"
+: >"$WORK/access.log"
+
+ssh-keygen -q -t ed25519 -N '' -f "$WORK/ssh_host_key"
+mkdir -p /run/sshd
+cat >"$WORK/sshd_config" <<EOF
+Port $SSH_PORT
+ListenAddress $HOST_IP
+HostKey $WORK/ssh_host_key
+PidFile $WORK/sshd.pid
+PasswordAuthentication yes
+KbdInteractiveAuthentication no
+UsePAM no
+PermitRootLogin no
+MaxAuthTries 6
+LogLevel INFO
+EOF
+useradd -m -s /bin/sh "$LOGIN"
+echo "$LOGIN:right-password-42" | chpasswd
+# sshd -e writes its messages to stderr; this writes them as rsyslog does.
+/usr/sbin/sshd -D -e -f "$WORK/sshd_config" 2>&1 | python3 -u -c '
+import socket, sys, time
+host = socket.gethostname().split(".")[0]
+with open(sys.argv[1], "a", buffering=1) as out:
+    for line in sys.stdin:
+        stamp = time.strftime("%b %e %H:%M:%S")
+        out.write(f"{stamp} {host} sshd[{sys.argv[2]}]: {line}")
+' "$WORK/auth.log" "$$" &
+BG_PIDS+=($!)
+wait_for 10 grep -qs "Server listening" "$WORK/auth.log" || die "sshd did not start"
+
+TOKEN=$(head -c 18 /dev/urandom | base64 | tr -d '/+=')
+LOCAL_API_TOKEN=$TOKEN ./build/local-api "$WORK/db/engine.db" "$API_PORT" >"$WORK/local-api.log" 2>&1 &
+BG_PIDS+=($!)
+wait_for 10 curl -sf "http://127.0.0.1:$API_PORT/healthz" -o /dev/null || die "local-api did not start"
+LOCAL_API_TOKEN=$TOKEN ./build/bouncer-xdp "$HOST_IF" --lapi-url "http://127.0.0.1:$API_PORT" --poll-interval 1 \
+    --state-entries 4096 >"$WORK/bouncer-xdp.log" 2>&1 &
+BG_PIDS+=($!)
+wait_for 10 test -e /sys/fs/bpf/xdp_engine/link_xdp_firewall || die "bouncer-xdp did not attach"
+
+useradd -r -M -s /usr/sbin/nologin "$RUN_AS"
+chown "$RUN_AS" "$WORK/db" "$WORK/state"
+cp -r config "$WORK/config"
+export XDP_ENGINE_SOCKET=$WORK/control.sock
+./build/engine "$HOST_IF" --enforce --user "$RUN_AS" --auth-log "$WORK/auth.log" --access-log "$WORK/access.log" \
+    --config-dir "$WORK/config" --db "$WORK/db/engine.db" --state-dir "$WORK/state" \
+    </dev/null >"$WORK/engine.log" 2>&1 &
+ENGINE_PID=$!
+BG_PIDS+=("$ENGINE_PID")
+wait_for 30 test -S "$XDP_ENGINE_SOCKET" || die "the engine did not start"
+sleep 1
+
+echo "== 1-2. web corpora through nginx"
+ip netns exec "$NS" python3 tests/integration/real_corpus.py send tests/corpus/web-attacks.tsv 10.202.1 "$HOST_IP" "$WEB_PORT" >"$WORK/attacks.map"
+ip netns exec "$NS" python3 tests/integration/real_corpus.py send tests/corpus/web-benign.tsv 10.202.2 "$HOST_IP" "$WEB_PORT" >"$WORK/benign.map"
+sleep 3
+if python3 tests/integration/real_corpus.py score "$WORK/attacks.map" "$WORK/benign.map" "$WORK/db/engine.db" "$MIN_RECALL"; then
+    pass "web corpora: recall at or above $MIN_RECALL, nothing ordinary flagged"
+else
+    fail "web corpora (above)"
+fi
+first_sqli=$(head -n 1 "$WORK/attacks.map" | cut -f1)
+sqli_blocked() { ! tcp_ok "$first_sqli" "$WEB_PORT"; }
+if wait_for 5 sqli_blocked; then
+    pass "a detected attacker ($first_sqli) is blocked in the kernel"
+else
+    fail "$first_sqli still reaches nginx"
+fi
+if web_ok 10.202.2.1; then pass "an ordinary client still reaches nginx"; else fail "10.202.2.1 can't reach nginx"; fi
+
+echo "== 3. a 20 KB request line"
+long="/item?pad=$(head -c 20000 /dev/zero | tr '\0' 'a')&id=1'+OR+'1'='1"
+ip netns exec "$NS" curl -s -o /dev/null -m 5 --interface "$LONG_LINE" --path-as-is "http://$HOST_IP:$WEB_PORT$long" || true
+if wait_for 5 has_alert HTTP_SQLI "$LONG_LINE"; then pass "the injection at the end of a 20 KB line is caught"; else fail "20 KB line: $(alerts_for "$LONG_LINE")"; fi
+
+echo "== 4. sshd"
+for _ in 1 2; do ssh_try "$SSH_USER" "$LOGIN" wrong-password || true; done
+if ssh_try "$SSH_USER" "$LOGIN" right-password-42; then pass "a user with two typos logs in"; else fail "the real user can't log in"; fi
+for _ in $(seq 1 10); do ssh_try "$SSH_GUESSER" root "guess-$RANDOM" || true; done
+if wait_for 10 has_alert SSH_BRUTE_FORCE "$SSH_GUESSER"; then pass "password guessing raises SSH_BRUTE_FORCE"; else fail "no SSH_BRUTE_FORCE: $(tail -n 3 "$WORK/auth.log")"; fi
+guesser_blocked() { ! tcp_ok "$SSH_GUESSER" "$SSH_PORT"; }
+if wait_for 5 guesser_blocked; then
+    pass "the guesser is blocked in the kernel"
+else
+    fail "the guesser still reaches sshd"
+fi
+for _ in $(seq 1 6); do ssh_try "$SSH_LUCKY" "$LOGIN" "guess-$RANDOM" || true; done
+ssh_try "$SSH_LUCKY" "$LOGIN" right-password-42 || true
+if wait_for 10 has_alert SSH_LOGIN_AFTER_FAILURES "$SSH_LUCKY"; then pass "a login after six failures raises an alert"; else fail "no SSH_LOGIN_AFTER_FAILURES: $(alerts_for "$SSH_LUCKY")"; fi
+sleep 2
+if [[ -z $(alerts_for "$SSH_USER") ]]; then pass "the user with two typos raised nothing"; else fail "the real user raised: $(alerts_for "$SSH_USER")"; fi
+if tcp_ok "$SSH_LUCKY" "$SSH_PORT"; then
+    pass "the lucky guesser isn't blocked (alert only)"
+else
+    fail "the lucky guesser was blocked"
+fi
+
+echo "== 5. the engine's privileges"
+status=/proc/$ENGINE_PID/status
+uid=$(awk '/^Uid:/ {print $2}' "$status")
+cap=$(awk '/^CapEff:/ {print $2}' "$status")
+nnp=$(awk '/^NoNewPrivs:/ {print $2}' "$status")
+sec=$(awk '/^Seccomp:/ {print $2}' "$status")
+if [[ $uid == "$(id -u "$RUN_AS")" && $cap == 0000000000000000 && $nnp == 1 && $sec == 2 ]]; then
+    pass "the engine runs as $RUN_AS with no capabilities, no new privileges and seccomp"
+else
+    fail "engine uid=$uid CapEff=$cap NoNewPrivs=$nnp Seccomp=$sec"
+fi
+install -m 0755 build/engine-cli "$WORK/engine-cli"
+out=$(runuser -u nobody -- env XDP_ENGINE_SOCKET="$XDP_ENGINE_SOCKET" "$WORK/engine-cli" list 2>&1 || true)
+if [[ $out == *"Active Blocks"* ]]; then
+    fail "an ordinary user got an answer from the control socket"
+else
+    pass "an ordinary user can't use the control socket ($out)"
+fi
+if ./build/engine-cli list >/dev/null 2>&1; then pass "root can"; else fail "root can't use the control socket"; fi
+
+echo
+if [[ $failures -eq 0 ]]; then
+    echo "all real-service checks passed"
+else
+    echo "$failures check(s) failed"
+    exit 1
+fi

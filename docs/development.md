@@ -51,7 +51,8 @@ Each pull request runs all of these on GitHub.
 | `make test` | Unit tests (no root or kernel features needed; as root they also test switching users) |
 | `make test-asan`, `make test-tsan` | The unit tests built with sanitizers: memory errors and undefined behaviour, then data races |
 | `make xdp-prog-test` then `sudo ./build/xdp-prog-test` | The XDP program itself, with test packets run through it in the kernel |
-| `make fuzz` | Fuzzers for the log parsers ([detection](detection.md)) |
+| `make fuzz` | Fuzzers for the log parsers ([detection](detection.md)); CI also runs the log fuzzer from long seeds (to 300 KB) at full length |
+| `sudo tests/integration/real_services.sh` | Real nginx and OpenSSH (`apt install nginx-light openssh-server sshpass`): 48 web attacks through nginx must reach 95% detection and 51 ordinary requests (`tests/corpus/`) none; an injection at the end of a 20 KB line is caught; SSH guessing is blocked, a user with typos isn't, a login after many failures alerts; the engine runs with no capabilities and refuses ordinary users |
 | `sudo DEMO_CHECK=1 make demo` | The demo's five attacks, failing if any is missed |
 | `sudo tests/integration/netns_e2e.sh` | The whole stack on a virtual network: clients connect, an SSH brute force gets blocked, blocks survive engine and bouncer restarts, reload works, packets with forged sources never cause a block, and the same with `bouncer-nft` instead of XDP |
 
