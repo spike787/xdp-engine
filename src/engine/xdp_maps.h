@@ -29,6 +29,9 @@ public:
     // Throws if bouncer-xdp's maps aren't there (it isn't running on
     // `ifname`), or the interface doesn't exist.
     explicit XdpMaps(const std::string& ifname);
+    // No maps at all (--no-xdp): every fd is -1.
+    static XdpMaps none(const std::string& ifname) { return XdpMaps{ifname, NoMaps{}}; }
+    bool present() const { return blocked_fd_ >= 0; }
 
     int allowed_fd() const { return allowed_fd_; }
     int blocked_fd() const { return blocked_fd_; }
@@ -52,6 +55,8 @@ public:
     EventLosses event_losses() const;
 
 private:
+    struct NoMaps {};
+    XdpMaps(const std::string& ifname, NoMaps) : ifname_{ifname} {}
     std::string ifname_;
     int allowed_fd_{-1}, blocked_fd_{-1}, stats_fd_{-1}, events_fd_{-1}, limits_fd_{-1}, proto_stats_fd_{-1},
         surge_fd_{-1}, event_budget_fd_{-1};

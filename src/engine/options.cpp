@@ -47,6 +47,8 @@ std::optional<Options> parse_options(const std::vector<std::string>& args, std::
             o.trusted_proxies.push_back(a);
         } else if (arg == "--enforce") {
             o.enforce = true;
+        } else if (arg == "--no-xdp") {
+            o.no_xdp = true;
         } else if ((arg == "--ttl" || arg == "--threshold" || arg == "--window") && has_value) {
             // Never had an effect: thresholds, windows and block lengths
             // come from rules.yaml (see ./build/engine --check-config).
@@ -109,7 +111,7 @@ std::optional<Options> parse_options(const std::vector<std::string>& args, std::
 
 void print_usage(const char* argv0) {
     std::cerr << "Usage: sudo " << argv0
-              << " <iface> [--enforce] [--allow IP|RANGE]... [--never-block IP|RANGE]... [--trusted-proxy IP|RANGE]... "
+              << " <iface> [--enforce] [--no-xdp] [--allow IP|RANGE]... [--never-block IP|RANGE]... [--trusted-proxy IP|RANGE]... "
                  "[--auth-log P|journald] "
                  "[--access-log P] [--dns-log P] [--surge-min-syn N] [--surge-min-udp N] [--state-dir D] [--db FILE] [--db-max-mb N] [--ipv6-prefix N] "
                  "[--config-dir D] [--user NAME] [--log-level L] [--log-format text|json]\n";

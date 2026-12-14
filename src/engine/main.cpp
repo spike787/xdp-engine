@@ -251,7 +251,7 @@ int run_engine(const Options& o) {
 
         RuleEngine rules{paths::config("rules.yaml")};
         rules.set_ipv6_prefix(static_cast<unsigned>(o.ipv6_prefix));
-        XdpMaps maps{o.iface};
+        XdpMaps maps = o.no_xdp ? XdpMaps::none(o.iface) : XdpMaps{o.iface};
 
         gid_t control_gid = static_cast<gid_t>(-1);
         std::string control_note;
@@ -302,8 +302,12 @@ int run_engine(const Options& o) {
             dns = std::make_unique<DnsDetector>(o.dns_log, on_event, o.state_dir);
             dns_thread = std::jthread{[&dns](std::stop_token st) { dns->run(st); }};
         }
-        KernelEventReader kernel_events{maps.events_fd(), on_event, runner};
-        SurgeMonitor surges{maps.surge_fd(), o.surge_min_syn_pps, o.surge_min_udp_pps, on_event};
+        std::unique_ptr<KernelEventReader> kernel_events;
+        std::unique_ptr<SurgeMonitor> surges;
+        if (maps.present()) {
+            kernel_events = std::make_unique<KernelEventReader>(maps.events_fd(), on_event, runner);
+            surges = std::make_unique<SurgeMonitor>(maps.surge_fd(), o.surge_min_syn_pps, o.surge_min_udp_pps, on_event);
+        }
         MetricsMonitor metrics{blocklist, storage, maps, enforce_mode, [&] {
             const auto losses = maps.event_losses();
             return std::vector<std::pair<std::string, std::uint64_t>>{
@@ -326,7 +330,8 @@ int run_engine(const Options& o) {
             };
         }};
 
-        log_info("watching " + o.iface + " (XDP is attached by bouncer-xdp)" +
+        log_info("watching " + o.iface +
+                 (maps.present() ? " (XDP is attached by bouncer-xdp)" : " (no XDP: logs only, bouncer-nft enforces)") +
                  ". Commands: mode [detect|enforce|show] | allow <ip> | unallow <ip> | block <ip> | unblock <ip> | "
                  "list | stats | alerts | export [events|alerts|all] | approve <id> | deny <id> | shutdown (help lists all)");
 
@@ -336,7 +341,8 @@ int run_engine(const Options& o) {
         ControlServer control{control_fd, control_gid, commands};
         run_until_stopped(commands, g_running);
 
-        log_info("shutting down (the XDP program and its blocks stay: bouncer-xdp owns them)");
+        log_info(maps.present() ? "shutting down (the XDP program and its blocks stay: bouncer-xdp owns them)"
+                                : "shutting down (blocks stay: the bouncer owns them)");
         metrics.stop();
         storage.mark_offline(static_cast<uint64_t>(time(nullptr)));
         storage.insert_action({get_iso_time_str(), "", "engine_stop", "shutdown"});

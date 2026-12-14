@@ -35,8 +35,7 @@ XdpMaps::XdpMaps(const std::string& ifname) : ifname_{ifname} {
     event_budget_fd_ = open_pinned("event_budget");
     if (surge_fd_ < 0) {
         log_warn("the loaded XDP program has no 'surge' map - it is older than this engine. "
-                 "Flood totals, UDP scans and ICMP sweeps need the new one: sudo ./build/bouncer-xdp cleanup " +
-                 ifname + ", then start bouncer-xdp again");
+                 "Flood totals, UDP scans and ICMP sweeps need the new one: restart bouncer-xdp to load it");
     }
 
     set_syn_limit(200);
