@@ -77,7 +77,16 @@ sudo ./build/bouncer-xdp cleanup wlp8s0
 ## bouncer-nft
 
 `bouncer-nft` does the same job with nftables, for hosts without XDP
-([ADR-0004](adr/0004-nftables-bouncer.md)).
+([ADR-0004](adr/0004-nftables-bouncer.md)). On such a host, run the engine
+with `--no-xdp`: it then needs no kernel maps, keeps the allowlist itself
+(blocks overlapping it are still refused), and detects from logs only;
+the packet-level detectors (port scans, ICMP sweeps, SYN and UDP floods)
+are off, and the banner says so. As services: put `--no-xdp` in
+`ENGINE_ARGS` and start `xdp-engine-nft` instead of `xdp-engine-bouncer`:
+
+```bash
+sudo systemctl enable --now xdp-engine-api xdp-engine-nft xdp-engine
+```
 
 ```bash
 sudo ./build/bouncer-nft

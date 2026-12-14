@@ -31,30 +31,59 @@ BlockList::BlockList(int allowed_fd, int blocked_fd, int stats_fd, int proto_sta
 bool BlockList::allow_entry(const std::string& text) {
     auto k = addrpfx::parse(text);
     if (!k) return false;
-    std::uint8_t one = 1;
-    if (bpf_map_update_elem(allowed_fd_, &*k, &one, BPF_ANY) != 0) return false;
+    if (allowed_fd_ < 0) {
+        // No kernel allowlist (--no-xdp): kept here, where it still stops
+        // blocks of these addresses.
+        std::lock_guard<std::mutex> lock(local_allow_mutex_);
+        const std::string f = addrpfx::format(*k);
+        if (std::none_of(local_allow_.begin(), local_allow_.end(), [&](const lpm_key& x) { return addrpfx::format(x) == f; })) {
+            local_allow_.push_back(*k);
+        }
+    } else {
+        std::uint8_t one = 1;
+        if (bpf_map_update_elem(allowed_fd_, &*k, &one, BPF_ANY) != 0) return false;
+    }
     print_log("[ALLOWED]", addrpfx::format(*k));
     return true;
 }
 
 bool BlockList::unallow_entry(const std::string& text) {
     auto k = addrpfx::parse(text);
-    return k && bpf_map_delete_elem(allowed_fd_, &*k) == 0;
+    if (!k) return false;
+    if (allowed_fd_ < 0) {
+        std::lock_guard<std::mutex> lock(local_allow_mutex_);
+        const std::string f = addrpfx::format(*k);
+        auto it = std::find_if(local_allow_.begin(), local_allow_.end(), [&](const lpm_key& x) { return addrpfx::format(x) == f; });
+        if (it == local_allow_.end()) return false;
+        local_allow_.erase(it);
+        return true;
+    }
+    return bpf_map_delete_elem(allowed_fd_, &*k) == 0;
 }
 
 std::optional<std::string> BlockList::allowlist_overlap(const std::string& text) const {
     auto k = addrpfx::parse(text);
     if (!k) return std::nullopt;
+    auto overlaps = [&](const lpm_key& e) {
+        unsigned common_bits = std::min(k->prefixlen, e.prefixlen);
+        addr16 a{}, b{};
+        std::memcpy(a.w, k->addr, 16);
+        std::memcpy(b.w, e.addr, 16);
+        addrpfx::mask(a, common_bits);
+        addrpfx::mask(b, common_bits);
+        return std::memcmp(a.w, b.w, 16) == 0;
+    };
+    if (allowed_fd_ < 0) {
+        std::lock_guard<std::mutex> lock(local_allow_mutex_);
+        for (const auto& e : local_allow_) {
+            if (overlaps(e)) return addrpfx::format(e);
+        }
+        return std::nullopt;
+    }
     lpm_key cur{}, next{};
     bool have = false;
     while (bpf_map_get_next_key(allowed_fd_, have ? &cur : nullptr, &next) == 0) {
-        unsigned common_bits = std::min(k->prefixlen, next.prefixlen);
-        addr16 a{}, b{};
-        std::memcpy(a.w, k->addr, 16);
-        std::memcpy(b.w, next.addr, 16);
-        addrpfx::mask(a, common_bits);
-        addrpfx::mask(b, common_bits);
-        if (std::memcmp(a.w, b.w, 16) == 0) return addrpfx::format(next);
+        if (overlaps(next)) return addrpfx::format(next);
         cur = next;
         have = true;
     }
@@ -90,7 +119,7 @@ bool BlockList::block(const std::string& text, std::string_view reason, std::chr
     }
     print_log("[BLOCKED]",
               *canon + " ttl=" + std::to_string(duration.count()) + "s " + label +
-                  " (decision recorded, bouncer-xdp will enforce)",
+                  " (decision recorded, the bouncer will enforce)",
               "\x1b[31m", {{"ip", *canon}, {"ttl", std::to_string(duration.count())}, {"kind", label}});
     return true;
 }
@@ -114,7 +143,8 @@ void BlockList::print_blocked(const std::function<void(const std::string&)>& out
     auto decisions = storage_->get_active_decisions();
     long long now_unix = static_cast<long long>(std::time(nullptr));
 
-    out("Active Blocks (decisions; bouncer-xdp enforces within its poll interval):");
+    out(blocked_fd_ >= 0 ? "Active Blocks (decisions; bouncer-xdp enforces within its poll interval):"
+                         : "Active Blocks (decisions; bouncer-nft enforces within its poll interval):");
     if (decisions.empty()) {
         out("  <none>");
         return;
@@ -123,12 +153,12 @@ void BlockList::print_blocked(const std::function<void(const std::string&)>& out
         long long left = d.expires_at_unix - now_unix;
         if (left < 0) left = 0;
         std::string exp = (d.expires_at_unix == 0) ? "permanent" : std::to_string(left) + "s left";
-        std::string enforced = "[pending]";
-        if (auto k = addrpfx::parse(d.ip)) {
+        std::string enforced = blocked_fd_ >= 0 ? "[pending]" : "";
+        if (auto k = addrpfx::parse(d.ip); k && blocked_fd_ >= 0) {
             block_record rec;
             if (bpf_map_lookup_elem(blocked_fd_, &*k, &rec) == 0) enforced = "[enforced]";
         }
-        out("  " + d.ip + " (" + exp + ", " + d.reason + ") " + enforced);
+        out("  " + d.ip + " (" + exp + ", " + d.reason + ")" + (enforced.empty() ? "" : " " + enforced));
     }
 }
 

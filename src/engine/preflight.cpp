@@ -149,7 +149,10 @@ PreflightResult run_preflight(const Options& o, std::ostream& diag) {
     if (pwd_auth.find("yes") != std::string::npos) diag << "PASS: " << pwd_auth << "\n";
     else diag << "WARN: PasswordAuth not explicitly 'yes'. Failed password lines will not appear in logs if disabled!\n";
 
-    if (ifindex > 0) {
+    if (o.no_xdp) {
+        diag << "INFO: --no-xdp: no kernel maps; packet-level detection (scans, sweeps, floods) is off, "
+                "and blocks are enforced by bouncer-nft\n";
+    } else if (ifindex > 0) {
         if (auto why = wait_for_bouncer(o.iface, diag); !why.empty()) check_fail(why);
     }
     return r;
@@ -184,7 +187,8 @@ void print_banner(const Options& o, const std::vector<std::string>& allow, const
                   std::ostream& diag) {
     diag << "=== ENGINE STARTUP BANNER ===\n";
     diag << "Interface: " << o.iface << "\n";
-    diag << "XDP:       " << xdp_attach_mode(o.iface) << "\n";
+    diag << "XDP:       " << (o.no_xdp ? std::string("not used (--no-xdp; bouncer-nft enforces)") : xdp_attach_mode(o.iface))
+         << "\n";
     diag << "Mode:      " << (o.enforce ? "ENFORCE" : "DETECT") << "\n";
     paths::config("");  // picks the folder if nothing has yet
     diag << "Config:    " << full_path(paths::config_dir_ref()) << " (rules.yaml, playbooks.yaml, parsers/; see --check-config)\n";

@@ -236,7 +236,9 @@ TEST_F(CommandFixture, BlockRecordsCanonicalDecisions) {
     auto list = run("list");
     ASSERT_EQ(list.size(), 2u);
     EXPECT_NE(list[1].find("2001:db8::7"), std::string::npos);
-    EXPECT_NE(list[1].find("[pending]"), std::string::npos);  // no bouncer here
+    // no kernel maps here (as with --no-xdp): nothing to say pending or enforced
+    EXPECT_EQ(list[1].find("[pending]"), std::string::npos);
+    EXPECT_NE(list[0].find("bouncer-nft"), std::string::npos);
 }
 
 TEST_F(CommandFixture, ExportWritesCsvFiles) {
@@ -318,6 +320,28 @@ TEST(BlockListTest, UnrecordedBlockIsAFailure) {
         sqlite3_close(raw);
         EXPECT_FALSE(blocks.block("203.0.113.6", "R", std::chrono::seconds(600), false, true));
         EXPECT_FALSE(blocks.unblock("203.0.113.5"));
+    }
+    for (const char* suffix : {"", "-wal", "-shm"}) std::remove((path + suffix).c_str());
+}
+
+// Without kernel maps (--no-xdp) the allowlist is kept in the engine and
+// still stops blocks.
+TEST(BlockListTest, AllowlistWithoutKernelMaps) {
+    const std::string path = tmp_path("noxdp_") + std::to_string(getpid()) + ".db";
+    std::remove(path.c_str());
+    {
+        Storage storage(path);
+        BlockList blocks(-1, -1, -1, -1, {"192.0.2.0/24", "2001:db8:5::/48"}, &storage);
+        EXPECT_EQ(blocks.allowlist_overlap("192.0.2.9"), "192.0.2.0/24");
+        EXPECT_FALSE(blocks.block("192.0.2.9", "R", std::chrono::seconds(60), false, true));
+        EXPECT_FALSE(blocks.block("2001:db8:5:1::/64", "R", std::chrono::seconds(60), false, true));
+        EXPECT_TRUE(blocks.allow_entry("198.51.100.7"));
+        EXPECT_FALSE(blocks.block("198.51.100.7", "R", std::chrono::seconds(60), false, true));
+        EXPECT_TRUE(blocks.unallow_entry("198.51.100.7"));
+        EXPECT_FALSE(blocks.unallow_entry("198.51.100.7"));
+        EXPECT_TRUE(blocks.block("198.51.100.7", "R", std::chrono::seconds(60), false, true));
+        auto [dropped, passed, tcp, udp, icmp, other] = blocks.get_stats();
+        EXPECT_EQ(dropped + passed + tcp + udp + icmp + other, 0u);
     }
     for (const char* suffix : {"", "-wal", "-shm"}) std::remove((path + suffix).c_str());
 }

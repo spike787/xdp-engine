@@ -16,6 +16,9 @@ struct Options {
     std::vector<std::string> trusted_proxies;    // --trusted-proxy: web requests from these are credited to
                                                  // X-Forwarded-For's client, and they are never blocked
     bool enforce = false;
+    // --no-xdp: no bouncer-xdp on this host (bouncer-nft enforces). No
+    // kernel maps: no packet-level detection, the allowlist kept here.
+    bool no_xdp = false;
     std::string auth_log;  // file, or "journald"; default picked by parse_options
     std::string access_log = "/var/log/nginx/access.log";
     std::string dns_log;   // optional: --dns-log
@@ -26,7 +29,7 @@ struct Options {
     // Floor for a flood from many sources to count (packets/s, all sources).
     double surge_min_syn_pps = 300, surge_min_udp_pps = 250;
     double db_max_mb = 1024;
-    double ipv6_prefix = 64;  // rules see an IPv6 source as this prefix (48 to 128)  // history is cut back, oldest first, past this (storage.h)
+    double ipv6_prefix = 64;  // rules see an IPv6 source as this prefix (48 to 128)
     xlog::Level log_level = xlog::Level::Info;
     bool log_json = false;
 };

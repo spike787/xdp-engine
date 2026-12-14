@@ -13,7 +13,8 @@
 #      and across a bouncer restart even with local-api down;
 #   4. packets with forged source addresses raise alerts but never create blocks;
 #   5. local-api serves the dashboard, and its data (behind the token) shows the block;
-#   6. the bouncer token reads /decisions and nothing else.
+#   6. the bouncer token reads /decisions and nothing else;
+#   7. with bouncer-nft instead of XDP (engine --no-xdp), blocks still work.
 #
 # Run as root from the repository root after `make`:
 #   sudo tests/integration/netns_e2e.sh
@@ -27,6 +28,7 @@ PEER_IF=xe-peer
 HOST_IP=10.200.0.1
 ATTACKER_IP=10.200.0.2
 CLIENT_IP=10.200.0.3
+NFT_ATTACKER_IP=10.200.0.4
 FORGED_IP=10.200.0.77
 PORT=8099
 API_PORT=18088
@@ -77,7 +79,7 @@ has_alert() { [ "$(alert_count "$1" "$2")" -gt 0 ]; }
 start_engine() {
     ENGINE_RUNS=$((ENGINE_RUNS + 1))
     ./build/engine "$HOST_IF" --enforce --auth-log "$WORK/auth.log" \
-        --db "$WORK/engine.db" --state-dir "$WORK/state" \
+        --db "$WORK/engine.db" --state-dir "$WORK/state" "$@" \
         >"$WORK/engine.$ENGINE_RUNS.log" 2>&1 &
     ENGINE_PID=$!
     for _ in $(seq 120); do
@@ -101,6 +103,7 @@ cleanup() {
     for p in "${BG_PIDS[@]}"; do kill "$p" 2>/dev/null || true; done
     wait 2>/dev/null || true
     ./build/bouncer-xdp cleanup "$HOST_IF" >/dev/null 2>&1 || true
+    ./build/bouncer-nft cleanup >/dev/null 2>&1 || true
     ip link del "$HOST_IF" 2>/dev/null || true
     ip netns del "$NS" 2>/dev/null || true
     if [ -n "$WORK" ]; then
@@ -136,6 +139,7 @@ ip link set "$HOST_IF" up
 ip netns exec "$NS" ip link set lo up
 ip netns exec "$NS" ip addr add "$ATTACKER_IP/24" dev "$PEER_IF"
 ip netns exec "$NS" ip addr add "$CLIENT_IP/24" dev "$PEER_IF"
+ip netns exec "$NS" ip addr add "$NFT_ATTACKER_IP/24" dev "$PEER_IF"
 ip netns exec "$NS" ip link set "$PEER_IF" up
 
 "${PROBE[@]}" listen "$HOST_IP" "$PORT" >"$WORK/listener.log" 2>&1 &
@@ -248,6 +252,31 @@ codes="$(api_code "$BOUNCER_TOKEN" '/export?type=events') $(api_code "$BOUNCER_T
 if [ "$codes" = "401 401 401" ]; then pass "it cannot export, open the dashboard or read metrics"; else fail "bouncer token answered $codes"; fi
 page=$(curl -s -D - -o /dev/null -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$API_PORT/export?type=events&limit=1")
 if grep -qi '^X-Next-After-Id: [0-9]' <<<"$page"; then pass "/export pages"; else fail "/export?limit=1 has no X-Next-After-Id"; fi
+
+echo "== 7. a host without XDP: bouncer-nft and engine --no-xdp"
+if ! command -v nft >/dev/null 2>&1; then
+    echo "SKIP: nft is not installed"
+else
+    stop_engine
+    kill "$BOUNCER_PID"
+    wait "$BOUNCER_PID" 2>/dev/null || true
+    ./build/bouncer-xdp cleanup "$HOST_IF" >/dev/null
+    LOCAL_API_BOUNCER_TOKEN="$BOUNCER_TOKEN" ./build/bouncer-nft --iface "$HOST_IF" \
+        --lapi-url "http://127.0.0.1:$API_PORT" --poll-interval 1 >"$WORK/bouncer-nft.log" 2>&1 &
+    BG_PIDS+=($!)
+    start_engine --no-xdp
+    if grep -q "XDP:       not used" "$WORK/engine.$ENGINE_RUNS.log"; then
+        pass "the engine starts without XDP and says so"
+    else
+        fail "no 'not used' line in the engine banner"
+    fi
+    if wait_for 10 is_blocked "$ATTACKER_IP"; then pass "nftables enforces the earlier block"; else fail "$ATTACKER_IP not blocked by nftables"; fi
+    for i in 1 2 3 4 5 6 7 8; do
+        echo "$(date '+%b %d %H:%M:%S') e2e sshd[4243]: Failed password for invalid user admin from $NFT_ATTACKER_IP port 6000$i ssh2" >>"$WORK/auth.log"
+    done
+    if wait_for 15 is_blocked "$NFT_ATTACKER_IP"; then pass "a new brute force is blocked by nftables"; else fail "$NFT_ATTACKER_IP can still connect"; fi
+    if can_connect "$CLIENT_IP"; then pass "$CLIENT_IP is unaffected"; else fail "$CLIENT_IP was blocked by nftables"; fi
+fi
 
 echo
 if [ "$failures" -eq 0 ]; then

@@ -16,11 +16,13 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <vector>
 
+#include "common.h"
 #include "storage.h"
 
 class BlockList {
@@ -56,4 +58,7 @@ private:
     int proto_stats_fd_;
     Storage* storage_;
     std::string host_;
+    // The allowlist when there is no kernel map (allowed_fd -1, --no-xdp).
+    mutable std::mutex local_allow_mutex_;
+    std::vector<lpm_key> local_allow_;
 };

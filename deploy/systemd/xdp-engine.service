@@ -4,8 +4,9 @@
 # CAP_DAC_READ_SEARCH (read root-only logs, change nothing).
 [Unit]
 Description=xdp-engine detection engine
-After=xdp-engine-bouncer.service xdp-engine-api.service
-Requires=xdp-engine-bouncer.service
+# Runs with either bouncer: xdp-engine-bouncer (XDP), or xdp-engine-nft
+# with --no-xdp in ENGINE_ARGS. With XDP it waits for the bouncer's maps.
+After=xdp-engine-bouncer.service xdp-engine-nft.service xdp-engine-api.service
 Wants=xdp-engine-api.service
 
 [Service]
