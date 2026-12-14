@@ -48,9 +48,11 @@ who is a member of the `xdp-engine` group (the admin group for people).
    as `/decisions`, and its queries are refused if they could write.
    Attacker-controlled strings are only ever set as text, and the pages
    carry a strict Content-Security-Policy (no inline or third-party
-   script). The token is kept in the browser tab's session storage, so a
-   script injected into the page could read it; the policy is what keeps
-   such a script out.
+   script). The token is kept in the browser tab's session storage (never
+   on disk), so a script injected into the page could read it; the policy
+   is what keeps such a script out. On loopback, local-api refuses
+   requests whose `Host` names anything but this machine, so a web page
+   that rebinds its own name to 127.0.0.1 can't read the API either.
 
 ## Built-in mitigations
 - **Least privilege, one user per service.** The engine runs as
@@ -90,7 +92,9 @@ who is a member of the `xdp-engine` group (the admin group for people).
   address blocked. They only alert by default. Where configured to block,
   they add to a per-source score and cause at most a short, unescalated
   block, from their own budget. Addresses on the never-block list
-  (loopback, own addresses, gateways, DNS resolvers, logged-in SSH peers,
+  (loopback, own addresses, gateways, DNS resolvers, logged-in SSH peers
+  (looked up every minute: someone who logs in with stolen credentials
+  joins it, which is why `SSH_LOGIN_AFTER_FAILURES` alerts),
   `--allow`, `--never-block`, as addresses or ranges) are never blocked
   automatically, and no `/24` (IPv4) or `/48` (IPv6) gets more than 8
   automatic blocks per 10 minutes (past that, a confirmed IPv6 attack

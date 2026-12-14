@@ -129,7 +129,8 @@ const severityClass = (s) => (["critical", "high", "medium", "low"].includes(s) 
 
 // ---- Talking to local-api -----------------------------------------------------
 
-const token = () => sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY) || "";
+// The token lives for this tab only (sessionStorage), never on disk.
+const token = () => sessionStorage.getItem(TOKEN_KEY) || "";
 
 class Unauthorized extends Error {}
 
@@ -174,9 +175,8 @@ $("signin-form").addEventListener("submit", (ev) => {
     ev.preventDefault();
     const value = $("token").value.trim();
     if (!value) return;
-    sessionStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(TOKEN_KEY);
-    ($("remember").checked ? localStorage : sessionStorage).setItem(TOKEN_KEY, value);
+    localStorage.removeItem(TOKEN_KEY);  // older versions could keep it there
+    sessionStorage.setItem(TOKEN_KEY, value);
     $("token").value = "";
     $("signin").close();
     signInTried = true;
@@ -412,7 +412,7 @@ function buildRows(rows) {
         if (r.kind === "alert") {
             const out = outcomeOf(r, actions);
             out.used.forEach((a) => used.add(a.id));
-            items.push({ key: "a" + r.id, kind: "alert", ts: r.ts_ms, ip: r.src_ip, title: ruleName(r.type), detail: r.detail, sev: r.severity, outcome: out, id: r.id, group: "alert|" + r.type + "|" + r.src_ip + "|" + out.text });
+            items.push({ key: "a" + r.id, kind: "alert", ts: r.ts_ms, ip: r.src_ip || "many sources", title: ruleName(r.type), detail: r.detail, sev: r.severity, outcome: out, id: r.id, group: "alert|" + r.type + "|" + r.src_ip + "|" + out.text });
         } else if (r.kind === "event") {
             items.push({ key: "e" + r.id, kind: "event", ts: r.ts_ms, ip: r.src_ip, title: eventName(r.type), detail: r.detail, group: "event|" + r.type + "|" + r.src_ip + "|" + r.detail });
         }
@@ -524,7 +524,7 @@ async function openAlert(id) {
     h.id = "detail-title";
     body.appendChild(h);
     const sub = el("p", "empty");
-    sub.appendChild(el("span", "ip", a.src_ip));
+    sub.appendChild(el("span", "ip", a.src_ip || "many sources"));
     sub.appendChild(document.createTextNode("  " + timeTitle(a.ts_ms)));
     body.appendChild(sub);
 

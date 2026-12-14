@@ -21,6 +21,7 @@
 // bearer-token check, not instead of it - the two are independent layers
 // (a stolen token alone, or a stolen cert alone, still isn't enough).
 #include <httplib.h>
+#include <sstream>
 #include <nlohmann/json.hpp>
 #include <cstdlib>
 #include <fstream>
@@ -246,6 +247,26 @@ int main(int argc, char** argv) {
         svr_owner = std::make_unique<httplib::Server>();
     }
     httplib::Server& svr = *svr_owner;
+
+    // On loopback, a request naming any other host was sent by a browser to
+    // a name an attacker controls that now resolves to 127.0.0.1 (DNS
+    // rebinding): a web page on this machine reading the API. Refuse it.
+    // LOCAL_API_ALLOWED_HOSTS adds names (an SSH tunnel's, say).
+    if (loopback_only) {
+        std::vector<std::string> allowed_hosts = {"localhost", "127.0.0.1", "::1"};
+        std::stringstream extra(require_env("LOCAL_API_ALLOWED_HOSTS", ""));
+        for (std::string h; std::getline(extra, h, ',');) {
+            if (!h.empty()) allowed_hosts.push_back(h);
+        }
+        svr.set_pre_routing_handler([allowed_hosts](const httplib::Request& req, httplib::Response& res) {
+            if (host_header_allowed(req.get_header_value("Host"), allowed_hosts)) {
+                return httplib::Server::HandlerResponse::Unhandled;
+            }
+            res.status = 403;
+            res.set_content(R"({"error":"unexpected Host header"})", "application/json");
+            return httplib::Server::HandlerResponse::Handled;
+        });
+    }
 
     // allow_bouncer: the bouncer token is good here too (only /decisions).
     auto check_auth = [&](const httplib::Request& req, httplib::Response& res, bool allow_bouncer = false) -> bool {

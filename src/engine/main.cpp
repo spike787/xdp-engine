@@ -382,6 +382,20 @@ int run_engine(const Options& o) {
             }
         };
         commands.set_reload(reload);
+        // Never-block discovery again every minute: an admin who logs in
+        // over SSH later, or a resolver from a new DHCP lease or VPN, is
+        // covered too. Entries are only added.
+        std::jthread never_block_thread{[&runner](std::stop_token st) {
+            while (!st.stop_requested()) {
+                for (int i = 0; i < 300 && !st.stop_requested(); i++) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                }
+                if (st.stop_requested()) break;
+                for (const auto& a : discover_never_block()) {
+                    if (runner.add_never_block(a)) log_info("never-block: added " + a + " (seen since start)");
+                }
+            }
+        }};
         std::jthread hup_thread{[&reload](std::stop_token st) {
             while (!st.stop_requested()) {
                 if (g_reload.exchange(false)) reload();

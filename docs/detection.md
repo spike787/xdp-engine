@@ -198,10 +198,12 @@ spoofable rule anyway, BanGuard handles it as below.
 
 1. **Never-block list.** Loopback, the interface's own addresses and the
    default gateways (both families), nameservers from `/etc/resolv.conf`
-   and `/run/systemd/resolve/resolv.conf`, the remote hosts of SSH
-   sessions logged in when the engine starts (from utmp and
-   `SSH_CONNECTION`), and `--allow` / `--never-block` entries, which can
-   be ranges. A block that would cover any of these is refused too. Held in engine memory, so `unallow` can't
+   and `/run/systemd/resolve/resolv.conf`, the remote hosts of logged-in
+   SSH sessions (from utmp and `SSH_CONNECTION`), and `--allow` /
+   `--never-block` entries, which can be ranges. Resolvers and sessions
+   are looked up again every minute, so a later admin login or a new
+   DHCP or VPN resolver is covered too; entries are only added, until the
+   engine restarts. A block that would cover any of these is refused too. Held in engine memory, so `unallow` can't
    remove an entry, and not added to the kernel allowlist, so these
    addresses don't skip XDP rate limiting.
 2. **Scoring for spoofable alerts.** Each adds 1 to the source's score
@@ -398,8 +400,14 @@ be forged: these rules alert and never block.
 UDP to ports 32768 and up (Linux's client port range) is treated as a reply
 to this host's own traffic (DNS, NTP, QUIC answers) and never counted. The
 "usual" level for `TRAFFIC_SURGE` is the median of the first 30 seconds,
-then a slow average of the quiet seconds, so a busy server's normal load
-raises the bar and a long flood isn't learned as normal.
+then an average of the quiet seconds, so a busy server's normal load
+raises the bar and a long flood isn't learned as normal. It can't rise
+past twice a half-hour average, so a flood that ramps up a little each
+second is still seen; a day's real rise is slow enough to follow.
+Alerts from rules counted over everyone (`TRAFFIC_SURGE`,
+`HTTP_FLOOD_DISTRIBUTED`, `SSH_CREDENTIAL_STUFFING`) name no source: the
+last packet's source would be one of many, often an innocent one. The
+dashboard shows "many sources".
 
 The `limits` map holds the kernel thresholds (index: SYN drop rate, UDP
 alert rate, fast and slow scan ports); 0 keeps the default.
