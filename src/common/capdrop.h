@@ -1,9 +1,8 @@
 // capdrop.h - minimal Linux capability-drop helper (ADR-0006).
 //
 // Every long-running binary in this project (engine, bouncer-xdp, bouncer-nft)
-// has historically been documented as "run with sudo" (see README's old
-// Privileges section). In practice each of them only needs root for a brief
-// privileged step, if at all - see docs/adr/0006-capability-drop.md for the
+// is started as root, but each only needs root for a brief privileged step,
+// if at all - see docs/adr/0006-capability-drop.md for the
 // full writeup and the empirical sandbox testing behind these claims. This
 // header lets each binary voluntarily shed every capability it isn't using,
 // right after any privileged step is done, rather than running with a full

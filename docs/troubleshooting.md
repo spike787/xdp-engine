@@ -64,4 +64,4 @@
 ---
 
 See also: [Enforcement](enforcement.md), and the
-[README](../README.md#running-the-stack) for the startup order.
+[running by hand](running.md) for the startup order.

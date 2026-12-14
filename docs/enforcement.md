@@ -194,4 +194,4 @@ all three.
 ---
 
 See also: [Local API](local-api.md) for the `/decisions` feed, and the
-[README](../README.md) for running the stack by hand.
+[running by hand](running.md).

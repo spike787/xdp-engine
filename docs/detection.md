@@ -176,7 +176,7 @@ opt-in targets.
 ---
 
 See also: [Testing & attack simulation](testing.md) for exercising this
-pipeline end to end, and the [main README](../README.md) for build
+pipeline end to end, and [development](development.md) for build
 instructions.
 
 ## Spoofable signals and BanGuard
