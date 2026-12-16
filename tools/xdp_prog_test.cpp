@@ -349,6 +349,18 @@ std::uint32_t run(int prog_fd, const std::vector<std::uint8_t>& pkt) {
     return opts.retval;
 }
 
+// Average time, in ns, the program takes for `pkt` over a million runs
+// (BPF_PROG_TEST_RUN with repeat): the program alone, no driver.
+double time_ns(int prog_fd, const std::vector<std::uint8_t>& pkt) {
+    bpf_test_run_opts opts{};
+    opts.sz = sizeof(opts);
+    opts.data_in = pkt.data();
+    opts.data_size_in = static_cast<std::uint32_t>(pkt.size());
+    opts.repeat = 1000000;
+    if (bpf_prog_test_run_opts(prog_fd, &opts) != 0) return -1;
+    return opts.duration;
+}
+
 std::uint64_t sum_percpu(int map_fd, std::uint32_t key, int ncpus) {
     std::vector<std::uint64_t> vals(ncpus, 0);
     if (bpf_map_lookup_elem(map_fd, &key, vals.data()) != 0) return 0;
@@ -359,7 +371,8 @@ std::uint64_t sum_percpu(int map_fd, std::uint32_t key, int ncpus) {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    const bool bench = argc > 1 && std::string(argv[1]) == "--bench";
     // build/xdp_prog.bpf.o sits next to this program (build/xdp-prog-test).
     const std::string obj_path = paths::program_dir() + "/xdp_prog.bpf.o";
     struct bpf_object* obj = bpf_object__open_file(obj_path.c_str(), nullptr);
@@ -380,6 +393,34 @@ int main() {
     int proto_fd = bpf_object__find_map_fd_by_name(obj, "proto_stats");
     int stats_fd = bpf_object__find_map_fd_by_name(obj, "stats");
     int ncpus = libbpf_num_possible_cpus();
+
+    if (bench) {
+        // xdp-prog-test --bench: what the program itself costs per packet.
+        int blocked_fd = bpf_object__find_map_fd_by_name(obj, "blocked_ips");
+        PktOpts ack; ack.src = "203.0.113.200"; ack.tcp_flags = 0x10;
+        PktOpts syn; syn.src = "203.0.113.201";
+        PktOpts bad; bad.src = "198.51.100.66";
+        Pkt6Opts bad6; bad6.src = "2001:db8:66:1::9";
+        std::printf("| Packet | Program time |\n|---|---|\n");
+        std::printf("| TCP from an unblocked source (passed) | %.0f ns |\n", time_ns(prog_fd, make_pkt(ack)));
+        std::printf("| TCP SYN from an unblocked source (SYN rate and scan state checked and updated) | %.0f ns |\n",
+                    time_ns(prog_fd, make_pkt(syn)));
+        block_record rec{};
+        lpm_key k = pk("198.51.100.66");
+        bpf_map_update_elem(blocked_fd, &k, &rec, BPF_ANY);
+        std::printf("| From a blocked source, 1 entry (dropped) | %.0f ns |\n", time_ns(prog_fd, make_pkt(bad)));
+        for (int i = 0; i < 9999; i++) {
+            char ip[32];
+            std::snprintf(ip, sizeof ip, "10.%d.%d.%d", 1 + i / 65536, (i / 256) % 256, i % 256);
+            lpm_key f = pk(ip);
+            bpf_map_update_elem(blocked_fd, &f, &rec, BPF_ANY);
+        }
+        lpm_key k6 = pk("2001:db8:66:1::/64");
+        bpf_map_update_elem(blocked_fd, &k6, &rec, BPF_ANY);
+        std::printf("| From a blocked source, 10,000 entries (dropped) | %.0f ns |\n", time_ns(prog_fd, make_pkt(bad)));
+        std::printf("| From a blocked IPv6 /64, 10,000 entries (dropped) | %.0f ns |\n", time_ns(prog_fd, make_pkt6(bad6)));
+        return 0;
+    }
 
     auto proto_count = [&](int idx) { return sum_percpu(proto_fd, static_cast<std::uint32_t>(idx), ncpus); };
     auto passed_count = [&]() { return sum_percpu(stats_fd, kStatsPassedIdx, ncpus); };

@@ -1,0 +1,108 @@
+# Benchmarks
+
+All numbers here come from `tools/bench.sh`, run on a virtual machine
+with 2 cores (Intel Xeon at 2.1 GHz, Linux 6.18) and a veth pair: no
+physical network card. To run it yourself:
+
+```bash
+make && make xdp-prog-test
+sudo tools/bench.sh 10 20
+```
+
+The two arguments are seconds per drop-cost run and the number of
+block-latency runs. It needs 2 or more cores, `nft` and
+`iptables-legacy`, and refuses to run while the installed services have
+an XDP program attached.
+
+## The XDP program alone
+
+The kernel runs the program a million times on one packet
+(`BPF_PROG_TEST_RUN`) and reports the average. No driver is involved.
+
+| Packet | Program time |
+|---|---|
+| TCP from an unblocked source (passed) | 42 ns |
+| TCP SYN from an unblocked source (SYN rate and scan state checked and updated) | 66 ns |
+| From a blocked source, 1 entry (dropped) | 47 ns |
+| From a blocked source, 10,000 entries (dropped) | 59 ns |
+| From a blocked IPv6 /64, 10,000 entries (dropped) | 49 ns |
+
+A block list of 10,000 entries adds about 10 ns: the lookup is a
+longest-prefix-match trie, not a list.
+
+## Drop cost by filter and block-list size
+
+One source floods 64-byte TCP SYNs (valid checksums) at the host. That
+source is on a block list of 1 or 10,000 addresses. Four setups enforce it:
+
+- iptables (legacy, one rule per address in the `raw` table, which is the
+  classic setup);
+- `bouncer-nft` (an nftables interval set);
+- `bouncer-xdp`;
+- no filter at all, where the stack answers each SYN with a reset.
+
+Receiving runs in its own kernel thread on its own core, so that core's
+busy time divided by the packets it handled is the cost per packet.
+
+| Filter | Packets handled per second | Receive core busy | Cost per packet | Packets per second one core could drop |
+|---|---|---|---|---|
+| No filter (the stack answers each SYN) | 0.73 M | 99% | 1364 ns | 0.7 M |
+| iptables, 1 rule | 1.22 M | 88% | 638 ns | 1.6 M |
+| nftables (bouncer-nft), 1 address | 1.32 M | 95% | 717 ns | 1.4 M |
+| XDP (bouncer-xdp), 1 address | 0.98 M | 78% | 784 ns | 1.3 M |
+| iptables, 10,000 rules | 0.02 M | 100% | 45,123 ns | 0.02 M |
+| nftables (bouncer-nft), 10,000 addresses | 0.83 M | 83% | 998 ns | 1.0 M |
+| XDP (bouncer-xdp), 10,000 addresses | 1.10 M | 83% | 721 ns | 1.4 M |
+
+How to read it:
+
+- **Scaling is the clear result.** At 10,000 blocked addresses, iptables
+  checks its rules one by one and drops about 20,000 packets a second on
+  a core. nftables slows by about 40%. XDP doesn't slow at all.
+- **On a veth pair, XDP looks no cheaper than nftables for one entry.**
+  That's a property of veth: every packet starts as a kernel socket
+  buffer, and veth converts it before running XDP. Most of the ~750 ns is
+  that conversion; the program itself is ~50 ns (table above). A card
+  whose driver runs XDP natively hands the program the raw buffer before
+  any socket buffer exists. That should make a drop far cheaper there,
+  but it hasn't been measured here.
+- Run-to-run differences are about 10%.
+
+## Block latency
+
+The test writes 8 failed SSH logins to the log the engine reads, then
+times two things:
+
+- when the block decision appears in the database;
+- when the attacker's next TCP connection fails.
+
+It uses the engine, local-api and `bouncer-xdp` with its default 2-second
+poll, over 20 runs. Each run starts at a random moment, so it isn't in
+step with the poll.
+
+| From the 8th failed login to | Min | Median | Max |
+|---|---|---|---|
+| the block decision (engine) | 0.02 s | 0.12 s | 0.21 s |
+| packets dropped (bouncer-xdp, 2 s poll) | 0.43 s | 1.00 s | 2.18 s |
+
+Almost all of the wait is the bouncer's poll. `--poll-interval 1` halves
+it, at the cost of one more small HTTP request a second.
+
+## Related behaviour
+
+- **Existing connections.** A block drops every packet from the address,
+  so connections it already had stall and time out too.
+- **If the XDP program fails to load,** `bouncer-xdp` exits and nothing is
+  blocked (fail-open), and the engine refuses to start without it.
+- **Once the program is loaded,** it and its block list are pinned in the
+  kernel. Enforcement continues if the engine, local-api or the bouncer
+  stop or crash, and blocks expire in the kernel on their own.
+
+## Not measured yet
+
+- **A physical network card.** Wi-Fi drivers usually run XDP in generic
+  mode, which goes through a socket buffer much like veth. The engine's
+  start-up banner shows the mode on its `XDP:` line (`native` or
+  `generic`). A wired card with a native-XDP driver, flooded from a second
+  machine, would give the number that matters for a server.
+- **CPU cost under real mixed traffic,** rather than one flooding source.

@@ -41,6 +41,27 @@ single addresses or ranges, IPv4 and IPv6. An IPv6 attacker is counted
 by its whole `/64`. Repeat offenders get longer blocks (10 minutes, then
 an hour, then a day).
 
+## Numbers
+
+With 10,000 addresses blocked, one source flooding, receive side on one
+core:
+
+| | iptables | nftables | XDP |
+|---|---|---|---|
+| Cost per dropped packet | 45 µs | 1.0 µs | 0.72 µs |
+| Packets per second one core could drop | 0.02 M | 1.0 M | 1.4 M |
+
+- **The XDP program itself:** 50–60 ns per packet, whether 1 or 10,000
+  addresses are blocked.
+- **Block latency, from the 8th failed SSH login:** the engine decides in
+  0.12 s (median) and packets are dropped within 1.0 s (median; 2.2 s
+  at most with the default 2-second poll).
+
+Measured on a virtual link in a 2-core VM, where every packet has to be
+converted before XDP sees it; not yet on a physical card. Full tables,
+method and caveats: [benchmarks](docs/benchmarks.md) (`sudo
+tools/bench.sh` to run them yourself).
+
 ## Install as a service
 
 ```bash
@@ -109,8 +130,8 @@ can also run on another host. More: [architecture](docs/ARCHITECTURE.md),
 - Log lines can be forged by local users where sshd logs to a file
   (journald input is protected).
 - Kernel signals only alert, by design.
-- XDP dropped 1–2 million packets per second from one source on a
-  virtual link; it hasn't been measured on a physical network card.
+- Drop rates are measured on a virtual link only, not yet on a physical
+  network card ([benchmarks](docs/benchmarks.md)).
 
 ## Documentation
 
@@ -120,6 +141,7 @@ can also run on another host. More: [architecture](docs/ARCHITECTURE.md),
 - [Detection](docs/detection.md): parsers, rules, scores, replay and fuzzing
 - [Enforcement](docs/enforcement.md): bouncer-xdp, bouncer-nft, privileges, services
 - [Local API](docs/local-api.md): decisions, evidence export, Prometheus metrics
+- [Benchmarks](docs/benchmarks.md): drop cost against iptables and nftables, block latency
 - [Testing](docs/testing.md), [attack testbench](docs/testbench.md), [multi-host lab](docs/multihost-lab.md)
 - [Development](docs/development.md): building, tests, repository layout
 - [Troubleshooting](docs/troubleshooting.md)
