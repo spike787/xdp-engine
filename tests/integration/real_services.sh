@@ -62,6 +62,8 @@ cleanup() {
     for f in nginx.pid sshd.pid; do
         [[ -r $WORK/$f ]] && kill "$(cat "$WORK/$f")" 2>/dev/null
     done
+    # The engine runs as $RUN_AS: userdel below fails while it's still exiting.
+    [[ -n ${ENGINE_PID:-} ]] && wait "$ENGINE_PID" 2>/dev/null
     sleep 1
     ./build/bouncer-xdp cleanup "$HOST_IF" >/dev/null 2>&1 || true
     ip link del "$HOST_IF" 2>/dev/null || true
@@ -152,7 +154,7 @@ PermitRootLogin no
 MaxAuthTries 6
 LogLevel INFO
 EOF
-useradd -m -s /bin/sh "$LOGIN"
+id -u "$LOGIN" >/dev/null 2>&1 || useradd -m -s /bin/sh "$LOGIN"
 echo "$LOGIN:right-password-42" | chpasswd
 # sshd -e writes its messages to stderr; this writes them as rsyslog does.
 /usr/sbin/sshd -D -e -f "$WORK/sshd_config" 2>&1 | python3 -u -c '
@@ -175,7 +177,7 @@ LOCAL_API_TOKEN=$TOKEN ./build/bouncer-xdp "$HOST_IF" --lapi-url "http://127.0.0
 BG_PIDS+=($!)
 wait_for 10 test -e /sys/fs/bpf/xdp_engine/link_xdp_firewall || die "bouncer-xdp did not attach"
 
-useradd -r -M -s /usr/sbin/nologin "$RUN_AS"
+id -u "$RUN_AS" >/dev/null 2>&1 || useradd -r -M -s /usr/sbin/nologin "$RUN_AS"
 chown "$RUN_AS" "$WORK/db" "$WORK/state"
 cp -r config "$WORK/config"
 export XDP_ENGINE_SOCKET=$WORK/control.sock
@@ -220,6 +222,8 @@ if wait_for 5 guesser_blocked; then
     pass "the guesser is blocked in the kernel"
 else
     fail "the guesser still reaches sshd"
+    grep -a "10\.202\.0\.2\b" "$WORK/engine.log" | tail -n 8
+    tail -n 5 "$WORK/bouncer-xdp.log"
 fi
 for _ in $(seq 1 6); do ssh_try "$SSH_LUCKY" "$LOGIN" "guess-$RANDOM" || true; done
 ssh_try "$SSH_LUCKY" "$LOGIN" right-password-42 || true
