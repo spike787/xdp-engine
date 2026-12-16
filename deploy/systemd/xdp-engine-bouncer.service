@@ -33,7 +33,8 @@ ProtectClock=yes
 ProtectHostname=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 RestrictRealtime=yes
-ProtectKernelTunables=yes
+# No ProtectKernelTunables: it makes all of /sys read-only, including
+# /sys/fs/bpf despite ReadWritePaths, and the bouncer pins its maps there.
 ProtectControlGroups=yes
 RestrictNamespaces=yes
 MemoryDenyWriteExecute=yes
