@@ -83,11 +83,11 @@ sudo hping3 -S -p 80 --flood --rand-source <SERVER_IP>
 
 Wi-Fi tops out around 30k–80k frames/sec (802.11 airtime and ACKs), far
 below what XDP can drop. To see the drop rate without that limit, use the
-in-memory virtual lab. Where this was written it dropped 1–2 million
-packets per second. Read that number for what it is: a veth pair (no
-network-card driver), one source address, and limited by the generator.
-It says little about a physical card; at 10 Gbit/s, full speed with the
-smallest packets is 14.88 million packets per second.
+in-memory virtual lab. For measured numbers against iptables and
+nftables, and block latency, run `sudo tools/bench.sh` instead
+([benchmarks](benchmarks.md)); the steps below are for watching a flood
+on the dashboard. At 10 Gbit/s, full speed with the smallest packets is
+14.88 million packets per second, far above what a veth pair shows.
 
 1. **Start the virtual lab interface:**
    ```bash
