@@ -1,8 +1,15 @@
 # Benchmarks
 
-All numbers here come from `tools/bench.sh`, run on a virtual machine
-with 2 cores (Intel Xeon at 2.1 GHz, Linux 6.18) and a veth pair: no
-physical network card. To run it yourself:
+All numbers here come from `tools/bench.sh` on a veth pair: no physical
+network card. It was run on two machines:
+
+- **a laptop:** Intel Core i7-13650HX, Fedora 44, Linux 7.3, on mains
+  power;
+- **a virtual machine:** 2 cores, Intel Xeon at 2.1 GHz, Linux 6.18.
+
+The laptop's numbers come first: they're real hardware, and its receive
+core was saturated in every run, so the cost per packet is simply 1 s
+divided by what it handled. To run it yourself:
 
 ```bash
 make && make xdp-prog-test
@@ -18,6 +25,18 @@ an XDP program attached.
 
 The kernel runs the program a million times on one packet
 (`BPF_PROG_TEST_RUN`) and reports the average. No driver is involved.
+
+Laptop:
+
+| Packet | Program time |
+|---|---|
+| TCP from an unblocked source (passed) | 24 ns |
+| TCP SYN from an unblocked source (SYN rate and scan state checked and updated) | 53 ns |
+| From a blocked source, 1 entry (dropped) | 27 ns |
+| From a blocked source, 10,000 entries (dropped) | 35 ns |
+| From a blocked IPv6 /64, 10,000 entries (dropped) | 33 ns |
+
+Virtual machine:
 
 | Packet | Program time |
 |---|---|
@@ -44,6 +63,20 @@ source is on a block list of 1 or 10,000 addresses. Four setups enforce it:
 Receiving runs in its own kernel thread on its own core, so that core's
 busy time divided by the packets it handled is the cost per packet.
 
+Laptop:
+
+| Filter | Packets handled per second | Receive core busy | Cost per packet | Packets per second one core could drop |
+|---|---|---|---|---|
+| No filter (the stack answers each SYN) | 0.67 M | 100% | 1493 ns | 0.7 M |
+| iptables, 1 rule | 2.81 M | 100% | 356 ns | 2.8 M |
+| nftables (bouncer-nft), 1 address | 0.69 M | 100% | 1459 ns | 0.7 M |
+| XDP (bouncer-xdp), 1 address | 2.76 M | 100% | 362 ns | 2.8 M |
+| iptables, 10,000 rules | 0.03 M | 100% | 29,411 ns | 0.03 M |
+| nftables (bouncer-nft), 10,000 addresses | 0.61 M | 100% | 1638 ns | 0.6 M |
+| XDP (bouncer-xdp), 10,000 addresses | 2.70 M | 100% | 370 ns | 2.7 M |
+
+Virtual machine:
+
 | Filter | Packets handled per second | Receive core busy | Cost per packet | Packets per second one core could drop |
 |---|---|---|---|---|
 | No filter (the stack answers each SYN) | 0.73 M | 99% | 1364 ns | 0.7 M |
@@ -57,8 +90,15 @@ busy time divided by the packets it handled is the cost per packet.
 How to read it:
 
 - **Scaling is the clear result.** At 10,000 blocked addresses, iptables
-  checks its rules one by one and drops about 20,000 packets a second on
-  a core. nftables slows by about 40%. XDP doesn't slow at all.
+  checks its rules one by one and drops 20,000–30,000 packets a second
+  on a core. nftables slows by 15–40%. XDP doesn't slow at all.
+- **On the laptop, bouncer-nft costs about what no filter does.** Its
+  chain is on the `input` hook, which comes after connection tracking
+  and routing. Fedora loads connection tracking (firewalld), so each
+  packet is tracked and routed before it's dropped. The iptables rules
+  here are in the `raw` table, which runs before connection tracking.
+  The virtual machine had no connection tracking loaded, so there the
+  two cost the same.
 - **On a veth pair, XDP looks no cheaper than nftables for one entry.**
   That's a property of veth: every packet starts as a kernel socket
   buffer, and veth converts it before running XDP. Most of the ~750 ns is
@@ -80,10 +120,15 @@ It uses the engine, local-api and `bouncer-xdp` with its default 2-second
 poll, over 20 runs. Each run starts at a random moment, so it isn't in
 step with the poll.
 
-| From the 8th failed login to | Min | Median | Max |
-|---|---|---|---|
-| the block decision (engine) | 0.02 s | 0.12 s | 0.21 s |
-| packets dropped (bouncer-xdp, 2 s poll) | 0.43 s | 1.00 s | 2.18 s |
+| From the 8th failed login to | Machine | Min | Median | Max |
+|---|---|---|---|---|
+| the block decision (engine) | laptop | 0.04 s | 0.10 s | 0.21 s |
+| packets dropped (bouncer-xdp, 2 s poll) | laptop | 0.34 s | 1.65 s | 2.28 s |
+| the block decision (engine) | virtual machine | 0.02 s | 0.12 s | 0.21 s |
+| packets dropped (bouncer-xdp, 2 s poll) | virtual machine | 0.43 s | 1.00 s | 2.18 s |
+
+With a 2-second poll the drop comes anywhere from almost at once to just
+over 2 s after the decision; 20 runs give medians from 1.0 to 1.65 s.
 
 Almost all of the wait is the bouncer's poll. `--poll-interval 1` halves
 it, at the cost of one more small HTTP request a second.
@@ -100,8 +145,9 @@ it, at the cost of one more small HTTP request a second.
 
 ## Not measured yet
 
-- **A physical network card.** Wi-Fi drivers usually run XDP in generic
-  mode, which goes through a socket buffer much like veth. The engine's
+- **A physical network card.** The laptop's wired (Realtek `r8169`)
+  and Wi-Fi (`rtw89`) drivers have no native XDP; most laptops' don't. In
+  generic mode, XDP goes through a socket buffer much like veth. The engine's
   start-up banner shows the mode on its `XDP:` line (`native` or
   `generic`). A wired card with a native-XDP driver, flooded from a second
   machine, would give the number that matters for a server.
