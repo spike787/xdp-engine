@@ -44,21 +44,21 @@ an hour, then a day).
 ## Numbers
 
 With 10,000 addresses blocked, one source flooding, receive side on one
-core:
+core of an Intel Core i7-13650HX laptop:
 
 | | iptables | nftables | XDP |
 |---|---|---|---|
-| Cost per dropped packet | 45 µs | 1.0 µs | 0.72 µs |
-| Packets per second one core could drop | 0.02 M | 1.0 M | 1.4 M |
+| Cost per dropped packet | 29 µs | 1.6 µs | 0.37 µs |
+| Packets per second one core could drop | 0.03 M | 0.6 M | 2.7 M |
 
-- **The XDP program itself:** 50–60 ns per packet, whether 1 or 10,000
-  addresses are blocked.
-- **Block latency, from the 8th failed SSH login:** the engine decides in
-  0.12 s (median) and packets are dropped within 1.0 s (median; 2.2 s
-  at most with the default 2-second poll).
+- **The XDP program itself:** 27–35 ns per dropped packet, whether 1 or
+  10,000 addresses are blocked.
+- **Block latency, from the 8th failed SSH login:** the engine decides
+  within about 0.1 s, and packets are dropped 1–1.7 s after the login
+  (median; at most 2.3 s with the default 2-second poll).
 
-Measured on a virtual link in a 2-core VM, where every packet has to be
-converted before XDP sees it; not yet on a physical card. Full tables,
+Measured on a virtual link, where every packet has to be converted before
+XDP sees it; not yet on a physical card with native XDP. Full tables,
 method and caveats: [benchmarks](docs/benchmarks.md) (`sudo
 tools/bench.sh` to run them yourself).
 
