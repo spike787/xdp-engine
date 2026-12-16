@@ -137,5 +137,7 @@ jobs:
         sudo apt-get install -y nginx-light openssh-server sshpass
         sudo systemctl stop nginx || true
         sudo tests/integration/real_services.sh
+    - name: Installed services under systemd
+      run: sudo tests/integration/services.sh
     - name: Demo
       run: sudo DEMO_CHECK=1 make demo
