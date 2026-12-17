@@ -124,6 +124,8 @@ starting at a random moment. `sudo tools/bench.sh 0 20` runs only this.
 
 | From the 8th failed login to | Machine | Min | Median | Max |
 |---|---|---|---|---|
+| the block decision (engine) | laptop | under 1 ms | under 1 ms | under 1 ms |
+| packets dropped | laptop | 0.5 ms | 0.8 ms | 1.0 ms |
 | the block decision (engine) | virtual machine | under 1 ms | under 1 ms | under 1 ms |
 | packets dropped | virtual machine | 0.1 ms | 0.7 ms | 1.1 ms |
 
