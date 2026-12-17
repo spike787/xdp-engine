@@ -147,7 +147,68 @@ Before, each step waited for a timer:
 | as above, and the bouncer applies blocks on its 2 s poll | laptop | 0.34 s | 1.65 s | 2.28 s |
 | as above, and the bouncer applies blocks on its 2 s poll | virtual machine | 0.43 s | 1.00 s | 2.18 s |
 
-## Related behaviour
+## Against fail2ban and CrowdSec
+
+`sudo tools/compare.py` runs xdp-engine, fail2ban and CrowdSec one after
+the other against the same SSH attacks, on a virtual network like the
+tests above. Each tool gets its own copy of its default settings and
+reads its own log file:
+
+- **fail2ban:** the `sshd` jail (5 failures in 10 minutes), `backend =
+  auto` (which picks inotify when pyinotify is installed), banning with
+  `nftables-allports`.
+- **CrowdSec:** the `sshd` collection's parsers and scenarios, the nftables
+  firewall bouncer with its default `update_frequency` of 10 s, and again
+  with 1 s.
+- **xdp-engine:** as installed: the engine, local-api and `bouncer-xdp`.
+
+Two measurements:
+
+1. **Time to block:** 10 failed SSH logins are written to the log at once
+   (more than any of the three needs); the time runs from that write to
+   the attacker's first refused connection. 20 runs, each from a new
+   address, at random moments.
+2. **A heavy log:** 100,000 failed logins from 25,000 addresses, 4 each
+   (below every tool's threshold, so nothing is blocked), then one
+   attack. The time runs from the first line written until that attacker
+   is blocked, so the tool has read everything; CPU time and peak memory
+   are summed over all of the tool's processes.
+
+On GitHub (the Compare workflow; AMD EPYC 7763, 4 cores, Ubuntu 24.04,
+CrowdSec's current release from its own repository):
+
+| Time to block | Version | Min | Median | Max |
+|---|---|---|---|---|
+| xdp-engine | this tree | 0.4 ms | **0.8 ms** | 0.8 ms |
+| fail2ban | 1.0.2 (inotify) | 20 ms | 366 ms | 776 ms |
+| CrowdSec, bouncer every 10 s (default) | 1.8.3, bouncer 0.0.38 | 7.26 s | 8.51 s | 9.71 s |
+| CrowdSec, bouncer every 1 s | 1.8.3, bouncer 0.0.38 | 1.15 s | 1.49 s | 1.92 s |
+
+| 100,000 lines, then one attack | Attacker blocked after | CPU time | Lines per CPU second | Peak memory |
+|---|---|---|---|---|
+| xdp-engine | **103 ms** | **0.58 s** | 172,414 | **50 MB** |
+| fail2ban | 18.51 s | 19.89 s | 5,028 | 81 MB |
+| CrowdSec, bouncer every 10 s | 29.67 s | 39.38 s | 2,539 | 2,254 MB |
+| CrowdSec, bouncer every 1 s | 19.67 s | 34.45 s | 2,903 | 2,403 MB |
+
+On the virtual machine (2 cores, Ubuntu's CrowdSec 1.4.6): time to block
+0.7 ms (xdp-engine), 460 ms (fail2ban), 8.57 s and 1.21 s (CrowdSec); the
+heavy log took 0.46 s, 9.23 s and 33.56 s of CPU, and 49 MB, 93 MB and
+2,491 MB of memory.
+
+What this does and doesn't say:
+
+- Most of CrowdSec's time to block is its firewall bouncer's poll; with
+  1 s it blocks in about 1.5 s. Its memory is one leaky bucket per source
+  address: the heavy log has 25,000.
+- fail2ban's time is reading the log line by line in Python, then running
+  `nft` for the ban.
+- xdp-engine's CPU includes storing every event in its database (and
+  local-api and the bouncer), which the others don't do.
+- Only an SSH brute force through log lines is compared. CrowdSec's
+  shared blocklists, its many scenarios and its multi-machine setup, and
+  fail2ban's many jails, aren't measured; neither is web detection.
+
 
 - **Existing connections.** A block drops every packet from the address,
   and the engine resets the TCP connections it already had at once
