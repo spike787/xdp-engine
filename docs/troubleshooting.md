@@ -40,6 +40,22 @@
 **`block` replies "refused"**
 - The address or range overlaps the allowlist (the host's own addresses,
   gateways, `--allow`, `allow`). The engine log says which entry.
+- Or it is protected: the reply says why (a resolver, a logged-in
+  session, an address that logged in over SSH in the last 24 h). Add
+  `force` if you really mean it.
+
+**I locked myself out**
+- From another address, or your provider's web console:
+  `sudo engine-cli why <your address>` says what blocked it, and
+  `sudo engine-cli unblock <your address>` (or `unblock all`) lifts it.
+- To stop all blocking at once: `sudo engine-cli mode detect` and
+  `sudo engine-cli unblock all`. To remove the XDP program entirely, see
+  "How do I detach XDP completely?" below.
+- To avoid it: a successful SSH login protects its address from automatic
+  blocks for 24 hours, and so does an open session. When turning on
+  blocking over SSH, use `engine-cli mode enforce trial`: unless you
+  confirm with `engine-cli mode enforce`, it switches itself back off
+  after 10 minutes and lifts what it blocked.
 
 **The dashboard badge stays on "Loading Mode..."**
 - The dashboard prints the database it opened at start. It uses

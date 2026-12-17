@@ -47,6 +47,7 @@
 #include "inline_check.h"
 #include "kernel_events.h"
 #include "log_detectors.h"
+#include "login_trust.h"
 #include "logger.h"
 #include "notifier.h"
 #include "options.h"
@@ -324,7 +325,17 @@ int run_engine(const Options& o) {
         for (const auto& a : never_block) runner.ban_guard().add_never_block(a);
 
         EventSink sink{rules, runner, storage};
-        EventCallback on_event = [&sink](const Event& e) { sink(e); };
+        // A successful SSH login protects its address from automatic
+        // blocks for a day (login_trust.h), before any rule sees it.
+        LoginTrust login_trust;
+        EventCallback on_event = [&sink, &login_trust, &runner](const Event& e) {
+            if (auto who = login_trust.observe(e)) {
+                runner.trust(*who, LoginTrust::kTrustFor);
+                xlog::info("TRUST", *who + " logged in over SSH: no automatic blocks for it for 24 h",
+                           {{"ip", *who}});
+            }
+            sink(e);
+        };
 
         // --- Readers and monitors (each on its own thread) -------------------
         SshDetector ssh{o.auth_log, on_event, o.state_dir};
@@ -435,9 +446,10 @@ int run_engine(const Options& o) {
                 }
             }
         }};
-        std::jthread hup_thread{[&reload](std::stop_token st) {
+        std::jthread hup_thread{[&reload, &commands](std::stop_token st) {
             while (!st.stop_requested()) {
                 if (g_reload.exchange(false)) reload();
+                commands.tick([](const std::string& s) { xlog::warn("MODE", s); });
                 std::this_thread::sleep_for(std::chrono::milliseconds(200));
             }
         }};

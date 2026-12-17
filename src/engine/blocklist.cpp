@@ -121,6 +121,11 @@ bool BlockList::block(const std::string& text, std::string_view reason, std::chr
     const auto key = addrpfx::parse(*canon);
     const bool in_kernel = blocked_fd_ >= 0 && key && write_kernel(*key, duration);
     if (key && on_block_) on_block_(*key);
+    if (!manual) {
+        std::lock_guard<std::mutex> lock(recent_mutex_);
+        recent_automatic_.emplace_back(std::chrono::steady_clock::now(), *canon);
+        if (recent_automatic_.size() > 10000) recent_automatic_.pop_front();
+    }
     const char* how = in_kernel             ? " (dropped in the kernel now)"
                       : blocked_fd_ >= 0    ? " (decision recorded, bouncer-xdp will enforce on its next poll)"
                                             : " (decision recorded, the bouncer will enforce)";
@@ -157,6 +162,15 @@ bool BlockList::unblock(const std::string& text) {
     if (auto key = addrpfx::parse(*canon); key && blocked_fd_ >= 0) bpf_map_delete_elem(blocked_fd_, &*key);
     print_log("[RELEASE]", *canon + " (manual unblock, decision recorded)");
     return true;
+}
+
+std::vector<std::string> BlockList::automatic_blocks_since(std::chrono::steady_clock::time_point since) const {
+    std::lock_guard<std::mutex> lock(recent_mutex_);
+    std::vector<std::string> out;
+    for (const auto& [when, addr] : recent_automatic_) {
+        if (when >= since) out.push_back(addr);
+    }
+    return out;
 }
 
 bool BlockList::blocked_in_kernel(const std::string& addr) const {

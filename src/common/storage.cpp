@@ -508,6 +508,42 @@ void Storage::insert_event(const Event& e) { enqueue(e); }
 void Storage::insert_alert(const Alert& a) { enqueue(a); }
 void Storage::insert_action(const ActionRecord& act) { enqueue(act); }
 
+void Storage::print_history(const std::string& ip, int limit, std::function<void(const std::string&)> out) {
+    flush();
+    std::lock_guard<std::mutex> lock(db_mutex_);
+    auto run = [&](const char* sql, const char* heading, auto format) {
+        sqlite3_stmt* raw = nullptr;
+        if (sqlite3_prepare_v2(db_.get(), sql, -1, &raw, nullptr) != SQLITE_OK) return;
+        StmtPtr st(raw);
+        sqlite3_bind_text(st.get(), 1, ip.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(st.get(), 2, limit);
+        out(heading);
+        int n = 0;
+        while (sqlite3_step(st.get()) == SQLITE_ROW) {
+            auto col = [&](int i) {
+                const unsigned char* t = sqlite3_column_text(st.get(), i);
+                return t ? std::string(reinterpret_cast<const char*>(t)) : std::string();
+            };
+            out("  [" + col(0) + "] " + format(col));
+            n++;
+        }
+        if (n == 0) out("  (none)");
+    };
+    run("SELECT ts, rule, action, label FROM alerts WHERE src_ip = ? ORDER BY id DESC LIMIT ?", "Alerts:",
+        [](auto col) {
+            std::string s = col(1) + " (" + col(2) + ")";
+            if (!col(3).empty()) s += " label " + col(3);
+            return s;
+        });
+    run("SELECT ts, type, user, detail FROM events WHERE src_ip = ? ORDER BY id DESC LIMIT ?", "Events:",
+        [](auto col) {
+            std::string s = col(1);
+            if (!col(2).empty()) s += " user " + col(2);
+            if (!col(3).empty()) s += ": " + col(3).substr(0, 120);
+            return s;
+        });
+}
+
 void Storage::print_last_alerts(int limit, std::function<void(const std::string&)> out) {
     flush();
     std::lock_guard<std::mutex> lock(db_mutex_);

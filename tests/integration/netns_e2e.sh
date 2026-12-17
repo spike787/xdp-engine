@@ -221,6 +221,26 @@ else
 fi
 if can_connect "$CLIENT_IP"; then pass "$CLIENT_IP is unaffected"; else fail "$CLIENT_IP was blocked too"; fi
 
+echo "== 2b. an address that logged in isn't blocked"
+# The operator logs in, then mistypes a password eight times: an alert, not
+# a lock-out (login_trust.h).
+echo "$(date '+%b %d %H:%M:%S') e2e sshd[4243]: Accepted publickey for alice from $CLIENT_IP port 50100 ssh2" >>"$WORK/auth.log"
+sleep 0.5
+for i in 1 2 3 4 5 6 7 8 9; do
+    echo "$(date '+%b %d %H:%M:%S') e2e sshd[4244]: Failed password for alice from $CLIENT_IP port 5010$i ssh2" >>"$WORK/auth.log"
+done
+if wait_for 10 has_alert SSH_BRUTE_FORCE "$CLIENT_IP"; then pass "the operator's typos still raise an alert"; else fail "no alert for $CLIENT_IP"; fi
+sleep 1
+if can_connect "$CLIENT_IP"; then pass "but $CLIENT_IP isn't blocked: it logged in"; else fail "$CLIENT_IP was blocked after logging in"; fi
+out=$(./build/engine-cli why "$CLIENT_IP" 2>&1)
+if grep -q "Protected from automatic blocks: yes, logged in over SSH" <<<"$out"; then
+    pass "engine-cli why says so"
+else
+    fail "engine-cli why said: $out"
+fi
+out=$(./build/engine-cli block "$CLIENT_IP" 2>&1)
+if grep -q "^refused: $CLIENT_IP is logged in over SSH" <<<"$out"; then pass "a manual block of it needs force"; else fail "manual block said: $out"; fi
+
 echo "== 3. the block survives an engine restart"
 stop_engine
 sleep 2

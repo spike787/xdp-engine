@@ -127,6 +127,17 @@ bool PlaybookRunner::add_never_block(const std::string& text) {
     return guard_.add_never_block(f);
 }
 
+void PlaybookRunner::trust(const std::string& addr, std::chrono::seconds for_how_long) {
+    std::lock_guard<std::mutex> lock(exec_mutex_);
+    const auto now = BanGuard::Clock::now();
+    guard_.trust(addr, now + for_how_long, now);
+}
+
+std::string PlaybookRunner::protection(const std::string& text) {
+    std::lock_guard<std::mutex> lock(exec_mutex_);
+    return guard_.protection(text);
+}
+
 void PlaybookRunner::adopt_config(const PlaybookRunner& fresh) {
     std::lock_guard<std::mutex> lock(exec_mutex_);
     playbooks_ = fresh.playbooks_;
