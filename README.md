@@ -40,7 +40,10 @@ Blocks are enforced in the network driver (XDP) or with nftables, for
 single addresses or ranges, IPv4 and IPv6. An IPv6 attacker is counted
 by its whole `/64`. Repeat offenders get longer blocks (10 minutes, then
 an hour, then a day). Connections a blocked address already had are
-reset at once, so a session it opened doesn't linger.
+reset at once, so a session it opened doesn't linger. With one line in
+nginx's config, nginx asks the engine before passing each request on, so
+the first SQL injection is refused and never reaches your app
+([inline check](docs/detection.md#refusing-web-attacks-inline-nginx)).
 
 ## Numbers
 
@@ -58,6 +61,9 @@ core of an Intel Core i7-13650HX laptop:
   the attacker's packets being dropped:** 0.8 ms (median of 20 runs on
   the same laptop; 1.0 ms at most). The engine is woken by the kernel
   when the log changes and writes the block into the kernel itself.
+- **Web attacks, inline:** nginx asks the engine before passing a request
+  on; the engine decides in about 25 µs, and the first SQL injection gets
+  a 403 without reaching the app.
 
 Measured on a virtual link, where every packet has to be converted before
 XDP sees it; not yet on a physical card with native XDP. Full tables,

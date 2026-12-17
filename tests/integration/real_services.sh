@@ -4,14 +4,18 @@
 # The engine against real servers: nginx and OpenSSH, on a virtual network
 # like netns_e2e.sh's, with the engine running as an unprivileged user.
 #   1. a corpus of web attacks through nginx: at least MIN_RECALL raise an
-#      alert, and a detected attacker is blocked in the kernel;
+#      alert, and a detected attacker is blocked in the kernel. nginx asks
+#      the engine first (deploy/nginx/xdp-engine.conf): at least
+#      MIN_INLINE are refused before reaching the app, the first SQL
+#      injection among them;
 #   2. a corpus of ordinary requests (many that look like attacks to a
-#      naive matcher): none raises an alert or a block;
+#      naive matcher): none raises an alert or a block, none is refused;
 #   3. a 20 KB request line with an injection at the end is still caught;
 #   4. sshd: password guessing is blocked; a user with two typos isn't;
 #      a login after six failures raises an alert and isn't blocked;
 #   5. the engine runs without capabilities, with seccomp, and refuses
-#      control commands from an ordinary user.
+#      control commands from an ordinary user;
+#   6. with the engine stopped, nginx lets requests through (fail open).
 #
 # Needs: root, nginx, sshd, sshpass, python3, iproute2 and a built tree
 # (make). sshd's messages go through a minimal syslog formatter, as rsyslog
@@ -33,11 +37,13 @@ API_PORT=18089
 RUN_AS=xe-e2e
 LOGIN=xe-e2e-login
 MIN_RECALL=${MIN_RECALL:-0.95}
+MIN_INLINE=${MIN_INLINE:-0.95}
 
 [[ $EUID -eq 0 ]] || { echo "run as root" >&2; exit 1; }
 for t in nginx sshd sshpass python3; do
     command -v "$t" >/dev/null || [[ -x /usr/sbin/$t ]] || { echo "needs $t" >&2; exit 1; }
 done
+mountpoint -q /sys/fs/bpf || mount -t bpf bpf /sys/fs/bpf
 [[ ! -e /sys/fs/bpf/xdp_engine/link_xdp_firewall ]] || {
     echo "an XDP program is already pinned (installed services?); stop them first" >&2
     exit 1
@@ -120,6 +126,7 @@ ip netns exec "$NS" ip link set "$PEER_IF" up
 mkdir -p "$WORK/www/cgi-bin" "$WORK/db" "$WORK/state" "$WORK/nginx-tmp"
 echo "hello" >"$WORK/www/index.html"
 chmod -R a+rX "$WORK/www"
+sed "s|/run/xdp_engine-inline.sock|$WORK/inline.sock|" deploy/nginx/xdp-engine.conf >"$WORK/xdp-engine-nginx.conf"
 cat >"$WORK/nginx.conf" <<EOF
 user nobody nogroup;
 worker_processes 1;
@@ -133,6 +140,7 @@ http {
     server {
         listen $HOST_IP:$WEB_PORT;
         root $WORK/www;
+        include $WORK/xdp-engine-nginx.conf;
     }
 }
 EOF
@@ -182,7 +190,7 @@ chown "$RUN_AS" "$WORK/db" "$WORK/state"
 cp -r config "$WORK/config"
 export XDP_ENGINE_SOCKET=$WORK/control.sock
 ./build/engine "$HOST_IF" --enforce --user "$RUN_AS" --auth-log "$WORK/auth.log" --access-log "$WORK/access.log" \
-    --config-dir "$WORK/config" --db "$WORK/db/engine.db" --state-dir "$WORK/state" \
+    --inline-check "$WORK/inline.sock" --config-dir "$WORK/config" --db "$WORK/db/engine.db" --state-dir "$WORK/state" \
     </dev/null >"$WORK/engine.log" 2>&1 &
 ENGINE_PID=$!
 BG_PIDS+=("$ENGINE_PID")
@@ -197,6 +205,34 @@ if python3 tests/integration/real_corpus.py score "$WORK/attacks.map" "$WORK/ben
     pass "web corpora: recall at or above $MIN_RECALL, nothing ordinary flagged"
 else
     fail "web corpora (above)"
+fi
+if python3 tests/integration/real_corpus.py inline "$WORK/attacks.map" "$WORK/benign.map" "$MIN_INLINE"; then
+    pass "inline: at least $MIN_INLINE of attacks refused before reaching the app, nothing ordinary refused"
+else
+    fail "inline check (above)"
+fi
+inline_us() {  # average time the engine took per answer, in microseconds
+    python3 - "$WORK/db/engine.db" <<'EOF'
+import sqlite3, sys
+db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+c = dict(db.execute("SELECT name, value FROM engine_counters WHERE name LIKE 'inline_%'"))
+n = c.get("inline_allowed", 0) + c.get("inline_refused", 0)
+if n < 99:
+    sys.exit(1)
+print(f"{c.get('inline_decide_microseconds', 0) / n:.0f} {n}")
+EOF
+}
+if wait_for 15 inline_us >/dev/null; then
+    read -r avg n < <(inline_us)
+    if [[ $avg -lt 1000 ]]; then pass "the engine answered nginx in $avg µs on average ($n questions)"; else fail "answers took $avg µs on average"; fi
+else
+    fail "no inline counters in the database"
+fi
+first_status=$(head -n 1 "$WORK/attacks.map" | cut -f2)
+if [[ $first_status == 403 ]]; then
+    pass "the first SQL injection was refused by nginx, before reaching the app"
+else
+    fail "the first SQL injection got $first_status"
 fi
 first_sqli=$(head -n 1 "$WORK/attacks.map" | cut -f1)
 sqli_blocked() { ! tcp_ok "$first_sqli" "$WEB_PORT"; }
@@ -255,6 +291,18 @@ else
     pass "an ordinary user can't use the control socket ($out)"
 fi
 if ./build/engine-cli list >/dev/null 2>&1; then pass "root can"; else fail "root can't use the control socket"; fi
+
+echo "== 6. nginx with the engine stopped"
+kill "$ENGINE_PID"
+wait "$ENGINE_PID" 2>/dev/null || true
+ENGINE_PID=""
+code=$(ip netns exec "$NS" curl -s -o /dev/null -w '%{http_code}' -m 5 --interface 10.202.1.120 --path-as-is \
+    "http://$HOST_IP:$WEB_PORT/item?id=1'+OR+'1'='1" || true)
+if [[ $code == 404 ]]; then
+    pass "requests pass (fail open): an injection now reaches the app ($code)"
+else
+    fail "with the engine stopped nginx answered $code"
+fi
 
 echo
 if [[ $failures -eq 0 ]]; then

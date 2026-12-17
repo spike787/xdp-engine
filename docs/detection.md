@@ -349,6 +349,55 @@ and blocks nothing.
 (and User-Agent for SQLi and scanners). POST bodies are not in access logs,
 so injections sent only in a body are not seen.
 
+## Refusing web attacks inline (nginx)
+
+From the access log the engine sees a request only after nginx has passed
+it to the app: the first SQL injection reaches the app, and the address is
+blocked after. With one line in nginx's config, nginx asks the engine
+first, and refuses (403) what the engine would block for:
+
+```nginx
+server {
+    ...
+    include /opt/xdp-engine/nginx/xdp-engine.conf;
+}
+```
+
+then `sudo systemctl reload nginx`. The snippet
+([deploy/nginx/xdp-engine.conf](../deploy/nginx/xdp-engine.conf)) uses
+nginx's `auth_request`: for each request nginx asks the engine over a
+local socket (`--inline-check`, by default `/run/xdp_engine-inline.sock`),
+and the engine answers *pass* or *refuse*.
+
+- **What is refused:** a request that alone is enough for an http_* rule
+  that blocks (score summed per source, a threshold one request reaches,
+  a block step in its playbook), judged by the same classifier as log
+  lines; and any request from an address that is blocked (behind a proxy
+  or CDN, where XDP sees only the proxy). Rules counted over many
+  requests (recon, floods) still act from the log.
+- **What isn't changed:** the answer is all the check does. nginx logs the
+  refused request (status 403), and the engine reads that line as before:
+  that is what raises the alert and blocks the address. So a question
+  forged on the socket can't get anyone blocked.
+- **Detect mode** refuses nothing; the engine logs what it would have
+  refused.
+- **If the engine is down,** nginx can't connect and lets requests through
+  (fail open). nginx's error log then has a `connect() ... failed` line
+  per request.
+- **Cost:** the engine takes about 25 µs to decide. Through a real nginx
+  on a virtual machine, a request took 136 µs instead of 82 µs (median;
+  p99 246 µs instead of 116 µs).
+- With the shipped attack and ordinary-request samples
+  (`tests/corpus/`), all 48 attacks were refused before reaching the app
+  and none of the 51 ordinary requests was
+  ([real_services.sh](../tests/integration/real_services.sh)).
+- The engine log says what it refused, at most 20 lines a second; the
+  metrics count `inline_allowed`, `inline_refused`, `inline_would_refuse`
+  and `inline_decide_microseconds`.
+- Only nginx has a snippet so far. With SELinux enforcing, check nginx's
+  error log for `Permission denied` on the socket: then the policy stops
+  nginx from connecting, and requests pass unchecked.
+
 ## Web logs behind a proxy, and JSON logs
 
 Behind a reverse proxy, CDN or load balancer, nginx's `$remote_addr` is

@@ -70,6 +70,10 @@ popup. From another machine, use an SSH tunnel (`ssh -L
   (optional, dnsmasq query log) pick the logs to read;
   `--state-dir DIR` (default `./state`) keeps read positions across
   restarts; `--db FILE` (default `engine.db`) is the database.
+- `--inline-check SOCKET|auto|off`: where nginx asks the engine about a
+  request before passing it on (see [Refusing web attacks
+  inline](detection.md#refusing-web-attacks-inline-nginx)). `auto`, the
+  default, is `/run/xdp_engine-inline.sock` (next to the control socket).
 - `--allow ADDR|RANGE` adds to the kernel allowlist and `--never-block
   ADDR|RANGE` to the list automatic blocks never touch (both repeatable).
 - `--trusted-proxy ADDR|RANGE` (repeatable): your reverse proxy, CDN or

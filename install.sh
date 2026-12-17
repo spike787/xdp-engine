@@ -82,6 +82,9 @@ echo "Installing programs to $PREFIX..."
 install -d -m 0755 -o root -g root "$PREFIX"
 install -m 0755 -o root -g root "${BINARIES[@]/#/build/}" "$PREFIX/"
 install -m 0644 -o root -g root build/xdp_prog.bpf.o "$PREFIX/"
+# The nginx snippet for the inline check (deploy/nginx/xdp-engine.conf).
+install -d -m 0755 -o root -g root "$PREFIX/nginx"
+install -m 0644 -o root -g root deploy/nginx/xdp-engine.conf "$PREFIX/nginx/"
 # The web dashboard, served by local-api at /ui/.
 rm -rf "$PREFIX/dashboard"
 install -d -m 0755 -o root -g root "$PREFIX/dashboard"
@@ -192,6 +195,15 @@ Start:    sudo systemctl enable --now xdp-engine-api xdp-engine-bouncer xdp-engi
 Status:   systemctl status xdp-engine     Logs: journalctl -u xdp-engine -f
 Dashboard: http://127.0.0.1:8088/ui/ (your LOCAL_API_PORT; sign in with LOCAL_API_TOKEN from $CONF/xdp-engine.env)
 EOF
+if command -v nginx >/dev/null 2>&1 || [[ -x /usr/sbin/nginx ]]; then
+    if grep -rqs "$PREFIX/nginx/xdp-engine.conf" /etc/nginx; then
+        echo "nginx:    asks the engine before passing requests on (include found in /etc/nginx)"
+    else
+        echo "nginx:    to refuse attacks before they reach your app, add this line inside each server { }"
+        echo "          block, then sudo systemctl reload nginx:"
+        echo "          include $PREFIX/nginx/xdp-engine.conf;"
+    fi
+fi
 if systemctl is-active --quiet xdp-engine; then
     echo "The services are running; restart them to use what was just installed:"
     echo "          sudo systemctl restart xdp-engine-api xdp-engine-bouncer xdp-engine"
