@@ -459,7 +459,7 @@ inline std::string deserialization(const std::string& v, int& score) {
         return with_gadget("Java serialized object", s);
     }
     if (s.rfind("rO0AB", 0) == 0) return with_gadget("Java serialized object", base64_decode(s));
-    if (RE2::PartialMatch(s, *p.java_magic_hex)) return with_gadget("Java serialized object", hex_decode(s));
+    if (RE2::PartialMatch(re2::StringPiece(s.data(), s.size()), *p.java_magic_hex)) return with_gadget("Java serialized object", hex_decode(s));
     // .NET BinaryFormatter (Base64 of 00 01 00 00 00 FF FF FF FF)
     if (s.rfind("AAEAAAD/////", 0) == 0) return with_gadget(".NET serialized object", base64_decode(s));
     // Python pickle: protocol 2-5 begins 80 02..05 ("gAJ" .. "gAW" in
