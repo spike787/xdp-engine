@@ -376,7 +376,7 @@ int main(int argc, char** argv) {
         const std::string content_type = (format == "csv") ? "text/csv" : "application/json";
         res.set_header("Content-Disposition", "attachment; filename=\"" + type + "." + format + "\"");
         if (page.rows == limit) res.set_header("X-Next-After-Id", std::to_string(page.last_id));
-        res.set_content(body, content_type);
+        res.set_content(body, content_type.c_str());  // cpp-httplib 0.10 (Ubuntu 22.04) takes a C string
     });
 
     // Prometheus metrics. Auth-gated the same as
