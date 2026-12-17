@@ -10,7 +10,8 @@
 #      ready);
 #   2. local-api refuses a request for another Host;
 #   3. an SSH brute force (log lines) is blocked in the kernel, by the
-#      engine itself;
+#      engine itself, and the attacker's open connection is reset (the
+#      helper runs as the service user with only CAP_NET_ADMIN);
 #   4. systemctl reload re-reads the rules; after systemctl restart the
 #      engine takes commands at once;
 #   5. the bouncer starts again after its pins were removed (it has to
@@ -50,8 +51,12 @@ die() {
     exit 1
 }
 PROBE_PID=""
+HOLD_PIDS=()
+HOLD_OUT=$(mktemp /tmp/xe-svc-hold.XXXXXX)
 cleanup() {
     [[ -n $PROBE_PID ]] && kill "$PROBE_PID" 2>/dev/null
+    for p in "${HOLD_PIDS[@]}"; do kill "$p" 2>/dev/null; done
+    rm -f "$HOLD_OUT"
     [[ -x ./uninstall.sh && -e /opt/xdp-engine ]] && ./uninstall.sh --purge >/dev/null 2>&1
     ip link del "$HOST_IF" 2>/dev/null || true
     ip netns del "$NS" 2>/dev/null || true
@@ -87,6 +92,8 @@ ip netns exec "$NS" ip addr add "$CLIENT/24" dev "$PEER_IF"
 ip netns exec "$NS" ip link set "$PEER_IF" up
 python3 tests/integration/net_probe.py listen "$HOST_IP" "$PORT" >/dev/null 2>&1 &
 PROBE_PID=$!
+python3 tests/integration/net_probe.py listen-hold "$HOST_IP" $((PORT - 1)) >/dev/null 2>&1 &
+HOLD_PIDS+=($!)
 : >"$AUTH_LOG"
 chmod 644 "$AUTH_LOG"
 
@@ -115,6 +122,9 @@ if [[ $code == 200 ]]; then pass "the token reads /decisions"; else fail "/decis
 
 echo "== 3. a brute force is blocked"
 wait_for 10 tcp_ok "$ATTACKER" || die "the attacker can't connect before the attack"
+ip netns exec "$NS" python3 tests/integration/net_probe.py hold "$ATTACKER" "$HOST_IP" $((PORT - 1)) 20 >"$HOLD_OUT" 2>&1 &
+HOLD_PIDS+=($!)
+wait_for 5 grep -q connected "$HOLD_OUT" || fail "no held connection from the attacker"
 for i in 1 2 3 4 5 6 7 8; do
     echo "$(date '+%b %e %H:%M:%S') svc sshd[4242]: Failed password for root from $ATTACKER port 5000$i ssh2" >>"$AUTH_LOG"
 done
@@ -123,6 +133,11 @@ if journalctl -u xdp-engine --no-pager | grep -q "$ATTACKER .*dropped in the ker
     pass "the engine wrote the block into the kernel itself"
 else
     fail "the block waited for the bouncer's poll"
+fi
+if wait_for 5 grep -q reset "$HOLD_OUT"; then
+    pass "the attacker's open connection was reset"
+else
+    fail "the attacker's open connection was not reset: $(cat "$HOLD_OUT"); $(journalctl -u xdp-engine --no-pager | grep -i reset | tail -n 3)"
 fi
 if tcp_ok "$CLIENT"; then pass "an ordinary client still connects"; else fail "the client was blocked"; fi
 

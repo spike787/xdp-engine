@@ -147,6 +147,9 @@ ip netns exec "$NS" ip link set "$PEER_IF" up
 
 "${PROBE[@]}" listen "$HOST_IP" "$PORT" >"$WORK/listener.log" 2>&1 &
 BG_PIDS+=($!)
+HOLD_PORT=$((PORT - 1))
+"${PROBE[@]}" listen-hold "$HOST_IP" "$HOLD_PORT" >"$WORK/hold-listener.log" 2>&1 &
+BG_PIDS+=($!)
 
 echo "== starting local-api, bouncer-xdp and the engine"
 start_api() {
@@ -175,6 +178,14 @@ else
 fi
 
 echo "== 2. an SSH brute force gets blocked"
+# Connections open before the block: the attacker's must be reset, the
+# client's left alone.
+for who in "$ATTACKER_IP" "$CLIENT_IP"; do
+    ip netns exec "$NS" "${PROBE[@]}" hold "$who" "$HOST_IP" "$HOLD_PORT" 20 >"$WORK/hold.$who" 2>&1 &
+    BG_PIDS+=($!)
+done
+wait_for 5 grep -q connected "$WORK/hold.$ATTACKER_IP" || fail "no held connection from $ATTACKER_IP"
+wait_for 5 grep -q connected "$WORK/hold.$CLIENT_IP" || fail "no held connection from $CLIENT_IP"
 for i in 1 2 3 4 5 6 7 8; do
     echo "$(date '+%b %d %H:%M:%S') e2e sshd[4242]: Failed password for invalid user admin from $ATTACKER_IP port 5000$i ssh2" >>"$WORK/auth.log"
 done
@@ -192,6 +203,21 @@ if grep -q "$ATTACKER_IP .*dropped in the kernel now" "$WORK/engine.$ENGINE_RUNS
     pass "the engine blocked it in the kernel, without waiting for the bouncer"
 else
     fail "the block went through the bouncer's poll: $(grep "$ATTACKER_IP" "$WORK/engine.$ENGINE_RUNS.log" "$WORK/bouncer-xdp.log" | tail -n 3)"
+fi
+if wait_for 5 grep -q reset "$WORK/hold.$ATTACKER_IP"; then
+    pass "the attacker's open connection was reset at once"
+else
+    fail "the attacker's open connection was not reset: $(cat "$WORK/hold.$ATTACKER_IP")"
+fi
+if grep -q "reset 1 open connection(s) with $ATTACKER_IP" "$WORK/engine.$ENGINE_RUNS.log"; then
+    pass "the engine says so"
+else
+    fail "no reset line in the engine log"
+fi
+if [[ $(cat "$WORK/hold.$CLIENT_IP") == connected ]]; then
+    pass "$CLIENT_IP's open connection is untouched"
+else
+    fail "$CLIENT_IP's open connection ended: $(cat "$WORK/hold.$CLIENT_IP")"
 fi
 if can_connect "$CLIENT_IP"; then pass "$CLIENT_IP is unaffected"; else fail "$CLIENT_IP was blocked too"; fi
 

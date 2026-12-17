@@ -110,4 +110,7 @@ it), the bouncers as `xdp-engine-bouncer`. `local-api` never runs as root.
 `bouncer-xdp` and `engine` start as root only for setup (load XDP; open the
 maps and create the socket), then switch user. Afterwards `bouncer-xdp`
 holds no capabilities, `bouncer-nft` only `CAP_NET_ADMIN`, and `engine`
-none, or `CAP_DAC_READ_SEARCH` if a log is root-only.
+none, or `CAP_DAC_READ_SEARCH` if a log is root-only. The engine's helper
+`engine-reset`, forked before the switch, runs as `xdp-engine` with only
+`CAP_NET_ADMIN`; all it can do is reset the open TCP connections of an
+address the engine has just blocked.

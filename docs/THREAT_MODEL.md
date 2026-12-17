@@ -64,7 +64,9 @@ who is a member of the `xdp-engine` group (the admin group for people).
   `engine` are root only for setup. Afterwards `bouncer-xdp` and
   `local-api` hold no capabilities, `bouncer-nft` only `CAP_NET_ADMIN`,
   and `engine` none, or `CAP_DAC_READ_SEARCH` only if a log can't be read
-  without it. None of the service users may use the control socket: only
+  without it. The engine's helper `engine-reset` keeps `CAP_NET_ADMIN`,
+  but only reads fixed-size addresses from the engine and resets those
+  peers' TCP connections; it parses no logs and no network input. None of the service users may use the control socket: only
   root and the `xdp-engine` group, which holds no service user. Code
   running inside `local-api` can't change the block list or command the
   engine. The systemd units add capability bounding sets and a read-only

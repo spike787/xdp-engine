@@ -3,7 +3,11 @@
 """Network helper for netns_e2e.sh.
 
   net_probe.py listen ADDR PORT        accept and close connections forever
+  net_probe.py listen-hold ADDR PORT   accept connections and keep them open
   net_probe.py connect SRC DST PORT    exit 0 if a TCP connection from SRC works
+  net_probe.py hold SRC DST PORT SECS  connect from SRC, keep the connection,
+                                       then print what ended it: "reset",
+                                       "closed", or "open" after SECS
   net_probe.py forged-syns SRC DST N   send N SYNs to ports 1000..1000+N-1 with
                                        source address SRC written into the
                                        header (needs root, raw socket)
@@ -21,6 +25,33 @@ def listen(addr, port):
     while True:
         conn, _ = srv.accept()
         conn.close()
+
+
+def listen_hold(addr, port):
+    srv = socket.socket()
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind((addr, port))
+    srv.listen(64)
+    held = []
+    while True:
+        held.append(srv.accept()[0])
+
+
+def hold(src, dst, port, secs):
+    try:
+        conn = socket.create_connection((dst, port), timeout=2, source_address=(src, 0))
+    except OSError as e:
+        print(f"failed {e}", flush=True)
+        return 1
+    print("connected", flush=True)
+    conn.settimeout(secs)
+    try:
+        print("closed" if conn.recv(1) == b"" else "data", flush=True)
+    except ConnectionResetError:
+        print("reset", flush=True)
+    except socket.timeout:
+        print("open", flush=True)
+    return 0
 
 
 def connect(src, dst, port):
@@ -59,6 +90,10 @@ def forged_syns(src, dst, count):
 def main(argv):
     if len(argv) == 4 and argv[1] == "listen":
         listen(argv[2], int(argv[3]))
+    if len(argv) == 4 and argv[1] == "listen-hold":
+        listen_hold(argv[2], int(argv[3]))
+    if len(argv) == 6 and argv[1] == "hold":
+        return hold(argv[2], argv[3], int(argv[4]), float(argv[5]))
     if len(argv) == 5 and argv[1] == "connect":
         return connect(argv[2], argv[3], int(argv[4]))
     if len(argv) == 5 and argv[1] == "forged-syns":

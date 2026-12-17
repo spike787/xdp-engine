@@ -57,6 +57,10 @@ public:
     using PrefixLimitsFn = std::function<std::optional<std::pair<unsigned, unsigned>>()>;
     void set_direct_prefix_limits(PrefixLimitsFn limits) { direct_limits_ = std::move(limits); }
 
+    // Called with each recorded block, after the kernel write when there is
+    // one: the engine ends the address's open connections (conn_reset.h).
+    void set_on_block(std::function<void(const lpm_key&)> f) { on_block_ = std::move(f); }
+
     // Every active decision, with whether bouncer-xdp has applied it yet.
     void print_blocked(const std::function<void(const std::string&)>& out);
 
@@ -72,6 +76,7 @@ private:
     Storage* storage_;
     std::string host_;
     PrefixLimitsFn direct_limits_;
+    std::function<void(const lpm_key&)> on_block_;
 
     // Writes one block into blocked_ips; false if it is wider than the
     // direct limits or the write failed (the bouncer's poll then does it).

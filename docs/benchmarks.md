@@ -150,7 +150,10 @@ Before, each step waited for a timer:
 ## Related behaviour
 
 - **Existing connections.** A block drops every packet from the address,
-  so connections it already had stall and time out too.
+  and the engine resets the TCP connections it already had at once
+  (the program gets ECONNABORTED, the peer a reset), as `ss -K` does. On a
+  kernel without `CONFIG_INET_DIAG_DESTROY` they stall and time out
+  instead; the engine logs that once.
 - **If the XDP program fails to load,** `bouncer-xdp` exits and nothing is
   blocked (fail-open), and the engine refuses to start without it.
 - **Once the program is loaded,** it and its block list are pinned in the

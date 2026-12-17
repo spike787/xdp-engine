@@ -1,7 +1,9 @@
 # The detection engine: reads logs and kernel events, runs the rules and
 # playbooks. Starts as root to open the bouncer's maps and create the
 # control socket, then switches to the xdp-engine user keeping only
-# CAP_DAC_READ_SEARCH (read root-only logs, change nothing).
+# CAP_DAC_READ_SEARCH (read root-only logs, change nothing). A small helper
+# it forks first (engine-reset) also runs as xdp-engine, with only
+# CAP_NET_ADMIN: it resets blocked addresses' open connections.
 [Unit]
 Description=xdp-engine detection engine
 # Runs with either bouncer: xdp-engine-bouncer (XDP), or xdp-engine-nft
@@ -24,7 +26,7 @@ RestartSec=2
 # Setup runs as root in a folder owned by xdp-engine, so it needs
 # CAP_DAC_OVERRIDE/CAP_FOWNER/CAP_CHOWN; all but CAP_DAC_READ_SEARCH are
 # dropped when it switches user.
-CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_FOWNER CAP_BPF CAP_CHOWN CAP_SETUID CAP_SETGID CAP_SETPCAP
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_FOWNER CAP_BPF CAP_CHOWN CAP_SETUID CAP_SETGID CAP_SETPCAP CAP_NET_ADMIN
 ProtectSystem=strict
 # /run for the control socket, /tmp for "engine-cli export".
 ReadWritePaths=/var/lib/xdp-engine /run /tmp

@@ -38,6 +38,7 @@
 #include "capdrop.h"
 #include "check_config.h"
 #include "commands.h"
+#include "conn_reset.h"
 #include "control.h"
 #include "engine_log.h"
 #include "event_sink.h"
@@ -237,6 +238,11 @@ int run_engine(const Options& o) {
     std::vector<std::string> allow = build_allowlist(o);
     const PreflightResult pre = run_preflight(o, diag);
     if (!pre.ok) return 1;
+    // Forked now: still root, and no other thread yet.
+    std::string reset_err;
+    const auto conn_reset = connreset::Helper::start(pre.drop_target, reset_err);
+    if (!conn_reset) log_warn("cannot start the connection reset helper (" + reset_err +
+                              "): blocked addresses' open connections will stall instead of being reset");
     std::vector<std::string> never_block = build_never_block(o, allow);
     dedupe_addresses(allow);
     dedupe_addresses(never_block);
@@ -280,6 +286,7 @@ int run_engine(const Options& o) {
         BlockList blocklist{maps.allowed_fd(), maps.blocked_fd(), maps.stats_fd(), maps.proto_stats_fd(), allow,
                             &storage};
         blocklist.set_direct_prefix_limits([&maps] { return maps.bouncer_prefix_limits(); });
+        if (conn_reset) blocklist.set_on_block([&conn_reset](const lpm_key& k) { conn_reset->reset(k); });
         Notifier notifier;
         PlaybookRunner runner{
             paths::config("playbooks.yaml"),

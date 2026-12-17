@@ -39,7 +39,8 @@ Enter to remove everything. (Ubuntu packages and more:
 Blocks are enforced in the network driver (XDP) or with nftables, for
 single addresses or ranges, IPv4 and IPv6. An IPv6 attacker is counted
 by its whole `/64`. Repeat offenders get longer blocks (10 minutes, then
-an hour, then a day).
+an hour, then a day). Connections a blocked address already had are
+reset at once, so a session it opened doesn't linger.
 
 ## Numbers
 
