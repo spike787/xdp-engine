@@ -35,6 +35,14 @@ claim.
   Ubuntu 22.04, 24.04, 26.04 and Debian 12, 13, each tested through
   install, upgrade and removal in CI; releases with SHA256SUMS and signed
   build provenance; `get.sh` installs with one command.
+- **Deeper web checks:** cookies, headers and request bodies checked
+  inline; the OWASP Core Rule Set's lists (sensitive files, system files,
+  shell commands, PHP functions, Java classes, scanners); template
+  injection, XXE, NoSQL injection, PHP code, serialized objects, open
+  redirects, CRLF and request smuggling; 581 known-exploit paths from
+  CISA's list. SQL injection caught 92% (was 87%), deep traversal 88%
+  (74%), command injection 69% (49%), with no new false alarms
+  ([accuracy](docs/accuracy.md)).
 - **Input health checks:** a log that goes missing, can't be read, stops
   being read or changes format shows in `engine-cli inputs`, `/healthz`
   and the dashboard, and is sent to the webhook.
@@ -42,13 +50,6 @@ claim.
 ## Next, in order
 
 ### C. Depth: catch more of what is covered
-7. A fuller inline web check: headers, cookies and request bodies.
-8. OWASP Core Rule Set data files: scanner user agents, sensitive files,
-   shell commands, PHP functions.
-9. New web attack types: template injection, XXE, NoSQL injection, PHP
-   code injection, open redirects, deserialization payloads, request
-   smuggling.
-10. Known-exploit paths, refreshed from public lists (CISA KEV).
 11. Deeper SSH: probing before login, slow attacks over days, attacks
     spread across a subnet or provider.
 12. One risk score per address across all services; weeks-long memory for

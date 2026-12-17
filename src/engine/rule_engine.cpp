@@ -19,7 +19,8 @@ const std::vector<std::string>& known_event_types() {
         "ssh_failed", "ssh_invalid_user", "ssh_max_auth", "ssh_preauth_close", "ssh_pam_failure", "ssh_success",
         // http_classifier.h
         "http_sqli", "http_xss", "http_traversal", "http_scanner", "http_jndi", "http_shellshock", "http_ssrf",
-        "http_cmdi",
+        "http_cmdi", "http_ssti", "http_xxe", "http_nosqli", "http_php", "http_deserialization", "http_redirect",
+        "http_smuggling", "http_sensitive_file", "http_exploit",
         // http_events.h, one per access-log line (not stored), for rate and 404 rules
         "http_request",
         // http_events.h, a request with protocol/encoding oddities, scored
@@ -44,7 +45,7 @@ bool is_known_event_type(const std::string& t) {
 }  // namespace
 
 RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per_rule)
-    : max_tracked_(max_tracked_per_rule ? max_tracked_per_rule : kDefaultMaxTrackedPerRule) {
+    : source_(yaml_path), max_tracked_(max_tracked_per_rule ? max_tracked_per_rule : kDefaultMaxTrackedPerRule) {
     // Every problem in the file is collected and reported together, so one
     // run of `engine --check-config` shows all of them.
     YAML::Node config;

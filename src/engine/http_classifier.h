@@ -24,6 +24,20 @@
 //   http_cmdi       an argument runs a shell command: a separator (; | &
 //                   newline ` $( ) followed by a command ("|id", "$(whoami)",
 //                   ";cat /etc/passwd")
+//   http_ssti, http_xxe, http_nosqli, http_php, http_deserialization,
+//   http_redirect, http_smuggling (CR/LF injection)
+//                   see http_checks.h
+//   http_sensitive_file  the path asks for a file no site serves: .git/,
+//                   .env, .aws/ (strong); backups and config files answered
+//                   4xx (weak: config.xml can be a real download)
+//   http_exploit    the path of a web vulnerability exploited in the wild
+//                   (config/data/exploit-paths.txt), answered 4xx: a
+//                   scanner looking for software that isn't here (weak)
+//
+// "Arguments" are the query string's, and, where the inline check sees
+// them (inline_check.h), the body's fields and the cookies. Cookies score
+// at most weak for SQL injection and XSS: they carry encoded blobs that
+// look like code more often than query values do.
 //
 // Each finding has a score. 10 is enough on its own to block (the rules
 // sum scores per source over a minute and block at 10); 5 needs a second
@@ -40,16 +54,21 @@
 #include <arpa/inet.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <set>
 #include <string>
 #include <vector>
 
+#include "http_checks.h"
 #include "http_request.h"
 #include "rule_engine.h"
+#include "paths.h"
+#include "web_data.h"
 
 extern "C" {
 #include "third_party/libinjection/libinjection.h"
@@ -62,15 +81,24 @@ struct HttpFinding {
     int score = 10;      // see above
 };
 
-namespace httpscore {
-constexpr int kStrong = 10;  // blocks on its own
-constexpr int kWeak = 5;     // needs another sign within the minute
-constexpr int kFreeText = 3; // any finding in a free-text argument
-}  // namespace httpscore
-
 class HttpClassifier {
 public:
-    explicit HttpClassifier(const RuleEngine& rule_engine) {
+    // The word lists come from the rules file's data/ folder, then the
+    // program's (web_data.h); `data` gives them directly instead.
+    explicit HttpClassifier(const RuleEngine& rule_engine, std::shared_ptr<const WebData> data = nullptr)
+        : data_(std::move(data)) {
+        if (!data_) {
+            const std::string& src = rule_engine.source();
+            const auto slash = src.rfind('/');
+            const std::string dir = slash == std::string::npos ? "." : src.substr(0, slash);
+            std::string problems;
+            data_ = WebData::load({dir + "/data", paths::program_dir() + "/data"}, &problems);
+            static std::atomic<bool> told{false};
+            if (!problems.empty() && !told.exchange(true)) {
+                std::fprintf(stderr, "web checks run without some lists (looked in %s/data and %s/data):\n%s",
+                             dir.c_str(), paths::program_dir().c_str(), problems.c_str());
+            }
+        }
         RE2::Options opt;
         opt.set_case_sensitive(false);
         opt.set_log_errors(false);
@@ -85,11 +113,13 @@ public:
     }
 
     bool enabled(const std::string& type) const { return enabled_.count(type) > 0; }
+    const WebData& data() const { return *data_; }
 
     std::vector<HttpFinding> classify(const HttpRequest& req) const {
         std::vector<HttpFinding> out;
         // One finding per type, the highest-scoring.
         auto add = [&](const std::string& type, std::string where, std::string detail, int score = httpscore::kStrong) {
+            if (detail.size() > 120) detail.resize(120);
             for (auto& f : out) {
                 if (f.type != type) continue;
                 if (score > f.score) f = {type, std::move(where), std::move(detail), score};
@@ -97,86 +127,242 @@ public:
             }
             out.push_back({type, std::move(where), std::move(detail), score});
         };
-        auto arg_score = [](const std::string& name, int score) {
-            return is_free_text_arg(name) ? std::min(score, httpscore::kFreeText) : score;
+        // Every name=value the request carries: query, body fields, cookies.
+        enum class Kind { Query, Body, Cookie };
+        struct Input {
+            Kind kind;
+            const std::string* name;
+            const std::string* value;
+            std::string where;
+            bool free_text;
         };
+        std::vector<Input> inputs;
+        inputs.reserve(req.args.size() + req.body_args.size() + req.cookies.size());
+        if (!req.skip_url) {
+            for (const auto& [n, v] : req.args) inputs.push_back({Kind::Query, &n, &v, "arg " + n, is_free_text_arg(n)});
+        }
+        for (const auto& [n, v] : req.body_args) inputs.push_back({Kind::Body, &n, &v, "body " + n, is_free_text_arg(n)});
+        for (const auto& [n, v] : req.cookies) inputs.push_back({Kind::Cookie, &n, &v, "cookie " + n, false});
+        auto score_for = [](const Input& in, int score) { return in.free_text ? std::min(score, httpscore::kFreeText) : score; };
+        // Cookies carry encoded session blobs; libinjection's SQL and XSS
+        // verdicts on them are worth less.
+        auto blob_score = [&](const Input& in, int score) {
+            return in.kind == Kind::Cookie ? std::min(score, httpscore::kWeak) : score_for(in, score);
+        };
+        const bool url = !req.skip_url;
+        const WebData* data = data_.get();
 
         if (enabled("http_traversal")) {
-            if (req.path_escapes_root) add("http_traversal", "path", "climbs above the web root");
-            if (req.path_decoded.find("/..;") != std::string::npos) {
+            if (url && req.path_escapes_root) add("http_traversal", "path", "climbs above the web root");
+            if (url && req.path_decoded.find("/..;") != std::string::npos) {
                 add("http_traversal", "path", "..; (read as .. by Tomcat)");
             }
-            for (const auto& [name, value] : req.args) {
+            for (const auto& in : inputs) {
                 int score = 0;
-                std::string why = traversal_in_value(value, &score);
-                if (!why.empty()) add("http_traversal", "arg " + name, why, arg_score(name, score));
+                std::string why = traversal_in_value(*in.value, &score, data);
+                if (!why.empty()) add("http_traversal", in.where, why, score_for(in, score));
             }
         }
         if (enabled("http_cmdi")) {
-            for (const auto& [name, value] : req.args) {
-                std::string why = command_injection(value);
-                if (!why.empty()) add("http_cmdi", "arg " + name, why, arg_score(name, httpscore::kStrong));
+            for (const auto& in : inputs) {
+                std::string why = command_injection(*in.value, data);
+                if (!why.empty()) add("http_cmdi", in.where, why, score_for(in, httpscore::kStrong));
             }
         }
         if (enabled("http_sqli")) {
-            for (const auto& [name, value] : req.args) {
-                std::string fp;
-                if (is_sqli(value, fp)) add("http_sqli", "arg " + name, fp, arg_score(name, httpscore::kStrong));
-                else if (is_sqli(name, fp)) add("http_sqli", "arg name", fp);
-            }
             std::string fp;
-            if (is_sqli(req.user_agent, fp)) add("http_sqli", "user-agent", fp);
-            else if (is_sqli(req.referer, fp)) add("http_sqli", "referer", fp);
+            for (const auto& in : inputs) {
+                if (is_sqli(*in.value, fp)) add("http_sqli", in.where, fp, blob_score(in, httpscore::kStrong));
+                else if (in.kind != Kind::Cookie && is_sqli(*in.name, fp)) add("http_sqli", "arg name", fp);
+                else if (std::string why = httpcheck::sql_extra(*in.value); !why.empty()) {
+                    add("http_sqli", in.where, why, blob_score(in, httpscore::kStrong));
+                }
+            }
+            if (url && is_sqli(req.user_agent, fp)) add("http_sqli", "user-agent", fp);
+            else if (url && is_sqli(req.referer, fp)) add("http_sqli", "referer", fp);
+            // Headers that should hold an address
+            for (const auto& [n, v] : req.headers) {
+                if (is_address_header(n) && is_sqli(v, fp)) add("http_sqli", "header " + n, fp);
+            }
         }
         if (enabled("http_xss")) {
-            for (const auto& [name, value] : req.args) {
-                if (is_xss(value)) add("http_xss", "arg " + name, "", arg_score(name, httpscore::kStrong));
-                else if (is_xss(name)) add("http_xss", "arg name", "");
+            for (const auto& in : inputs) {
+                if (is_xss(*in.value)) add("http_xss", in.where, "", blob_score(in, httpscore::kStrong));
+                else if (in.kind != Kind::Cookie && is_xss(*in.name)) add("http_xss", "arg name", "");
+                else if (std::string why = httpcheck::xss_extra(*in.value); !why.empty()) {
+                    add("http_xss", in.where, why, blob_score(in, httpscore::kStrong));
+                }
             }
-            if (is_xss(req.path_decoded)) add("http_xss", "path", "");
-            if (is_xss(req.referer)) add("http_xss", "referer", "");
+            if (url && is_xss(req.path_decoded)) add("http_xss", "path", "");
+            if (url && is_xss(req.referer)) add("http_xss", "referer", "");
         }
         if (enabled("http_jndi")) {
-            if (has_jndi(req.user_agent)) add("http_jndi", "user-agent", "${jndi:");
-            else if (has_jndi(req.referer)) add("http_jndi", "referer", "${jndi:");
-            else if (has_jndi(req.path_decoded)) add("http_jndi", "path", "${jndi:");
-            else {
-                for (const auto& [name, value] : req.args) {
-                    if (has_jndi(value) || has_jndi(name)) {
-                        // Log4j evaluates it wherever it is logged, search box or not.
-                        add("http_jndi", "arg " + name, "${jndi:");
-                        break;
-                    }
+            if (url && has_jndi(req.user_agent)) add("http_jndi", "user-agent", "${jndi:");
+            else if (url && has_jndi(req.referer)) add("http_jndi", "referer", "${jndi:");
+            else if (url && has_jndi(req.path_decoded)) add("http_jndi", "path", "${jndi:");
+            // Log4j evaluates it wherever it is logged, search box or not.
+            for (const auto& in : inputs) {
+                if (has_jndi(*in.value) || has_jndi(*in.name)) {
+                    add("http_jndi", in.where, "${jndi:");
+                    break;
+                }
+            }
+            for (const auto& [n, v] : req.headers) {
+                if (has_jndi(v)) {
+                    add("http_jndi", "header " + n, "${jndi:");
+                    break;
                 }
             }
         }
         if (enabled("http_shellshock")) {
-            if (is_shellshock(req.user_agent)) add("http_shellshock", "user-agent", "() {");
-            else if (is_shellshock(req.referer)) add("http_shellshock", "referer", "() {");
-            else {
-                for (const auto& [name, value] : req.args) {
-                    if (is_shellshock(value)) {
-                        add("http_shellshock", "arg " + name, "() {");
-                        break;
-                    }
+            if (url && is_shellshock(req.user_agent)) add("http_shellshock", "user-agent", "() {");
+            else if (url && is_shellshock(req.referer)) add("http_shellshock", "referer", "() {");
+            for (const auto& in : inputs) {
+                if (is_shellshock(*in.value)) {
+                    add("http_shellshock", in.where, "() {");
+                    break;
+                }
+            }
+            for (const auto& [n, v] : req.headers) {
+                if (is_shellshock(v)) {
+                    add("http_shellshock", "header " + n, "() {");
+                    break;
                 }
             }
         }
         if (enabled("http_ssrf")) {
-            std::string what = metadata_address(req.path_decoded);
+            std::string what = url ? metadata_address(req.path_decoded) : "";
             if (!what.empty()) add("http_ssrf", "path", what);
-            for (const auto& [name, value] : req.args) {
-                what = metadata_address(value);
-                if (!what.empty()) add("http_ssrf", "arg " + name, what, arg_score(name, httpscore::kStrong));
+            for (const auto& in : inputs) {
+                what = metadata_address(*in.value);
+                if (!what.empty()) add("http_ssrf", in.where, what, score_for(in, httpscore::kStrong));
             }
         }
-        // extra patterns from rules.yaml
-        for (const auto& x : extra_) {
-            if (x.type == "http_scanner") {
-                if (RE2::PartialMatch(req.user_agent, *x.re)) add(x.type, "user-agent", x.pattern);
-            } else if (RE2::PartialMatch(req.path_decoded, *x.re) || RE2::PartialMatch(req.query, *x.re) ||
-                       (x.type == "http_sqli" && RE2::PartialMatch(req.user_agent, *x.re))) {
-                add(x.type, "pattern", x.pattern);
+        if (enabled("http_ssti")) {
+            int score = 0;
+            if (url) {
+                std::string why = httpcheck::ssti(req.path_decoded, score, data);
+                if (!why.empty()) add("http_ssti", "path", why, score);
+            }
+            for (const auto& in : inputs) {
+                std::string why = httpcheck::ssti(*in.value, score, data);
+                if (!why.empty()) add("http_ssti", in.where, why, score_for(in, score));
+            }
+        }
+        if (enabled("http_xxe")) {
+            int score = 0;
+            for (const auto& in : inputs) {
+                std::string why = httpcheck::xxe(*in.value, score);
+                if (!why.empty()) add("http_xxe", in.where, why, score);
+            }
+            if (!req.body.empty()) {
+                std::string why = httpcheck::xxe(req.body, score);
+                if (!why.empty()) add("http_xxe", "body", why, score);
+            }
+        }
+        if (enabled("http_nosqli")) {
+            for (const auto& in : inputs) {
+                if (in.kind == Kind::Cookie) continue;
+                std::string why = httpcheck::nosqli_name(*in.name);
+                if (!why.empty()) add("http_nosqli", in.where, why);
+                why = httpcheck::nosqli_value(*in.value);
+                if (!why.empty()) add("http_nosqli", in.where, why, score_for(in, httpscore::kStrong));
+            }
+            for (const auto& k : req.body_keys) {
+                int score = 0;
+                std::string why = httpcheck::nosqli_key(k, score);
+                if (!why.empty()) add("http_nosqli", "body", why, score);
+            }
+        }
+        if (enabled("http_php")) {
+            int score = 0;
+            for (const auto& in : inputs) {
+                std::string why = httpcheck::php(*in.value, score, data);
+                if (!why.empty()) add("http_php", in.where, why, score_for(in, score));
+            }
+            for (const auto& f : req.uploads) {
+                std::string why = httpcheck::php_upload(f);
+                if (!why.empty()) add("http_php", "upload", why, httpscore::kWeak);
+            }
+        }
+        if (enabled("http_deserialization")) {
+            int score = 0;
+            for (const auto& in : inputs) {
+                std::string why = httpcheck::deserialization(*in.value, score);
+                if (!why.empty()) add("http_deserialization", in.where, why, score);
+            }
+            for (const auto& [n, v] : req.headers) {
+                std::string why = httpcheck::deserialization(v, score);
+                if (!why.empty()) add("http_deserialization", "header " + n, why, score);
+            }
+            if (!req.body.empty() && req.body_args.empty()) {
+                std::string why = httpcheck::deserialization(req.body, score);
+                if (!why.empty()) add("http_deserialization", "body", why, score);
+            }
+        }
+        if (enabled("http_redirect")) {
+            for (const auto& in : inputs) {
+                if (in.kind == Kind::Cookie) continue;
+                int score = 0;
+                std::string why = httpcheck::open_redirect(*in.name, *in.value, req.host, score);
+                if (!why.empty()) add("http_redirect", in.where, why, score);
+            }
+        }
+        if (enabled("http_smuggling")) {
+            if (url) {
+                std::string why = httpcheck::crlf(req.path_decoded);
+                if (!why.empty()) add("http_smuggling", "path", why);
+            }
+            for (const auto& in : inputs) {
+                if (in.kind == Kind::Body) continue;  // forms send line breaks as CR LF
+                std::string why = httpcheck::crlf(*in.value);
+                if (!why.empty()) add("http_smuggling", in.where, why, score_for(in, httpscore::kStrong));
+            }
+            for (const auto& [n, v] : req.headers) {
+                // nginx passes the original Transfer-Encoding as X-Original-TE
+                // (deploy/nginx/xdp-engine.conf)
+                if (n == "x-original-te" && !v.empty()) {
+                    std::string te = httpcheck::lower(v);
+                    if (te != "chunked") add("http_smuggling", "transfer-encoding", "Transfer-Encoding: " + v);
+                }
+            }
+        }
+        if (url && enabled("http_sensitive_file") && data) {
+            bool dot = false;
+            std::string f = data->restricted_file(httpcheck::lower(req.path), dot);
+            if (f.empty() && req.path_decoded != req.path) f = data->restricted_file(httpcheck::lower(req.path_decoded), dot);
+            // A dotfile (.git/, .env) is never part of a site. A name like
+            // config.xml can be a real file people download: only a 4xx
+            // (someone guessing) counts, weakly.
+            if (!f.empty() && dot) add("http_sensitive_file", "path", f, httpscore::kStrong);
+            else if (!f.empty() && req.status >= 400) {
+                add("http_sensitive_file", "path", f + " (answered " + std::to_string(req.status) + ")", httpscore::kWeak);
+            }
+        }
+        if (url && enabled("http_exploit") && data && req.status >= 400) {
+            const std::string q = httpcheck::lower(req.query);
+            std::string cves = data->exploit(httpcheck::lower(req.path_decoded), q);
+            if (cves.empty()) cves = data->exploit(httpcheck::lower(req.path), q);
+            if (!cves.empty()) add("http_exploit", "path", cves + " (answered " + std::to_string(req.status) + ")", httpscore::kWeak);
+        }
+        // extra patterns from rules.yaml, and the Core Rule Set's scanners
+        if (url) {
+            bool scanner = false;
+            for (const auto& x : extra_) {
+                if (x.type == "http_scanner") {
+                    if (!scanner && RE2::PartialMatch(req.user_agent, *x.re)) {
+                        add(x.type, "user-agent", x.pattern);
+                        scanner = true;
+                    }
+                } else if (RE2::PartialMatch(req.path_decoded, *x.re) || RE2::PartialMatch(req.query, *x.re) ||
+                           (x.type == "http_sqli" && RE2::PartialMatch(req.user_agent, *x.re))) {
+                    add(x.type, "pattern", x.pattern);
+                }
+            }
+            std::string agent;
+            if (!scanner && enabled("http_scanner") && data && data->scanner_agents &&
+                RE2::PartialMatch(req.user_agent, *data->scanner_agents, &agent)) {
+                add("http_scanner", "user-agent", agent.empty() ? "scanner list" : agent);
             }
         }
         // Several weaker signs in one request add up.
@@ -187,6 +373,14 @@ public:
             top->score = std::max(top->score, httpscore::kStrong);
         }
         return out;
+    }
+
+    // Headers that should hold an address; anything else in them is
+    // someone feeding them to a query.
+    static bool is_address_header(const std::string& name) {
+        return name == "x-forwarded-for" || name == "x-real-ip" || name == "client-ip" || name == "x-client-ip" ||
+               name == "true-client-ip" || name == "x-originating-ip" || name == "x-remote-ip" ||
+               name == "x-remote-addr" || name == "cf-connecting-ip" || name == "forwarded";
     }
 
     // Older interface: `target` is a request path (with any query string),
@@ -270,13 +464,45 @@ public:
     // `score` (optional) gets how strong the sign is: a "../" chain or a
     // known system file is strong; an absolute path that names no known
     // file, or one level up to a config-type file, is weak.
-    static std::string traversal_in_value(const std::string& raw, int* score = nullptr) {
+    static std::string traversal_in_value(const std::string& raw, int* score = nullptr, const WebData* data = nullptr) {
         int ignored = 0;
         int& sc = score ? *score : ignored;
         sc = httpscore::kStrong;
         std::string v;
         v.reserve(raw.size());
-        for (char c : raw) v += (c == '\\') ? '/' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        for (std::size_t i = 0; i < raw.size(); i++) {
+            const auto b = static_cast<unsigned char>(raw[i]);
+            // Characters some servers and frameworks fold to '/' or '.'
+            // (IIS, NFKC normalisation): U+2215 U+2044 U+FF0F U+29F8 and
+            // the backslash-like U+2216 U+FF3C U+FE68 as '/'; U+FF0E
+            // U+2024 as '.'.
+            if (b == 0xE2 || b == 0xEF) {
+                static const std::pair<const char*, char> kFold[] = {
+                    {"\xE2\x88\x95", '/'}, {"\xE2\x81\x84", '/'}, {"\xEF\xBC\x8F", '/'}, {"\xE2\xA7\xB8", '/'},
+                    {"\xE2\x88\x96", '/'}, {"\xEF\xBC\xBC", '/'}, {"\xEF\xB9\xA8", '/'}, {"\xEF\xBC\x8E", '.'},
+                    {"\xE2\x80\xA4", '.'}};
+                bool folded = false;
+                for (const auto& [seq, to] : kFold) {
+                    if (raw.compare(i, 3, seq) == 0) {
+                        v += to;
+                        i += 2;
+                        folded = true;
+                        break;
+                    }
+                }
+                if (folded) continue;
+            }
+            // A lone C0 or C1, the start of an invalid overlong form: IIS 4
+            // and 5 read "..%c0%2f", "..%c1%pc" and kin as "../". Taken as a
+            // separator, with the "/" or the undecodable "%xx" after it.
+            if ((b == 0xC0 || b == 0xC1) && (i + 1 >= raw.size() || (static_cast<unsigned char>(raw[i + 1]) & 0xC0) != 0x80)) {
+                v += '/';
+                if (i + 1 < raw.size() && (raw[i + 1] == '/' || raw[i + 1] == '\\')) i += 1;
+                else if (i + 3 < raw.size() && raw[i + 1] == '%') i += 3;
+                continue;
+            }
+            v += (b == '\\') ? '/' : static_cast<char>(std::tolower(b));
+        }
         // Tomcat reads "..;" as ".."
         for (std::size_t p = v.find("..;"); p != std::string::npos; p = v.find("..;", p + 2)) v.erase(p + 2, 1);
         // ignore anything after a NUL, like the C code it targets would
@@ -293,10 +519,24 @@ public:
         // three or more levels, or two levels to a config/key/log-type file,
         // is how a traversal reaches files outside the web root.
         if (climbs >= 3) return "climbs " + std::to_string(climbs) + " directories";
+        const bool absolute = upto_nul.rfind("/", 0) == 0 || upto_nul.rfind("file:", 0) == 0;
         for (const char* f : kSensitiveFiles) {
             if (upto_nul.find(f) != std::string::npos) {
                 if (climbs >= 1) return std::string("../ to ") + f;
-                if (upto_nul.rfind("/", 0) == 0 || upto_nul.rfind("file:", 0) == 0) return std::string("absolute path to ") + f;
+                if (absolute) return std::string("absolute path to ") + f;
+            }
+        }
+        // The Core Rule Set's operating-system files (.bash_history,
+        // etc/ssh/, .aws/credentials), reached by "../" or named outright.
+        // A path named outright counts only when it ends at the file
+        // (/etc/shadow) or reaches a dot-name (/home/x/.aws/): passing
+        // through a folder in the list (/var/www/uploads/a.png) is normal.
+        if (data && (climbs >= 1 || absolute)) {
+            for (const auto& f : data->os_files) {
+                const auto at = upto_nul.find(f);
+                if (at == std::string::npos) continue;
+                if (climbs >= 1) return "../ to " + f;
+                if (f[0] == '.' || at + f.size() == upto_nul.size()) return "absolute path to " + f;
             }
         }
         if (upto_nul.rfind("file://", 0) == 0) return "file:// URL";
@@ -389,7 +629,7 @@ public:
     // Which shell command a value runs, or "". On the decoded value; the
     // separators are what lets text from a request become a second command
     // in a shell line the application builds.
-    static std::string command_injection(const std::string& s) {
+    static std::string command_injection(const std::string& s, const WebData* data = nullptr) {
         auto describe = [](char sep, const std::string& word) {
             if (sep == '\n' || sep == '\r') return "newline then " + word;
             if (sep == '$') return "$(" + word;
@@ -420,11 +660,24 @@ public:
             std::size_t k = j;
             while (k < v.size() && (is_word(v[k]) || v[k] == '/')) k++;
             std::string word = v.substr(j, k - j);
-            if (auto slash = word.rfind('/'); slash != std::string::npos) word = word.substr(slash + 1);  // /bin/cat
+            bool from_bin = false;  // /bin/x, /usr/bin/x, /sbin/x
+            if (auto slash = word.rfind('/'); slash != std::string::npos) {
+                const std::string dir = word.substr(0, slash + 1);
+                from_bin = dir.size() >= 5 && dir.compare(dir.size() - 5, 5, "/bin/") == 0;
+                word = word.substr(slash + 1);
+            }
             if (word.empty()) continue;
             const std::string after = v.substr(k, 2);
             for (const char* cmd : kCommands) {
                 if (word == cmd) return describe(c, word);
+            }
+            // A command named by its path ("; /usr/bin/netstat"), or any of
+            // the Core Rule Set's Unix commands with a shell-style argument.
+            const bool known = data && data->shell_commands.count(word);
+            if (from_bin && (known || word.size() >= 2)) return describe(c, "/bin/" + word);
+            if (known && after.size() == 2 && after[0] == ' ' &&
+                (after[1] == '/' || after[1] == '-' || after[1] == '$' || after[1] == '.' || after[1] == '~')) {
+                return describe(c, word);
             }
             // "cat /x", "sleep 5", "echo $x", "ls -la"
             if (after.size() == 2 && after[0] == ' ' &&
@@ -602,6 +855,7 @@ private:
         std::string pattern;
         std::shared_ptr<RE2> re;
     };
+    std::shared_ptr<const WebData> data_;
     std::set<std::string> enabled_;
     std::vector<Extra> extra_;
 };

@@ -10,10 +10,9 @@ Two kinds of proof, both in the repository and both easy to rerun:
   parsers and rules the engine uses. This gives catch rates and
   false-alarm counts.
 
-The numbers below are the current baseline. Some are low, and the
-sections after the tables explain why. The web checks are deepened next
-([roadmap](../ROADMAP.md), stage C), and this page will be updated with
-the new numbers.
+The numbers below are current, with the first measurement (before the
+web checks were deepened) next to them. Some are still low, and the
+sections after the tables explain why.
 
 ## Rerunning it
 
@@ -31,7 +30,8 @@ Sources:
 
 - Attack strings: [PayloadsAllTheThings](https://github.com/swisskyrepo/PayloadsAllTheThings)
   (MIT), the "Intruder" lists for SQL injection, XSS, directory traversal
-  and command injection.
+  and command injection, and the lists for template injection, XXE, NoSQL
+  injection, open redirect and CRLF injection.
 - Real web traffic: [elastic/examples](https://github.com/elastic/examples)
   (Apache 2.0), an nginx and an Apache access log.
 - Real SSH traffic: [loghub](https://github.com/logpai/loghub) `OpenSSH_2k.log`.
@@ -40,27 +40,51 @@ Sources:
 
 Each string is sent as one request, from an address of its own, in a URL
 parameter (`/item?id=...`, `/page?ref=...`, `/download?file=...`,
-`/ping?host=...`). It is tried twice: as the whole value, and appended
+`/ping?host=...`, `/hello?name=...`, `/import?xml=...`, `/login?next=...`,
+`/lang?l=...`; NoSQL strings that start with `[` go after the parameter
+name, `password[$ne]=x`). It is tried twice: as the whole value, and appended
 to an ordinary value (`1`, `hello`, `127.0.0.1`), the way it would be
 used against a real form.
 
 "Blocked" means a rule whose playbook blocks fired. "Any finding" also
 counts weaker signals that only raise an alert (the anomaly score).
 
-| Kind | Strings | Blocked, as the whole value | Blocked, appended to a normal value | Blocked either way | Any finding either way |
-|---|---|---|---|---|---|
-| SQL injection | 1,366 | 767 (56%) | 1,187 (87%) | 1,194 (87%) | 1,262 (92%) |
-| XSS | 2,180 | 1,390 (64%) | 1,386 (64%) | 1,390 (64%) | 1,626 (75%) |
-| Path traversal, hand-written list | 140 | 119 (85%) | – | 119 (85%) | 138 (99%) |
-| Path traversal, deep | 677 | 501 (74%) | – | 501 (74%) | 637 (94%) |
-| Path traversal, exotic encodings | 652 | 652 (100%) | – | 652 (100%) | 652 (100%) |
-| Path traversal, dotdotpwn fuzz | 21,144 | 4,598 (22%) | – | 4,598 (22%) | 20,760 (98%) |
-| Command injection | 496 | 244 (49%) | 241 (49%) | 244 (49%) | 321 (65%) |
+| Kind | Strings | Blocked, as the whole value | Blocked, appended to a normal value | Blocked either way | Any finding either way | Blocked either way, first measurement |
+|---|---|---|---|---|---|---|
+| SQL injection | 1,366 | 1,006 (74%) | 1,253 (92%) | 1,259 (92%) | 1,268 (93%) | 87% |
+| XSS | 2,180 | 1,490 (68%) | 1,477 (68%) | 1,490 (68%) | 1,659 (76%) | 64% |
+| Path traversal, hand-written list | 140 | 122 (87%) | – | 122 (87%) | 138 (99%) | 85% |
+| Path traversal, deep | 677 | 597 (88%) | – | 597 (88%) | 637 (94%) | 74% |
+| Path traversal, exotic encodings | 652 | 652 (100%) | – | 652 (100%) | 652 (100%) | 100% |
+| Path traversal, dotdotpwn fuzz | 21,144 | 9,608 (45%) | – | 9,608 (45%) | 20,760 (98%) | 22% |
+| Command injection | 496 | 341 (69%) | 304 (61%) | 341 (69%) | 412 (83%) | 49% |
+| Template injection | 107 | 94 (88%) | 94 (88%) | 94 (88%) | 106 (99%) | not checked |
+| XXE (in a parameter) | 102 | 82 (80%) | – | 82 (80%) | 83 (81%) | not checked |
+| NoSQL injection | 26 | 22 (85%) | 20 (77%) | 22 (85%) | 23 (88%) | not checked |
+| Open redirect | 234 | 174 (74%) | – | 174 (74%) | 204 (87%) | not checked |
+| CRLF injection | 17 | 16 (94%) | – | 16 (94%) | 17 (100%) | not checked |
 
 One string from one address is the hardest case. Several rules add up
 evidence per address, so a real scanner that sends dozens of these is
 usually blocked within its first few requests, even when no single
 request is enough on its own.
+
+### What changed
+
+- **SQL injection and XSS:** checks for what libinjection misses (time
+  delays, `xp_cmdshell`, `into outfile`; `on...=` handlers, calls after a
+  closing quote, JavaScript escapes).
+- **Traversal:** look-alike slashes and dots (`∕`, `／`, `．`), stray bytes
+  used as separators (`..%c0/`), and the Core Rule Set's list of
+  operating-system files.
+- **Command injection:** the Core Rule Set's list of about 400 commands,
+  and commands by path (`/bin/sh`).
+- **New kinds:** template injection, XXE, NoSQL injection, PHP code,
+  serialized objects, open redirect, CRLF injection and request smuggling,
+  requests for files that should never be served, and paths of known
+  exploits ([detection](detection.md#http-detection)).
+- **Cookies, headers and bodies** are now checked with the inline check.
+  This table sends everything in the URL, so it doesn't show that.
 
 ### What is missed, and why
 
@@ -69,20 +93,38 @@ request is enough on its own.
   of the SQL lists are fragments like `' '` or `" or "" "`. They are
   building blocks for a fuzzer, and blocking them would block ordinary
   text. These make up most of the XSS and SQL misses.
-- **JavaScript escapes** (`al\u0065rt(1)`, `top['al\x65rt'](1)`): they
-  raise the anomaly score but are not decoded as XSS.
 - **Encodings only old servers understood.** The dotdotpwn list is
-  generated: every target file with every encoding trick. Most of it uses
-  overlong UTF-8 (`..%c0%2f`) or IIS's `%u` form (`..%u2215`), which nginx
-  and Apache on Linux don't decode, or literal text like `..0x2f`, which
-  no server decodes. These raise the anomaly score (98% are noticed) but
-  are not treated as traversal, so they alert without blocking.
+  generated: every target file with every encoding trick. Much of it uses
+  IIS's `%u` form or literal text like `..0x2f`, which no current server
+  decodes. These raise the anomaly score (98% are noticed) but are not
+  treated as traversal, so they alert without blocking.
 - **Weak traversal signals in one request.** `C:/boot.ini` or
   `../.htaccess` alone score below the block threshold; a few of them
   from the same address are blocked.
-- **Command injection the rules don't know.** PHP code (`;system('id')`),
-  commands the list of known ones lacks (`;netstat -a;`), and commands
-  split by escaped newlines (`\n/bin/ls -al\n`, alert only).
+- **Command injection written as text.** Commands split by escaped
+  newlines written out (`\n/bin/ls -al\n`), `+` used for spaces, and
+  commands hidden in Base64 pieces.
+- **XXE without an entity**: XPath and CDATA strings in the XXE list are
+  other attacks, or harmless on their own.
+- **Plain offsite redirects** (`?next=https://other.example`) are not
+  counted, by choice: single sign-on and payment pages send these all
+  day. Redirects that use a trick to look local are.
+
+### False alarms found while deepening
+
+Each new check was run against the real logs below before it was kept.
+Two would have blocked ordinary visitors and were changed:
+
+- An exploit path list that included `/administrator/` (Joomla's normal
+  admin page). Paths are now kept only when specific to the exploit.
+- Googlebot fetching `/config.xml` twice. Files that aren't dot-files now
+  count only when the server answered 4xx/5xx, so a page that exists is
+  never held against the visitor.
+
+The real-services test also caught `/files?path=/var/www/uploads/a.png`
+counting as traversal, because the operating-system file list includes
+`var/www`. A path named outright now counts only when it ends at a listed
+file.
 
 ## Real web traffic (false alarms)
 

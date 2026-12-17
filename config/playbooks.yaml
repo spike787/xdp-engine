@@ -55,6 +55,51 @@ HTTP_CMD_INJECTION:
   - step: block
   - step: notify
   - step: record
+HTTP_SSTI:
+  - step: enrich
+  - step: block
+  - step: notify
+  - step: record
+HTTP_XXE:
+  - step: enrich
+  - step: block
+  - step: notify
+  - step: record
+HTTP_NOSQLI:
+  - step: enrich
+  - step: block
+  - step: notify
+  - step: record
+HTTP_PHP_INJECTION:
+  - step: enrich
+  - step: block
+  - step: notify
+  - step: record
+HTTP_DESERIALIZATION:
+  - step: enrich
+  - step: block
+  - step: notify
+  - step: record
+HTTP_OPEN_REDIRECT:
+  - step: enrich
+  - step: block
+  - step: notify
+  - step: record
+HTTP_SMUGGLING:
+  - step: enrich
+  - step: block
+  - step: notify
+  - step: record
+HTTP_SENSITIVE_FILE:
+  - step: enrich
+  - step: block
+  - step: notify
+  - step: record
+HTTP_EXPLOIT_PROBE:
+  - step: enrich
+  - step: block
+  - step: notify
+  - step: record
 HTTP_SCANNER:
   - step: enrich
   - step: block

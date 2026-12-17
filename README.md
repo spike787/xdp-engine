@@ -33,7 +33,7 @@ program on every LTS kernel from 5.15 to 6.18 and on 7.0. (Ubuntu packages and m
 | Source | Detects | By default |
 |---|---|---|
 | SSH log or journald | password guessing (per address and per account), credential stuffing, a login after many failures | blocks guessing; alerts on the rest |
-| nginx access log | SQL injection, XSS, path traversal, command injection, Log4Shell, Shellshock, cloud-metadata SSRF, scanners, recon, floods | blocks (scored, so search-box text doesn't) |
+| nginx access log (and, with the inline check, cookies, headers and bodies) | SQL injection, XSS, path traversal, command injection, template injection, XXE, NoSQL injection, PHP code, serialized objects, open redirects, CRLF and request smuggling, Log4Shell, Shellshock, cloud-metadata SSRF, secret-file grabs, known-exploit paths, scanners, recon, floods | blocks (scored, so search-box text doesn't) |
 | DNS query log | tunnelling, fast and slow | alerts |
 | XDP (packets) | port scans, ping sweeps, SYN and UDP floods | alerts (a packet's source can be forged) |
 
@@ -47,8 +47,11 @@ address that logs in over SSH is never blocked automatically for a day,
 undoes itself unless confirmed, and `engine-cli why <address>` explains
 any block. With one line in
 nginx's config, nginx asks the engine before passing each request on, so
-the first SQL injection is refused and never reaches your app
-([inline check](docs/detection.md#refusing-web-attacks-inline-nginx)).
+the first SQL injection is refused and never reaches your app, and
+cookies, headers and request bodies (which no access log has) are checked
+too ([inline check](docs/detection.md#refusing-web-attacks-inline-nginx)).
+Word lists come from the OWASP Core Rule Set, and 581 known-exploit paths
+from CISA's exploited-vulnerabilities list.
 
 ## Numbers
 
@@ -78,10 +81,12 @@ core of an Intel Core i7-13650HX laptop:
 - **Web attacks, inline:** nginx asks the engine before passing a request
   on; the engine decides in about 25 µs, and the first SQL injection gets
   a 403 without reaching the app.
-- **Accuracy, against public data:** 87% of 1,366 SQL injection strings
-  blocked; 0 of 2,660 addresses blocked in a real nginx log; every SSH
-  address with 8+ failed logins blocked in loghub's OpenSSH log. Weaker
-  areas (XSS, command injection, encoded traversal) and why:
+- **Accuracy, against public data:** of PayloadsAllTheThings' attack
+  strings, one per address, 92% of SQL injection blocked, 88% of template
+  injection, 88% of deep traversal, 94% of CRLF; 0 of 2,660 addresses
+  blocked in a real nginx log; every SSH address with 8+ failed logins
+  blocked in loghub's OpenSSH log. Weaker areas (XSS at 68%, command
+  injection at 69%, generated traversal fuzz) and why:
   [accuracy](docs/accuracy.md) (`python3 tools/accuracy.py` to rerun).
 
 Measured on a virtual link, where every packet has to be converted before
