@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
 // bouncer-xdp.cpp - the enforcement component (ADR-0002).
 //
-// This is the only process that loads xdp_prog.bpf.c, attaches it to a
-// NIC, and writes to blocked_ips. It has no rule engine, no log tailers,
-// no SQLite writes of its own - it just polls Local API's GET /decisions
-// and reconciles the kernel's blocked_ips map to match, the same way a
-// CrowdSec "remediation component" (bouncer) consumes CAPI/LAPI decisions
-// without knowing anything about how they were decided.
+// This is the only process that loads xdp_prog.bpf.c and attaches it to a
+// NIC. It has no rule engine, no log tailers, no SQLite writes of its own:
+// it polls Local API's GET /decisions and reconciles the kernel's
+// blocked_ips map to match, the same way a CrowdSec "remediation
+// component" (bouncer) consumes CAPI/LAPI decisions without knowing
+// anything about how they were decided. An engine on the same host also
+// writes its blocks straight into blocked_ips, so they apply at once
+// (ADR-0017); the poll then finds them there already.
 //
 // Every map the BPF object defines is pinned under XDP_ENGINE_PIN_DIR so
 // other processes (engine, future tools) can open them read-mostly with
@@ -24,6 +26,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
@@ -46,6 +49,7 @@
 #include "common.h"
 #include "addr_prefix.h"
 #include "lapi_client.h"
+#include "kernel_time.h"
 #include "map_sizes.h"
 
 namespace {
@@ -168,25 +172,6 @@ std::unordered_map<std::string, block_record> read_enforced(int blocked_fd) {
         have_key = true;
     }
     return out;
-}
-
-// Unix expiry -> CLOCK_MONOTONIC nanoseconds, the clock bpf_ktime_get_ns()
-// reads, so the kernel stops dropping at the right time even if nothing
-// in user space is running then. 0 stays 0 (permanent);
-// an expiry already past returns 1 (expired).
-std::uint64_t unix_to_mono_ns(long long expires_unix) {
-    if (expires_unix == 0) return 0;
-    timespec mono{};
-    clock_gettime(CLOCK_MONOTONIC, &mono);
-    long long left = expires_unix - static_cast<long long>(time(nullptr));
-    if (left <= 0) return 1;
-    return static_cast<std::uint64_t>(mono.tv_sec + left) * 1000000000ULL + static_cast<std::uint64_t>(mono.tv_nsec);
-}
-
-std::uint64_t mono_now_ns() {
-    timespec mono{};
-    clock_gettime(CLOCK_MONOTONIC, &mono);
-    return static_cast<std::uint64_t>(mono.tv_sec) * 1000000000ULL + static_cast<std::uint64_t>(mono.tv_nsec);
 }
 
 // --- cleanup subcommand --------------------------------------------------
@@ -478,9 +463,12 @@ int main(int argc, char** argv) {
         }
 
         // Set on every start, so dropping the option goes back to the default.
+        // The prefix limits go there too, for the engine (common.h).
         if (struct bpf_map* lm = bpf_object__find_map_by_name(obj, "limits")) {
-            __u32 idx = LIMIT_UDP_COUNT_BELOW, val = udp_count_below;
-            bpf_map_update_elem(bpf_map__fd(lm), &idx, &val, BPF_ANY);
+            const std::pair<__u32, __u32> set[] = {{LIMIT_UDP_COUNT_BELOW, udp_count_below},
+                                                   {LIMIT_MIN_PREFIX4, prefix_limits.v4 + 1},
+                                                   {LIMIT_MIN_PREFIX6, prefix_limits.v6 + 1}};
+            for (const auto& [idx, val] : set) bpf_map_update_elem(bpf_map__fd(lm), &idx, &val, BPF_ANY);
         }
 
         struct bpf_map* blocked_map = bpf_object__find_map_by_name(obj, "blocked_ips");
@@ -518,24 +506,25 @@ int main(int argc, char** argv) {
     std::cout << "[bouncer-xdp] polling " << lapi_url << "/decisions about every "
               << poll_interval_s << "s\n";
 
-    // Seed from the real map contents. On a fresh attach the map is empty;
-    // on resume this lets the first poll release anything that should no
-    // longer be blocked (see read_enforced's comment).
     std::unordered_map<std::string, long long> enforced;   // canonical -> expiry (Unix s, 0 = permanent)
     std::unordered_set<std::string> refused_seen;          // too-wide decisions already reported
-    {
-        auto existing = read_enforced(blocked_fd);
-        const std::uint64_t mono = mono_now_ns();
-        const long long unix_now = static_cast<long long>(time(nullptr));
-        for (const auto& [k, rec] : existing) {
-            enforced[k] = rec.expires_at_ns == 0 ? 0
-                        : unix_now + static_cast<long long>((rec.expires_at_ns > mono ? rec.expires_at_ns - mono : 0) / 1000000000ULL);
-        }
-        if (!enforced.empty()) {
-            std::cout << "[bouncer-xdp] resuming with " << enforced.size()
-                      << " address(es)/range(s) already enforced in the kernel map\n";
-        }
+    // The engine writes blocks into the same map the moment it decides
+    // (ADR-0017), so this cache can fall behind the kernel. Rebuilt from
+    // the map now and about once a minute, after which the poll releases
+    // anything Local API doesn't list. The engine records a decision before
+    // writing it, and the map is read before Local API is asked, so a block
+    // being written in between is never taken for a stale one.
+    auto resync = [&] {
+        enforced.clear();
+        for (const auto& [k, rec] : read_enforced(blocked_fd)) enforced[k] = ktime::mono_ns_to_unix(rec.expires_at_ns);
+    };
+    resync();
+    if (!enforced.empty()) {
+        std::cout << "[bouncer-xdp] resuming with " << enforced.size()
+                  << " address(es)/range(s) already enforced in the kernel map\n";
     }
+    const int resync_every = std::max(1, 60 / poll_interval_s);
+    int polls = 0;
 
     auto remove_entry = [&](const std::string& k, const char* why) {
         if (auto key = addrpfx::parse(k)) bpf_map_delete_elem(blocked_fd, &*key);
@@ -544,6 +533,7 @@ int main(int argc, char** argv) {
     };
 
     while (g_running) {
+        if (++polls % resync_every == 0) resync();
         std::unordered_map<std::string, long long> desired;
         std::string fetch_error;
         std::vector<std::string> refused;
@@ -557,15 +547,19 @@ int main(int argc, char** argv) {
         if (fetched) {
             for (const auto& [k, exp] : desired) {
                 auto have = enforced.find(k);
-                if (have != enforced.end() && have->second == exp) continue;   // unchanged
+                if (have != enforced.end() && ktime::same_expiry(have->second, exp)) continue;   // unchanged
                 auto key = addrpfx::parse(k);
                 if (!key) continue;
                 block_record rec{};
-                rec.expires_at_ns = unix_to_mono_ns(exp);
+                rec.expires_at_ns = ktime::unix_to_mono_ns(exp);
                 if (rec.expires_at_ns == 1) continue;   // already expired
-                if (have != enforced.end()) {
-                    block_record old{};   // keep the hit count across an extension
-                    if (bpf_map_lookup_elem(blocked_fd, &*key, &old) == 0) rec.hits = old.hits;
+                block_record old{};
+                if (bpf_map_lookup_elem(blocked_fd, &*key, &old) == 0) {
+                    if (ktime::same_expiry(ktime::mono_ns_to_unix(old.expires_at_ns), exp)) {
+                        enforced[k] = exp;   // the engine wrote it already
+                        continue;
+                    }
+                    rec.hits = old.hits;   // keep the hit count across an extension
                 }
                 if (bpf_map_update_elem(blocked_fd, &*key, &rec, BPF_ANY) == 0) {
                     std::cout << "[bouncer-xdp] [ENFORCE] " << (have == enforced.end() ? "blocking " : "updating ") << k

@@ -57,6 +57,16 @@ XdpMaps::EventLosses XdpMaps::event_losses() const {
     return total;
 }
 
+std::optional<std::pair<unsigned, unsigned>> XdpMaps::bouncer_prefix_limits() const {
+    if (limits_fd_ < 0) return std::nullopt;
+    std::uint32_t i4 = LIMIT_MIN_PREFIX4, i6 = LIMIT_MIN_PREFIX6, v4 = 0, v6 = 0;
+    if (bpf_map_lookup_elem(limits_fd_, &i4, &v4) != 0 || bpf_map_lookup_elem(limits_fd_, &i6, &v6) != 0 || v4 == 0 ||
+        v6 == 0 || v4 > 33 || v6 > 129) {
+        return std::nullopt;
+    }
+    return std::make_pair(v4 - 1, v6 - 1);
+}
+
 void XdpMaps::set_syn_limit(std::uint32_t limit) {
     if (limits_fd_ < 0) return;
     std::uint32_t index = LIMIT_SYN_PPS;

@@ -4,9 +4,13 @@ xdp-engine splits detection from enforcement (see
 [ADR-0001](adr/0001-architecture.md) and
 [ADR-0002](adr/0002-bouncer-xdp-separation.md)). `engine` decides what
 to block and records the decision; `local-api` serves the current
-decisions over HTTP; a **bouncer** polls them and enforces them. Only a
-bouncer writes the block list. The engine writes only the allowlist (a
-safety rail it checks before any block) and a few detection limits.
+decisions over HTTP; a **bouncer** polls them and enforces them. With
+`bouncer-xdp` on the same host, the engine also writes each block into
+the kernel block list itself the moment it decides, right after recording
+it, so packets drop at once; the bouncer's poll is then the fallback and
+the check ([ADR-0017](adr/0017-engine-writes-blocks.md)). The engine also
+writes the allowlist (a safety rail it checks before any block) and a few
+detection limits.
 
 ## Data flow
 
@@ -17,6 +21,7 @@ flowchart TD
     XDP -.->|ring buffer: scans, floods, sweeps<br>maps: counters| Engine
     Net -->|auth, access & DNS logs| Engine["engine<br>parsers → rules → playbooks"]
     Engine -->|block/unblock decisions| DB[("SQLite<br>/var/lib/xdp-engine/engine.db")]
+    Engine -->|"each block, at once"| XDP
     CLI["engine-cli"] <-->|"/run/xdp_engine.sock<br>root + group xdp-engine"| Engine
     DB --> API["local-api<br>/decisions, /export, /metrics, /ui/"]
     API --> Dash["Web dashboard<br>dashboard/ (read-only)"]
@@ -26,8 +31,8 @@ flowchart TD
     BN -.->|netfilter input hook| Net
 ```
 
-`engine` reads the bouncer's maps to report whether a decision has been
-applied yet (`[pending]` or `[enforced]` in `engine-cli list`).
+`engine-cli list` shows whether each decision is in the kernel block list
+yet (`[pending]` or `[enforced]`).
 
 ## Components
 
@@ -45,8 +50,8 @@ applied yet (`[pending]` or `[enforced]` in `engine-cli list`).
    journal), parses them through the staged parser pipeline, reads the
    kernel's findings, runs `rules.yaml` (threshold, distinct-count,
    sequence and score rules) and, on a match, the response in
-   `playbooks.yaml`: label, block, notify, record. A block is a decision
-   in the database, never a direct map write. BanGuard sits in front of
+   `playbooks.yaml`: label, block, notify, record. A block is recorded in
+   the database, then written into the kernel block list. BanGuard sits in front of
    every automatic block: never-block list, score-only short blocks for
    signals that can be forged, per-neighbourhood and global caps. The
    engine also answers `engine-cli` over a UNIX socket.

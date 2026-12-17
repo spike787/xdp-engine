@@ -114,24 +114,29 @@ The test writes 8 failed SSH logins to the log the engine reads, then
 times two things:
 
 - when the block decision appears in the database;
-- when the attacker's next TCP connection fails.
+- when the attacker's next TCP connection fails. The attacker tries
+  every millisecond, so this is timed to about 1 ms.
 
-It uses the engine, local-api and `bouncer-xdp` with its default 2-second
-poll, over 20 runs. Each run starts at a random moment, so it isn't in
-step with the poll.
+It uses the engine, local-api and `bouncer-xdp`, over 20 runs, each
+starting at a random moment. The engine writes each block into the
+kernel block list itself, right after recording it
+([ADR-0017](adr/0017-engine-writes-blocks.md)):
 
 | From the 8th failed login to | Machine | Min | Median | Max |
 |---|---|---|---|---|
-| the block decision (engine) | laptop | 0.04 s | 0.10 s | 0.21 s |
-| packets dropped (bouncer-xdp, 2 s poll) | laptop | 0.34 s | 1.65 s | 2.28 s |
-| the block decision (engine) | virtual machine | 0.02 s | 0.12 s | 0.21 s |
-| packets dropped (bouncer-xdp, 2 s poll) | virtual machine | 0.43 s | 1.00 s | 2.18 s |
+| the block decision (engine) | virtual machine | 14 ms | 82 ms | 185 ms |
+| packets dropped | virtual machine | 14 ms | 82 ms | 185 ms |
 
-With a 2-second poll the drop comes anywhere from almost at once to just
-over 2 s after the decision; 20 runs give medians from 1.0 to 1.65 s.
+Packets drop within the same millisecond as the decision. The time to
+the decision is almost all the engine's log poll (every 200 ms).
 
-Almost all of the wait is the bouncer's poll. `--poll-interval 1` halves
-it, at the cost of one more small HTTP request a second.
+Before, the engine only recorded the decision and `bouncer-xdp` applied it
+on its next poll (every 2 s), which added about a second:
+
+| From the 8th failed login to | Machine | Min | Median | Max |
+|---|---|---|---|---|
+| packets dropped (bouncer poll only) | laptop | 0.34 s | 1.65 s | 2.28 s |
+| packets dropped (bouncer poll only) | virtual machine | 0.43 s | 1.00 s | 2.18 s |
 
 ## Related behaviour
 

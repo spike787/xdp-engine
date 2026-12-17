@@ -76,7 +76,12 @@ struct drop_event {
 #define LIMIT_SCAN_FAST      2  // different ports in 5 s that make a port scan (10)
 #define LIMIT_SCAN_SLOW      3  // different ports in 5 min that make a slow port scan (20)
 #define LIMIT_UDP_COUNT_BELOW 4 // UDP is counted only to ports below this (32768; 65536 = all)
-#define LIMIT_COUNT          5
+/* Not read by the program: bouncer-xdp publishes its --min-prefix4/6 here,
+ * plus one (0 = not published), so the engine writes no block into
+ * blocked_ips that the bouncer itself would refuse. */
+#define LIMIT_MIN_PREFIX4    5
+#define LIMIT_MIN_PREFIX6    6
+#define LIMIT_COUNT          7
 
 /* Per-CPU packet counters the engine reads every second to spot floods
  * from many (forged) sources, which no per-source counter can see. */

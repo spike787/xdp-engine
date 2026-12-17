@@ -276,6 +276,7 @@ int run_engine(const Options& o) {
         // --- Detection and response ----------------------------------------
         BlockList blocklist{maps.allowed_fd(), maps.blocked_fd(), maps.stats_fd(), maps.proto_stats_fd(), allow,
                             &storage};
+        blocklist.set_direct_prefix_limits([&maps] { return maps.bouncer_prefix_limits(); });
         Notifier notifier;
         PlaybookRunner runner{
             paths::config("playbooks.yaml"),

@@ -30,8 +30,9 @@
   asking the old one, which has a different token.
 
 **A block stays `[pending]`**
-- The bouncer applies decisions on its next poll (every 2 s). If it never
-  becomes `[enforced]`, check that `local-api` reads the same database the
+- The engine writes blocks into the kernel itself; one it couldn't write
+  (its log says why) the bouncer applies on its next poll (every 2 s). If
+  it never becomes `[enforced]`, check that `local-api` reads the same database the
   engine writes (as services: `/var/lib/xdp-engine/engine.db`; by hand:
   `engine.db` in the folder the engine was started from, or its `--db`),
   and that the bouncer has the same `LOCAL_API_TOKEN`.
