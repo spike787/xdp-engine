@@ -1,0 +1,64 @@
+name: Compare with fail2ban and CrowdSec
+
+# tools/compare.py on a GitHub runner, with the current CrowdSec release
+# from CrowdSec's own repository and Ubuntu's fail2ban. Runs when the
+# comparison itself changes, or by hand (Actions > this workflow > Run).
+# The tables end up in the run's summary and as an artifact.
+
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: "time-to-block runs per tool"
+        default: "20"
+      lines:
+        description: "lines in the heavy log"
+        default: "100000"
+  pull_request:
+    branches: [ "master" ]
+    paths: [ "tools/compare.py", ".github/workflows/compare.yml" ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEPS: >-
+    clang libbpf-dev libelf-dev zlib1g-dev libyaml-cpp-dev libsqlite3-dev libgtest-dev
+    libcurl4-openssl-dev libssl-dev nlohmann-json3-dev libcpp-httplib-dev libre2-dev
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v4
+    - name: Install dependencies
+      run: |
+        sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+        sudo apt-get update
+        sudo apt-get install -y $DEPS nftables python3-yaml
+    - name: Build
+      run: make -j"$(nproc)" all
+    - name: Install fail2ban and CrowdSec
+      run: |
+        sudo apt-get install -y fail2ban python3-pyinotify
+        curl -fsSL https://install.crowdsec.net | sudo sh
+        sudo apt-get install -y crowdsec crowdsec-firewall-bouncer-nftables
+        # The comparison runs its own copies; the packages' services would
+        # compete for the same tables and ports.
+        sudo systemctl stop crowdsec-firewall-bouncer crowdsec fail2ban || true
+        sudo nft delete table ip crowdsec 2>/dev/null || true
+        sudo nft delete table ip6 crowdsec6 2>/dev/null || true
+        sudo nft delete table inet f2b-table 2>/dev/null || true
+    - name: Compare
+      run: |
+        sudo tools/compare.py --runs "${{ inputs.runs || '20' }}" --lines "${{ inputs.lines || '100000' }}" | tee compare.md
+        cat compare.md >> "$GITHUB_STEP_SUMMARY"
+    - uses: actions/upload-artifact@v4
+      with:
+        name: compare
+        path: compare.md
