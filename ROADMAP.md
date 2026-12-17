@@ -27,17 +27,19 @@ claim.
   bouncer-xdp, libbpf is pinned, `bouncer-xdp check` explains a kernel
   that is too old, and CI runs the program on 5.15 to 7.0
   ([ADR-0018](docs/adr/0018-portable-build.md)).
+- **`xdp-engine setup`:** finds the interface, sshd's log, nginx's or
+  Apache's access log and dnsmasq's query log, adds the inline check to
+  nginx (backed up, `nginx -t`, undone on failure) and starts in detect
+  mode ([installing](docs/install.md)).
+- **Packages and signed releases:** RPMs for Fedora 44 and 45, debs for
+  Ubuntu 22.04, 24.04, 26.04 and Debian 12, 13, each tested through
+  install, upgrade and removal in CI; releases with SHA256SUMS and signed
+  build provenance; `get.sh` installs with one command.
 - **Input health checks:** a log that goes missing, can't be read, stops
   being read or changes format shows in `engine-cli inputs`, `/healthz`
   and the dashboard, and is sent to the webhook.
 
 ## Next, in order
-
-### B. Easy to try
-5. `xdp-engine setup`: detects services, switches on their rule packs,
-   adds the nginx line, starts in detect mode.
-6. Packages and signed releases: RPM (Fedora COPR), deb, one-command
-   install.
 
 ### C. Depth: catch more of what is covered
 7. A fuller inline web check: headers, cookies and request bodies.
