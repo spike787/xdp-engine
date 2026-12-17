@@ -1,0 +1,21 @@
+#!/usr/bin/make -f
+# The deb package: packaging/build-deb.sh copies this folder to debian/.
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	$(MAKE) all EXTRA_CXXFLAGS="$(CXXFLAGS) $(CPPFLAGS)" LDFLAGS="$(LDFLAGS)" CCACHE=
+
+override_dh_auto_install:
+	$(MAKE) install DESTDIR=$(CURDIR)/debian/xdp-engine PREFIX=/opt/xdp-engine \
+		UNITDIR=/usr/lib/systemd/system BINDIR=/usr/bin CONFDIR=/etc/xdp-engine
+
+# The unit tests run in CI, not in every package build.
+override_dh_auto_test:
+
+# Installed in detect mode and started by `xdp-engine setup`, not by the
+# package. Upgrades restart what is running (postinst).
+override_dh_installsystemd:
+	dh_installsystemd --no-enable --no-start

@@ -1,0 +1,522 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+#
+# xdp-engine: set up, check and tidy an installed xdp-engine.
+#
+#   sudo xdp-engine setup [--yes] [--dry-run] [--no-nginx] [--iface IFACE]
+#       Finds what this host runs (the network interface, sshd and where
+#       it logs, nginx or Apache and their access log, dnsmasq's query log,
+#       whether the kernel can run the XDP program), shows the plan, then:
+#       writes the settings, adds the inline check to nginx (asks first;
+#       nginx -t, and undone if nginx refuses it), and starts the services
+#       in detect mode: everything is watched and reported, nothing is
+#       blocked until you say so. Safe to run again.
+#   xdp-engine status
+#       The services, the mode, and whether each log is being read.
+#   sudo xdp-engine nginx on|off
+#       Adds or removes the inline check in every nginx server { } block.
+#       uninstall.sh and package removal run `nginx off`.
+#
+# The functions are plain bash so tests/setup_test.sh can load them
+# (XE_SETUP_LIB=1) and run them on sample files.
+set -euo pipefail
+
+XE_PREFIX=${XE_PREFIX:-/opt/xdp-engine}
+XE_CONF=${XE_CONF:-/etc/xdp-engine}
+ENV_FILE=$XE_CONF/xdp-engine.env
+NGINX_SNIPPET=$XE_PREFIX/nginx/xdp-engine.conf
+NGINX_MARK="# added by xdp-engine setup"
+# Copies of nginx files from before setup changed them. Not beside them:
+# nginx often includes a whole folder (sites-enabled/*), backups too.
+XE_BACKUP_DIR=${XE_BACKUP_DIR:-/var/lib/xdp-engine/nginx-backup}
+
+say() { printf '%s\n' "$*"; }
+
+# nginx, or with XE_NGINX_CONF a given configuration (the tests).
+nginx_cmd() { nginx ${XE_NGINX_CONF:+-c "$XE_NGINX_CONF"} "$@"; }
+# Reloads nginx if it is running (a stopped one reads the files at start).
+nginx_reload() {
+    [[ -n ${XE_NGINX_CONF:-} ]] && return 0
+    if systemctl is-active --quiet nginx 2>/dev/null; then
+        systemctl reload nginx
+    elif pgrep -x nginx >/dev/null 2>&1; then
+        nginx -s reload
+    fi
+}
+warn() { printf 'xdp-engine: %s\n' "$*" >&2; }
+die() {
+    warn "$*"
+    exit 1
+}
+
+# ---------------------------------------------------------------- nginx
+
+# Prints, for one nginx file, a line per http server { } block:
+#   LINE|STATE|INDENT   (| because indents may be tabs)
+# LINE is the line of its opening brace; STATE is "add" (no inline check
+# yet), "has" (includes the snippet), "own" (has its own auth_request,
+# left alone) or "hand" (the brace isn't the last thing on its line, so
+# it is left for you to edit). Blocks inside stream { } or mail { } are
+# not web servers and are skipped. Comments and quoted strings are
+# understood well enough for real configs; nginx -t has the last word.
+nginx_server_blocks() {
+    awk -v snippet="$NGINX_SNIPPET" '
+    function flush_word() { if (word != "") { if (stmt == "") stmt = word; else stmt = stmt " " word; word = "" } }
+    {
+        line = $0
+        n = length(line); quote = ""; word = ""
+        for (i = 1; i <= n; i++) {
+            c = substr(line, i, 1)
+            if (quote != "") { word = word c; if (c == quote && substr(line, i - 1, 1) != "\\") quote = ""; continue }
+            if (c == "\"" || c == "\x27") { quote = c; word = word c; continue }
+            if (c == "#") break
+            if (c == " " || c == "\t" || c == "\r") { flush_word(); continue }
+            if (c == ";") {
+                flush_word()
+                if (depth > 0 && srv[depth]) {
+                    split(stmt, w, " ")
+                    if (w[1] == "include" && index(stmt, snippet) > 0) has[depth] = 1
+                    if (w[1] == "auth_request") own[depth] = 1
+                }
+                # a directive inside a nested block of a server (location)
+                for (d = depth; d > 0; d--) if (srv[d]) {
+                    split(stmt, w, " ")
+                    if (w[1] == "auth_request" && d != depth) own[d] = 1
+                    if (w[1] == "include" && index(stmt, snippet) > 0 && d != depth) has[d] = 1
+                    break
+                }
+                stmt = ""; continue
+            }
+            if (c == "{") {
+                flush_word()
+                split(stmt, w, " ")
+                depth++; name[depth] = w[1]; srv[depth] = 0; has[depth] = 0; own[depth] = 0
+                if (w[1] == "server") {
+                    inweb = 1
+                    for (d = 1; d < depth; d++) if (name[d] == "stream" || name[d] == "mail") inweb = 0
+                    if (inweb) {
+                        srv[depth] = 1; open_line[depth] = NR
+                        rest = substr(line, i + 1); sub(/#.*/, "", rest); gsub(/[ \t\r]/, "", rest)
+                        last[depth] = (rest == "")
+                        match(line, /^[ \t]*/); indent[depth] = substr(line, 1, RLENGTH)
+                    }
+                }
+                stmt = ""; continue
+            }
+            if (c == "}") {
+                flush_word()
+                if (depth > 0) {
+                    if (srv[depth]) {
+                        state = has[depth] ? "has" : own[depth] ? "own" : last[depth] ? "add" : "hand"
+                        printf "%d|%s|%s\n", open_line[depth], state, indent[depth]
+                    }
+                    depth--
+                }
+                stmt = ""; continue
+            }
+            word = word c
+        }
+        flush_word()
+    }' "$1" | sort -n
+}
+
+# Adds the include after each opening line given on stdin (LINE|INDENT),
+# writing OUT, indented like the block's next line (or one level deeper
+# than the brace). Marked so `nginx off` finds it.
+nginx_insert() {
+    local file=$1 out=$2
+    awk -v snippet="$NGINX_SNIPPET" -v mark="$NGINX_MARK" '
+        NR == FNR { split($0, f, "|"); at[f[1]] = f[2]; next }
+        { line[FNR] = $0; n = FNR }
+        END {
+            for (i = 1; i <= n; i++) {
+                print line[i]
+                if (!(i in at)) continue
+                ind = at[i] "    "
+                if (i < n && line[i + 1] !~ /^[ \t]*}/) {
+                    match(line[i + 1], /^[ \t]*/)
+                    if (RLENGTH > length(at[i])) ind = substr(line[i + 1], 1, RLENGTH)
+                }
+                printf "%sinclude %s;  %s\n", ind, snippet, mark
+            }
+        }
+    ' - "$file" >"$out"
+}
+
+# The nginx files nginx itself reads (nginx -T), one per line; not our
+# own snippet, which is never edited.
+nginx_files() {
+    nginx_cmd -T 2>/dev/null | sed -n 's/^# configuration file \(.*\):$/\1/p' | grep -vF "$XE_PREFIX/" | sort -u
+}
+
+# Access log paths in the running configuration, most used first.
+nginx_access_logs() {
+    nginx_cmd -T 2>/dev/null | awk '
+        /^[ \t]*#/ { next }
+        $1 == "access_log" { p = $2; sub(/;$/, "", p); if (p != "off" && p !~ /^syslog:/ && p !~ /^\$/) n[p]++ }
+        END { for (p in n) print n[p] "\t" p }' | sort -rn | cut -f2
+}
+
+# Server blocks of every nginx file: FILE|LINE|STATE|INDENT.
+nginx_survey() {
+    local f
+    while IFS= read -r f; do
+        [[ -f $f ]] || continue
+        nginx_server_blocks "$f" | awk -v f="$f" '{ print f "|" $0 }'
+    done < <(nginx_files)
+}
+
+# Adds the include to every block that needs it. Every changed file is
+# copied to XE_BACKUP_DIR/<time>/<its path> first; if nginx -t then
+# fails, all are put back.
+nginx_on() {
+    local survey files f changed=() backups=()
+    survey=$(nginx_survey)
+    files=$(awk -F'|' '$3 == "add" { print $1 }' <<<"$survey" | sort -u)
+    if [[ -z $files ]]; then
+        say "nginx: every server block already asks the engine (or none can)"
+        return 0
+    fi
+    local backup_root
+    backup_root=$XE_BACKUP_DIR/$(date +%Y%m%d-%H%M%S)
+    local new
+    for f in $files; do
+        new=$(mktemp)
+        mkdir -p "$backup_root$(dirname "$f")"
+        cp -p "$f" "$backup_root$f"
+        backups+=("$backup_root$f")
+        awk -F'|' -v f="$f" '$1 == f && $3 == "add" { print $2 "|" $4 }' <<<"$survey" | nginx_insert "$f" "$new"
+        cat "$new" >"$f"
+        rm -f "$new"
+        changed+=("$f")
+    done
+    if ! nginx_cmd -t >/dev/null 2>&1; then
+        local i why
+        why=$(nginx_cmd -t 2>&1 | grep -m 1 -E "emerg|error" || true)
+        for i in "${!changed[@]}"; do cat "${backups[$i]}" >"${changed[$i]}"; done
+        rm -rf "$backup_root"
+        warn "nginx refused the change, so it was undone: ${why:-see nginx -t}"
+        warn "Add this line by hand to each server { } block:  include $NGINX_SNIPPET;"
+        return 1
+    fi
+    for f in "${changed[@]}"; do say "nginx: added the inline check to $f"; done
+    say "nginx: the files as they were are in $backup_root"
+    nginx_reload
+}
+
+# Removes every include of the snippet (ours or added by hand), so nginx
+# can still reload after xdp-engine is gone.
+nginx_off() {
+    local f edited=0
+    command -v nginx >/dev/null 2>&1 || return 0
+    while IFS= read -r f; do
+        [[ -f $f ]] && grep -q "$NGINX_SNIPPET" "$f" || continue
+        local tmp
+        tmp=$(mktemp)
+        grep -v "include[[:space:]]\+${NGINX_SNIPPET}[[:space:]]*;" "$f" >"$tmp" || true
+        cat "$tmp" >"$f"
+        rm -f "$tmp"
+        say "nginx: removed the inline check from $f"
+        edited=1
+    done < <({
+        nginx_files
+        grep -rls "$NGINX_SNIPPET" "$(dirname "${XE_NGINX_CONF:-/etc/nginx/nginx.conf}")" 2>/dev/null || true
+    } | sort -u)
+    if [[ $edited == 1 ]] && nginx_cmd -t >/dev/null 2>&1; then nginx_reload; fi
+    return 0
+}
+
+# ------------------------------------------------------------- settings
+
+# Sets KEY=VALUE in FILE, replacing the line or adding one.
+env_set() {
+    local file=$1 key=$2 value=$3
+    if grep -q "^$key=" "$file"; then
+        awk -v k="$key" -v v="$value" 'index($0, k "=") == 1 { print k "=" v; next } { print }' "$file" >"$file.new"
+        cat "$file.new" >"$file"
+        rm -f "$file.new"
+    else
+        printf '%s=%s\n' "$key" "$value" >>"$file"
+    fi
+}
+
+env_get() {
+    sed -n "s/^$2=//p" "$1" | tail -n 1
+}
+
+# ENGINE_ARGS with the options setup decides (--auth-log, --access-log,
+# --dns-log, --no-xdp) replaced; every other option, --enforce included,
+# kept as it was. Arguments: the current value, then the new options.
+engine_args_merge() {
+    local current=$1
+    shift
+    local -a old new=()
+    read -r -a old <<<"$current"
+    local i=0
+    while ((i < ${#old[@]})); do
+        case ${old[$i]} in
+            --auth-log | --access-log | --dns-log) i=$((i + 2)) ;;
+            --no-xdp) i=$((i + 1)) ;;
+            *) new+=("${old[$i]}"); i=$((i + 1)) ;;
+        esac
+    done
+    new+=("$@")
+    printf '%s' "${new[*]}"
+}
+
+# ------------------------------------------------------------- findings
+
+default_iface() {
+    ip route show default 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }'
+}
+
+# Drivers with native XDP (the program runs in the driver itself).
+# Others use generic XDP: still ahead of iptables and nftables, slower.
+native_xdp_driver() {
+    case $1 in
+        mlx4_en | mlx4_core | mlx5_core | i40e | ice | ixgbe | ixgbevf | igb | igc | bnxt_en | ena | gve | \
+            virtio_net | veth | tun | nfp | qede | thunder_nicvf | mvneta | mvpp2 | stmmac | dpaa2_eth | \
+            hv_netvsc | mana | fec | ixgbevf_vf | sfc | atlantic | enetc | octeontx2_nicpf | xsc) return 0 ;;
+    esac
+    return 1
+}
+
+iface_driver() {
+    local d
+    d=$(readlink -f "/sys/class/net/$1/device/driver" 2>/dev/null) || true
+    [[ -n $d ]] && basename "$d" || echo "none"
+}
+
+# Where sshd's log lines go: a file that has them, or the journal.
+ssh_source() {
+    local f
+    for f in /var/log/secure /var/log/auth.log; do
+        if [[ -r $f ]] && tail -n 5000 "$f" 2>/dev/null | grep -q "sshd"; then
+            echo "$f"
+            return
+        fi
+    done
+    echo journald
+}
+
+have_sshd() {
+    command -v sshd >/dev/null 2>&1 || [[ -x /usr/sbin/sshd ]]
+}
+
+# The web server's access log: nginx first (it is usually in front), then
+# Apache. Prints KIND<TAB>PATH, or nothing.
+web_source() {
+    if command -v nginx >/dev/null 2>&1; then
+        local p
+        p=$(nginx_access_logs | grep -x /var/log/nginx/access.log || true)
+        [[ -z $p ]] && p=$(nginx_access_logs | head -n 1)
+        [[ -z $p && -e /var/log/nginx/access.log ]] && p=/var/log/nginx/access.log
+        [[ -n $p ]] && { printf 'nginx\t%s\n' "$p"; return; }
+    fi
+    local f
+    for f in /var/log/apache2/access.log /var/log/httpd/access_log; do
+        [[ -e $f ]] && { printf 'apache\t%s\n' "$f"; return 0; }
+    done
+    return 0  # none: not an error (set -e)
+}
+
+# dnsmasq's query log, when queries are logged to a file.
+dns_source() {
+    command -v dnsmasq >/dev/null 2>&1 || return 0
+    local files=(/etc/dnsmasq.conf /etc/dnsmasq.d/*)
+    local conf
+    conf=$(cat "${files[@]}" 2>/dev/null | sed 's/#.*//') || true
+    grep -q '^[[:space:]]*log-queries' <<<"$conf" || return 0
+    sed -n 's/^[[:space:]]*log-facility=\(\/.*\)[[:space:]]*$/\1/p' <<<"$conf" | tail -n 1
+}
+
+# --------------------------------------------------------------- setup
+
+ask() {
+    local question=$1 default=${2:-y} reply
+    if [[ $ASSUME_YES == 1 ]]; then return 0; fi
+    if [[ ! -t 0 ]]; then [[ $default == y ]]; return; fi
+    read -r -p "$question [$([[ $default == y ]] && echo Y/n || echo y/N)] " reply
+    reply=${reply:-$default}
+    [[ $reply == [yY]* ]]
+}
+
+setup() {
+    ASSUME_YES=0
+    local dry=0 nginx_ok=1 iface=""
+    while (($#)); do
+        case $1 in
+            --yes | -y) ASSUME_YES=1 ;;
+            --dry-run) dry=1 ;;
+            --no-nginx) nginx_ok=0 ;;
+            --iface) iface=${2:?--iface needs an interface}; shift ;;
+            *) die "unknown option $1 (sudo xdp-engine setup [--yes] [--dry-run] [--no-nginx] [--iface IFACE])" ;;
+        esac
+        shift
+    done
+    [[ $EUID -eq 0 || $dry == 1 ]] || die "run with sudo: sudo xdp-engine setup"
+    [[ -x $XE_PREFIX/engine ]] || die "xdp-engine isn't installed in $XE_PREFIX"
+    [[ -f $ENV_FILE ]] || die "$ENV_FILE is missing; reinstall xdp-engine"
+
+    say "Looking at this host..."
+    [[ -n $iface ]] || iface=$(default_iface)
+    [[ -n $iface && -e /sys/class/net/$iface ]] || die "no network interface found; give one with --iface (ip -br link lists them)"
+    local driver xdp_mode
+    driver=$(iface_driver "$iface")
+    if native_xdp_driver "$driver"; then xdp_mode="native XDP (in the driver)"
+    else xdp_mode="generic XDP (driver $driver has no native XDP: slower, still ahead of the firewall)"; fi
+
+    local bouncer=xdp kernel_note
+    if kernel_note=$("$XE_PREFIX/bouncer-xdp" check 2>&1); then
+        kernel_note=${kernel_note#\[bouncer-xdp\] }
+    else
+        bouncer=nft
+        kernel_note="too old for the XDP program: blocks go into nftables instead"
+    fi
+
+    local ssh="" web="" web_kind="" dns=""
+    have_sshd && ssh=$(ssh_source)
+    local w
+    w=$(web_source)
+    if [[ -n $w ]]; then web_kind=${w%%$'\t'*}; web=${w#*$'\t'}; fi
+    dns=$(dns_source)
+
+    local blocks="" to_add=0 nginx_error=""
+    if [[ $web_kind == nginx ]]; then
+        if ! nginx_cmd -t >/dev/null 2>&1; then
+            nginx_error=$(nginx_cmd -t 2>&1 | grep -m 1 -E "emerg|error" | sed 's/^nginx: \[[a-z]*\] //') || true
+        else
+            blocks=$(nginx_survey)
+            to_add=$(awk -F'|' '$3 == "add"' <<<"$blocks" | wc -l)
+        fi
+    fi
+
+    local -a opts=()
+    [[ -n $ssh ]] && opts+=(--auth-log "$ssh")
+    [[ -n $web ]] && opts+=(--access-log "$web")
+    [[ -n $dns ]] && opts+=(--dns-log "$dns")
+    [[ $bouncer == nft ]] && opts+=(--no-xdp)
+    local old_args new_args
+    old_args=$(env_get "$ENV_FILE" ENGINE_ARGS)
+    new_args=$(engine_args_merge "$old_args" "${opts[@]}")
+    local mode="detect (alerts only; nothing is blocked)"
+    [[ " $new_args " == *" --enforce "* ]] && mode="enforce (kept from your settings)"
+
+    say ""
+    say "Interface: $iface, $xdp_mode"
+    say "Kernel:    $kernel_note"
+    say "SSH:       ${ssh:-no sshd here}"
+    if [[ -n $web ]]; then say "Web:       $web_kind, $web"
+    else say "Web:       no nginx or Apache log found"; fi
+    if [[ $web_kind == nginx ]]; then
+        local others
+        others=$(nginx_access_logs | grep -vxF "$web" | head -n 3 | paste -sd' ' || true)
+        [[ -n $others ]] && say "           (only one access log is read; also in use: $others)"
+        local n_has n_own n_hand
+        if [[ -n $nginx_error ]]; then
+            say "Inline:    nginx's configuration doesn't pass nginx -t right now (${nginx_error:-see nginx -t}),"
+            say "           so it is left alone; once fixed: sudo xdp-engine nginx on"
+        fi
+        n_has=$(awk -F'|' '$3 == "has"' <<<"$blocks" | wc -l)
+        n_own=$(awk -F'|' '$3 == "own"' <<<"$blocks" | wc -l)
+        n_hand=$(awk -F'|' '$3 == "hand"' <<<"$blocks" | wc -l)
+        [[ -z $nginx_error ]] && say "Inline:    $to_add server block(s) to add the inline check to, $n_has already have it"
+        ((n_own > 0)) && say "           $n_own with their own auth_request (left alone)"
+        ((n_hand > 0)) && awk -F'|' '$3 == "hand" { print "           add it by hand: " $1 ", line " $2 }' <<<"$blocks"
+    fi
+    say "DNS:       ${dns:-no dnsmasq query log}"
+    say "Bouncer:   $([[ $bouncer == xdp ]] && echo "xdp-engine-bouncer (XDP)" || echo "xdp-engine-nft (nftables)")"
+    say "Mode:      $mode"
+    if [[ $old_args != "$new_args" ]]; then
+        say "Settings:  ENGINE_ARGS=$new_args"
+        say "           (was: ${old_args:-empty})"
+    fi
+    say ""
+    if [[ $dry == 1 ]]; then
+        say "Nothing changed (--dry-run)."
+        return 0
+    fi
+    ask "Apply this and start xdp-engine?" y || { say "Nothing changed."; return 0; }
+
+    cp -p "$ENV_FILE" "$ENV_FILE.before-setup"
+    env_set "$ENV_FILE" IFACE "$iface"
+    env_set "$ENV_FILE" ENGINE_ARGS "$new_args"
+    say "Wrote $ENV_FILE (the previous one is $ENV_FILE.before-setup)"
+    "$XE_PREFIX/engine" --check-config --config-dir "$XE_CONF" >/dev/null || die "the rules in $XE_CONF have errors: $XE_PREFIX/engine --check-config --config-dir $XE_CONF"
+
+    systemctl daemon-reload
+    local keep=xdp-engine-bouncer drop=xdp-engine-nft
+    [[ $bouncer == nft ]] && { keep=xdp-engine-nft; drop=xdp-engine-bouncer; }
+    systemctl disable --now "$drop" >/dev/null 2>&1 || true
+    local s
+    for s in xdp-engine-api "$keep" xdp-engine; do
+        systemctl enable "$s" >/dev/null 2>&1
+        systemctl restart "$s" || warn "$s didn't start: journalctl -u $s -n 30"
+    done
+
+    if [[ $web_kind == nginx && $to_add -gt 0 ]]; then
+        if [[ $nginx_ok == 1 ]] && ask "Add the inline check to nginx ($to_add server block(s); backed up, checked with nginx -t)?" y; then
+            nginx_on || true
+        else
+            say "nginx: left as is; later: sudo xdp-engine nginx on"
+        fi
+    fi
+
+    say ""
+    status
+    say ""
+    say "Next:"
+    say "  Watch for a day or two: the dashboard and alerts show what would have been blocked."
+    say "  Then try blocking for 10 minutes, undone by itself unless you confirm:"
+    say "    sudo engine-cli mode enforce trial 10"
+    say "  And to keep it: sudo engine-cli mode enforce   (or add --enforce to ENGINE_ARGS)"
+}
+
+# --------------------------------------------------------------- status
+
+status() {
+    local s state
+    for s in xdp-engine-api xdp-engine-bouncer xdp-engine-nft xdp-engine; do
+        state=$(systemctl is-active "$s" 2>/dev/null || true)
+        [[ $s == xdp-engine-nft && $state != active ]] && continue
+        [[ $s == xdp-engine-bouncer && $state != active ]] && systemctl is-active --quiet xdp-engine-nft 2>/dev/null && continue
+        printf '%-20s %s\n' "$s" "${state:-unknown}"
+    done
+    if systemctl is-active --quiet xdp-engine 2>/dev/null; then
+        local cli=$XE_PREFIX/engine-cli
+        if "$cli" mode 2>/dev/null; then
+            # A log input shows "none yet" until its first line; give the
+            # readers a moment after a start.
+            sleep 1
+            "$cli" inputs 2>/dev/null | sed 's/^/input: /' || true
+        else
+            say "mode and logs: run with sudo, or log out and back in if you were just added to group xdp-engine"
+        fi
+    fi
+    local port
+    port=$(env_get "$ENV_FILE" LOCAL_API_PORT 2>/dev/null || true)
+    say "dashboard: http://127.0.0.1:${port:-8088}/ui/ (token: LOCAL_API_TOKEN in $ENV_FILE)"
+}
+
+main() {
+    local cmd=${1:-help}
+    (($#)) && shift
+    case $cmd in
+        setup) setup "$@" ;;
+        status) status ;;
+        nginx)
+            [[ $EUID -eq 0 ]] || die "run with sudo"
+            case ${1:-} in
+                on) nginx_on ;;
+                off) nginx_off ;;
+                *) die "usage: sudo xdp-engine nginx on|off" ;;
+            esac
+            ;;
+        help | -h | --help)
+            sed -n '4,20p' "$0" | sed 's/^# \{0,1\}//'
+            ;;
+        *) die "unknown command $cmd (xdp-engine help)" ;;
+    esac
+}
+
+if [[ -z ${XE_SETUP_LIB:-} ]]; then main "$@"; fi

@@ -77,10 +77,18 @@ std::string db_folder(const std::string& db_path) {
 // (the service's /var/lib/xdp-engine), unlike the current folder or /tmp.
 std::string export_dir_for(const std::string& db_path) { return db_folder(db_path) + "/exports"; }
 
-// `engine cleanup|report|init-db|--check-config`. nullopt if argv[1] isn't one
+#ifndef XDP_ENGINE_VERSION
+#define XDP_ENGINE_VERSION "unknown"
+#endif
+
+// `engine cleanup|report|init-db|--check-config|--version`. nullopt if argv[1] isn't one
 // of them (it's then the interface to run on).
 std::optional<int> run_subcommand(int argc, char** argv) {
     const std::string cmd = argv[1];
+    if (cmd == "--version" || cmd == "version") {
+        std::cout << "xdp-engine " << XDP_ENGINE_VERSION << "\n";
+        return 0;
+    }
     if (cmd == "--check-config" || cmd == "check-config") {
         // [--config-dir DIR | DIR] or [rules.yaml [playbooks.yaml]]
         std::vector<std::string> rest(argv + 2, argv + argc);

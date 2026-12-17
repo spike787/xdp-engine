@@ -20,3 +20,4 @@ timeout-*
 fuzz/corpus/*/[0-9a-f]*
 testbench/logs/*.log
 accuracy-review.md
+packaging/rpm/xdp-engine.spec

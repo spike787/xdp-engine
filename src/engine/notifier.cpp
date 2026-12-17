@@ -154,7 +154,12 @@ void Notifier::worker_loop(std::stop_token st) {
     CURL* curl = curl_easy_init();
     if (!curl) return;
     curl_easy_setopt(curl, CURLOPT_URL, config_.url.c_str());
-    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, config_.url.rfind("https://", 0) == 0 ? "https" : "http");
+    const bool https = config_.url.rfind("https://", 0) == 0;
+#if LIBCURL_VERSION_NUM >= 0x075500  // 7.85: the bitmask form is deprecated there
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, https ? "https" : "http");
+#else  // Ubuntu 22.04's curl 7.81
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS, https ? CURLPROTO_HTTPS : CURLPROTO_HTTP);
+#endif
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 5L);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);

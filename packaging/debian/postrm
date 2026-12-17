@@ -1,0 +1,21 @@
+#!/bin/sh
+set -e
+case "$1" in
+    purge)
+        # The settings file with its tokens, the database, users and groups.
+        # (dpkg removes the other settings, which it installed.)
+        rm -rf /var/lib/xdp-engine
+        rm -f /etc/xdp-engine/xdp-engine.env /etc/xdp-engine/xdp-engine.env.before-setup
+        rmdir /etc/xdp-engine 2>/dev/null || true
+        for u in xdp-engine xdp-engine-api xdp-engine-bouncer; do
+            userdel "$u" 2>/dev/null || true
+        done
+        for g in xdp-engine xdp-engine-data xdp-engine-api xdp-engine-bouncer; do
+            groupdel "$g" 2>/dev/null || true
+        done
+        ;;
+esac
+
+#DEBHELPER#
+
+exit 0

@@ -57,6 +57,15 @@
   confirm with `engine-cli mode enforce`, it switches itself back off
   after 10 minutes and lifts what it blocked.
 
+**nginx lets my test attack through**
+- In detect mode that is expected: the engine only records that it would
+  have refused it (`journalctl -u xdp-engine | grep "would refuse"`).
+- Requests from the server itself (`curl http://127.0.0.1/...`) and from
+  allow-listed addresses are never refused, in any mode: the engine never
+  blocks its own host. Test from another machine.
+- `grep -r xdp-engine.conf /etc/nginx` should show the include in the
+  server block that answers; `sudo xdp-engine nginx on` adds it.
+
 **Nothing is being detected**
 - `sudo engine-cli inputs` shows each log the engine reads and whether it
   works. A quiet log is fine; `missing`, `unreadable`, `stalled` or

@@ -376,7 +376,7 @@ int main(int argc, char** argv) {
         const std::string content_type = (format == "csv") ? "text/csv" : "application/json";
         res.set_header("Content-Disposition", "attachment; filename=\"" + type + "." + format + "\"");
         if (page.rows == limit) res.set_header("X-Next-After-Id", std::to_string(page.last_id));
-        res.set_content(body, content_type);
+        res.set_content(body, content_type.c_str());  // cpp-httplib 0.10 (Ubuntu 22.04) takes a C string
     });
 
     // Prometheus metrics. Auth-gated the same as
@@ -487,7 +487,7 @@ int main(int argc, char** argv) {
         int yes = 1;
         setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
     });
-    if (!svr.bind_to_port(bind_addr, port)) {
+    if (!svr.bind_to_port(bind_addr.c_str(), port)) {  // C string: cpp-httplib 0.10
         std::cerr << "[local-api] cannot listen on " << bind_addr << ":" << port
                   << " - most likely another program (an older local-api?) already uses that port. "
                      "Check with: sudo ss -ltnp 'sport = :" << port << "'\n";

@@ -104,7 +104,7 @@ int compatible_pinned_map(struct bpf_map* m) {
     if (fd < 0) return -1;
     struct bpf_map_info info{};
     __u32 len = sizeof info;
-    if (bpf_map_get_info_by_fd(fd, &info, &len) != 0 || info.type != static_cast<__u32>(bpf_map__type(m)) ||
+    if (bpf_obj_get_info_by_fd(fd, &info, &len) != 0 || info.type != static_cast<__u32>(bpf_map__type(m)) ||
         info.key_size != bpf_map__key_size(m) || info.value_size != bpf_map__value_size(m) ||
         info.max_entries != bpf_map__max_entries(m) || info.map_flags != bpf_map__map_flags(m)) {
         close(fd);
@@ -121,7 +121,7 @@ int compatible_pinned_map(struct bpf_map* m) {
 std::size_t copy_entries(int old_fd, struct bpf_map* m) {
     struct bpf_map_info info{};
     __u32 len = sizeof info;
-    if (bpf_map_get_info_by_fd(old_fd, &info, &len) != 0) return 0;
+    if (bpf_obj_get_info_by_fd(old_fd, &info, &len) != 0) return 0;
     const auto type = bpf_map__type(m);
     if (info.key_size != bpf_map__key_size(m) || info.value_size != bpf_map__value_size(m) || info.key_size == 0 ||
         type == BPF_MAP_TYPE_RINGBUF || type == BPF_MAP_TYPE_PERCPU_ARRAY || type == BPF_MAP_TYPE_PERCPU_HASH ||
@@ -155,7 +155,7 @@ long pinned_link_ifindex() {
     struct bpf_link_info info{};
     __u32 len = sizeof info;
     long out = -1;
-    if (bpf_link_get_info_by_fd(fd, &info, &len) == 0 && info.type == BPF_LINK_TYPE_XDP) out = info.xdp.ifindex;
+    if (bpf_obj_get_info_by_fd(fd, &info, &len) == 0 && info.type == BPF_LINK_TYPE_XDP) out = info.xdp.ifindex;
     close(fd);
     return out;
 }
