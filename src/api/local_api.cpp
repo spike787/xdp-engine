@@ -28,6 +28,7 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <ctime>
 #include <string>
 
 #include <chrono>
@@ -35,6 +36,7 @@
 #include <unistd.h>
 
 #include "dashboard_api.h"
+#include "healthz.h"
 #include "paths.h"
 #include "storage.h"
 #include "syscall_filter.h"
@@ -124,6 +126,19 @@ std::string find_dashboard_dir() {
 // let that make a response fail.
 std::string to_json_text(const nlohmann::json& j) {
     return j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+
+std::string healthz_body(ReadOnlyDb& db) {
+    std::string why;
+    nlohmann::json rows = nlohmann::json::array();
+    if (Storage* s = db.get(why)) {
+        try {
+            rows = s->query_rows("SELECT name, value, ts FROM engine_counters");
+        } catch (const std::exception&) {
+            // an older database without the table: nothing to add
+        }
+    }
+    return healthz_from_counters(rows, static_cast<std::int64_t>(std::time(nullptr))).dump();
 }
 
 } // namespace
@@ -283,8 +298,12 @@ int main(int argc, char** argv) {
         return true;
     };
 
-    svr.Get("/healthz", [](const httplib::Request&, httplib::Response& res) {
-        res.set_content(R"({"status":"ok"})", "application/json");
+    // Always 200 while local-api runs (it is its liveness check). The body
+    // also says whether the engine's log inputs are being read
+    // (input_health.h): "degraded" when one isn't. Only state names, no
+    // paths, so it needs no token.
+    svr.Get("/healthz", [&db](const httplib::Request&, httplib::Response& res) {
+        res.set_content(healthz_body(db), "application/json");
     });
 
     svr.Get("/decisions", [&](const httplib::Request& req, httplib::Response& res) {

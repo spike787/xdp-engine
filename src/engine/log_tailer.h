@@ -47,6 +47,7 @@
 #include <string>
 #include <stop_token>
 #include <thread>
+#include "input_health.h"
 #include "logger.h"
 
 class LogTailer {
@@ -62,6 +63,10 @@ public:
         }
     }
 
+    // Where to report whether the file is there and readable, and that
+    // the loop is still going (input_health.h). Set before run().
+    void set_status(InputStatus* status) { status_ = status; }
+
     ~LogTailer() {
         close_fd();
         for (auto& r : retired_) ::close(r.fd);
@@ -76,11 +81,18 @@ public:
 
         if (fd_ < 0) {
             if (!exists) {
+                report(errno == ENOENT ? InputStatus::Source::Missing : InputStatus::Source::Unreadable);
                 drain_retired();
                 return;
             }
             open_current(st);
+            if (fd_ < 0) {
+                report(errno == ENOENT ? InputStatus::Source::Missing : InputStatus::Source::Unreadable);
+                drain_retired();
+                return;
+            }
         } else if (!exists) {
+            report(InputStatus::Source::Missing);
             retire();  // deleted: keep reading it; reopen the path when it reappears
             drain_retired();
             return;
@@ -88,7 +100,10 @@ public:
             xlog::info("TAIL", "rotation detected on " + path_, {{"path", path_}});
             retire();  // rotated: finish the old file before switching, and keep reading it
             fd_ = ::open(path_.c_str(), O_RDONLY | O_CLOEXEC);
-            if (fd_ < 0) return;
+            if (fd_ < 0) {
+                report(errno == ENOENT ? InputStatus::Source::Missing : InputStatus::Source::Unreadable);
+                return;
+            }
             dev_ = st.st_dev;
             ino_ = st.st_ino;
             offset_ = 0;
@@ -98,6 +113,7 @@ public:
             offset_ = 0;
             carry_.clear();
         }
+        report(InputStatus::Source::Fine);
         drain();
         drain_retired();
         const auto now = std::chrono::steady_clock::now();
@@ -120,6 +136,7 @@ public:
                 poll_once(false);
                 if (w.ok()) w.follow_files(fd_ >= 0 ? ino_ : 0, open_inodes());
             }
+            if (status_) status_->beat();
             check = w.wait(w.ok() ? 1000 : 200);
         }
         save_state();
@@ -244,6 +261,10 @@ private:
         int in_fd_ = -1, wake_fd_ = -1, dir_wd_ = -1;
         std::map<ino_t, int> file_wds_;  // inode -> watch
     };
+
+    void report(InputStatus::Source s) {
+        if (status_) status_->source(s);
+    }
 
     static constexpr std::size_t kMaxCarryBytes = 1 << 20; // never buffer an unbounded partial line
 
@@ -441,6 +462,7 @@ private:
     std::chrono::steady_clock::time_point last_save_{};
     std::string carry_; // incomplete trailing line from the previous read
     std::vector<Retired> retired_;
+    InputStatus* status_ = nullptr;
 };
 
 #endif // LOG_TAILER_H

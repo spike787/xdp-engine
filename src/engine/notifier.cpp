@@ -93,7 +93,18 @@ void Notifier::notify(const Alert& alert) {
                                                       : ", alert only"),
                {{"rule", alert.rule}, {"ip", alert.src_ip}, {"severity", alert.severity}});
     if (!worker_.joinable()) return;
+    enqueue(webhook_payload(alert));
+}
 
+void Notifier::notify_text(const std::string& kind, const std::string& text,
+                           const std::vector<std::pair<std::string, std::string>>& fields) {
+    if (!worker_.joinable()) return;
+    nlohmann::json body{{"text", text}, {"kind", kind}};
+    for (const auto& [k, v] : fields) body[k] = v;
+    enqueue(body.dump());
+}
+
+void Notifier::enqueue(std::string body) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (queue_.size() >= config_.queue_limit) {
@@ -104,7 +115,7 @@ void Notifier::notify(const Alert& alert) {
             }
             return;
         }
-        queue_.push_back(webhook_payload(alert));
+        queue_.push_back(std::move(body));
     }
     cv_.notify_one();
 }

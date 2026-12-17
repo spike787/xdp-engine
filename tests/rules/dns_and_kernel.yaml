@@ -1,0 +1,100 @@
+# DNS rules (dnsmasq query log) and rules on the kernel's findings, which
+# arrive as events: samples each must fire on and near-misses it must not
+# (see tests/test_rule_samples.cpp for the format).
+
+- rule: DNS_TUNNEL
+  parser: dns-query
+  fires:
+    - name: forty long, different names under one domain in a minute
+      ip: 192.0.2.10
+      step: 1
+      repeat: 40
+      line: "{syslog} dnsmasq[7]: query[TXT] a{i}b6f1c9e2d4a7b3f8e1c5d9a2b6.tunnel.example from 192.0.2.10"
+  quiet:
+    - name: thirty-nine
+      ip: 192.0.2.10
+      repeat: 39
+      line: "{syslog} dnsmasq[7]: query[TXT] a{i}b6f1c9e2d4a7b3f8e1c5d9a2b6.tunnel.example from 192.0.2.10"
+    - name: an antivirus hash lookup service, which looks the same on purpose
+      ip: 192.0.2.10
+      repeat: 40
+      line: "{syslog} dnsmasq[7]: query[A] a{i}b6f1c9e2d4a7b3f8e1c5d9a2b6.sophosxl.net from 192.0.2.10"
+    - name: forty short names
+      ip: 192.0.2.10
+      repeat: 40
+      line: "{syslog} dnsmasq[7]: query[A] host{i}.example.com from 192.0.2.10"
+
+- rule: DNS_TUNNEL_SLOW
+  parser: dns-query
+  fires:
+    - name: 150 long names, one every ten seconds
+      ip: 192.0.2.10
+      step: 10
+      repeat: 150
+      line: "{syslog} dnsmasq[7]: query[TXT] a{i}b6f1c9e2d4a7b3f8e1c5d9a2b6.tunnel.example from 192.0.2.10"
+  quiet:
+    - name: 149
+      ip: 192.0.2.10
+      step: 10
+      repeat: 149
+      line: "{syslog} dnsmasq[7]: query[TXT] a{i}b6f1c9e2d4a7b3f8e1c5d9a2b6.tunnel.example from 192.0.2.10"
+
+- rule: PORT_SCAN
+  fires:
+    - name: the kernel saw a scan
+      ip: 203.0.113.9
+      events:
+        - {type: port_scan, ip: 203.0.113.9, detail: "ports 22,80,443,3306"}
+  quiet:
+    - name: a flood alert from the same address is something else
+      ip: 203.0.113.9
+      events:
+        - {type: udp_flood, ip: 203.0.113.9}
+
+- rule: ICMP_SWEEP
+  fires:
+    - name: the kernel saw a ping sweep
+      ip: 203.0.113.9
+      events:
+        - {type: icmp_sweep, ip: 203.0.113.9}
+  quiet:
+    - name: a port scan instead
+      ip: 203.0.113.9
+      events:
+        - {type: port_scan, ip: 203.0.113.9}
+
+- rule: SYN_FLOOD
+  fires:
+    - name: one address over the SYN limit
+      ip: 203.0.113.9
+      events:
+        - {type: rate_limit_exceeded, ip: 203.0.113.9}
+  quiet:
+    - name: a ping sweep instead
+      ip: 203.0.113.9
+      events:
+        - {type: icmp_sweep, ip: 203.0.113.9}
+
+- rule: UDP_FLOOD
+  fires:
+    - name: one address over the UDP alert rate
+      ip: 203.0.113.9
+      events:
+        - {type: udp_flood, ip: 203.0.113.9}
+  quiet:
+    - name: a SYN flood instead
+      ip: 203.0.113.9
+      events:
+        - {type: rate_limit_exceeded, ip: 203.0.113.9}
+
+- rule: TRAFFIC_SURGE
+  fires:
+    - name: a SYN surge from many sources
+      ip: any
+      events:
+        - {type: traffic_surge, ip: 198.51.100.4, target: SYN, detail: "SYN 40000/s (usual 200/s)"}
+  quiet:
+    - name: a single source's flood is another rule
+      ip: any
+      events:
+        - {type: rate_limit_exceeded, ip: 203.0.113.9}

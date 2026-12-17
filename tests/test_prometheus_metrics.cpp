@@ -167,3 +167,18 @@ TEST(PrometheusMetricsTest, NoEngineCountersNoTimestamp) {
     MetricsSummary m;
     EXPECT_EQ(format_prometheus_metrics(m).find("counters_timestamp"), std::string::npos);
 }
+
+TEST(PrometheusMetricsTest, LogInputsAreLabelled) {
+    MetricsSummary m;
+    m.engine_counters = {{"input_ssh_state", 0},          {"input_ssh_lines", 12}, {"input_ssh_last_line_unix", 1700},
+                         {"input_web_state", 3},          {"input_web_lines", 0},  {"input_web_last_line_unix", 0},
+                         {"input_x\"}evil_state", 0}};
+    m.engine_counters_ts = 1800;
+    const std::string out = format_prometheus_metrics(m);
+    EXPECT_NE(out.find("xdp_engine_input_ok{input=\"ssh\"} 1\n"), std::string::npos);
+    EXPECT_NE(out.find("xdp_engine_input_ok{input=\"web\"} 0\n"), std::string::npos);
+    EXPECT_NE(out.find("xdp_engine_input_lines_total{input=\"ssh\"} 12\n"), std::string::npos);
+    EXPECT_NE(out.find("xdp_engine_input_last_line_timestamp_seconds{input=\"ssh\"} 1700\n"), std::string::npos);
+    EXPECT_EQ(out.find("evil"), std::string::npos);
+    EXPECT_EQ(out.find("# TYPE xdp_engine_input_ok gauge"), out.rfind("# TYPE xdp_engine_input_ok gauge"));
+}

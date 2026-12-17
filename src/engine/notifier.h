@@ -22,6 +22,8 @@
 #include <optional>
 #include <stop_token>
 #include <string>
+#include <utility>
+#include <vector>
 #include <thread>
 
 #include "rule_engine.h"
@@ -55,6 +57,11 @@ public:
 
     void notify(const Alert& alert);
 
+    // A message about the engine itself (a log input stopped being read,
+    // or works again): {"text": text, "kind": kind, plus `fields`}.
+    void notify_text(const std::string& kind, const std::string& text,
+                     const std::vector<std::pair<std::string, std::string>>& fields = {});
+
     // Since start: delivered, given up after every attempt, and dropped
     // because the queue was full.
     std::uint64_t sent() const { return sent_.load(); }
@@ -63,6 +70,7 @@ public:
     bool webhook_enabled() const { return worker_.joinable(); }
 
 private:
+    void enqueue(std::string body);
     void worker_loop(std::stop_token st);
     bool post(void* curl, const std::string& body, std::string& error);
 

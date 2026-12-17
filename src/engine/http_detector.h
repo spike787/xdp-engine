@@ -16,6 +16,7 @@
 #include "paths.h"
 #include "http_classifier.h"
 #include "http_client_addr.h"
+#include "input_health.h"
 
 class HttpDetector {
 public:
@@ -49,7 +50,11 @@ public:
     // Lines that matched no known web log format.
     std::uint64_t unparsed_lines() const { return unparsed_.load(std::memory_order_relaxed); }
 
+    // For InputHealth: every line of an access log should parse.
+    const InputStatus& status() const { return status_; }
+
 private:
+    InputStatus status_;
     std::atomic<std::uint64_t> oversized_dropped_{0};
     std::atomic<std::uint64_t> unparsed_{0};
     std::atomic<std::uint64_t> proxy_unattributed_{0};

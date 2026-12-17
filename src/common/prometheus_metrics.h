@@ -108,6 +108,45 @@ inline std::string format_prometheus_metrics(const MetricsSummary& m) {
                 << "xdp_engine_" << name << "_total " << value << "\n";
         }
     }
+    // Log inputs (input_health.h): input_<name>_state, _lines and
+    // _last_line_unix become labelled series. Names are short lowercase
+    // words ("ssh", "web", "dns"); anything else is ignored.
+    {
+        auto input_of = [](const std::string& n, const std::string& suffix) -> std::string {
+            const std::string prefix = "input_";
+            if (n.size() <= prefix.size() + suffix.size() || n.rfind(prefix, 0) != 0 ||
+                n.compare(n.size() - suffix.size(), suffix.size(), suffix) != 0) {
+                return "";
+            }
+            std::string name = n.substr(prefix.size(), n.size() - prefix.size() - suffix.size());
+            for (char c : name) {
+                if (c < 'a' || c > 'z') return "";
+            }
+            return name;
+        };
+        struct Series { const char* suffix; const char* metric; const char* type; const char* help; };
+        static const Series kSeries[] = {
+            {"_state", "input_ok", "gauge",
+             "1 while the log input is being read, 0 when it is missing, unreadable, stalled or not understood."},
+            {"_lines", "input_lines_total", "counter", "Lines read from the log input since the engine started."},
+            {"_last_line_unix", "input_last_line_timestamp_seconds", "gauge",
+             "When the log input's last line was read (0: none yet)."},
+        };
+        for (const auto& s : kSeries) {
+            bool header = false;
+            for (const auto& [name, value] : m.engine_counters) {
+                const std::string input = input_of(name, s.suffix);
+                if (input.empty()) continue;
+                if (!header) {
+                    out << "# HELP xdp_engine_" << s.metric << " " << s.help << "\n"
+                        << "# TYPE xdp_engine_" << s.metric << " " << s.type << "\n";
+                    header = true;
+                }
+                const std::uint64_t v = std::string(s.suffix) == "_state" ? (value == 0 ? 1 : 0) : value;
+                out << "xdp_engine_" << s.metric << "{input=\"" << input << "\"} " << v << "\n";
+            }
+        }
+    }
     if (m.engine_counters_ts > 0) {
         out << "# HELP xdp_engine_counters_timestamp_seconds When the engine last wrote its counters.\n"
             << "# TYPE xdp_engine_counters_timestamp_seconds gauge\n"

@@ -77,6 +77,11 @@ core of an Intel Core i7-13650HX laptop:
 - **Web attacks, inline:** nginx asks the engine before passing a request
   on; the engine decides in about 25 µs, and the first SQL injection gets
   a 403 without reaching the app.
+- **Accuracy, against public data:** 87% of 1,366 SQL injection strings
+  blocked; 0 of 2,660 addresses blocked in a real nginx log; every SSH
+  address with 8+ failed logins blocked in loghub's OpenSSH log. Weaker
+  areas (XSS, command injection, encoded traversal) and why:
+  [accuracy](docs/accuracy.md) (`python3 tools/accuracy.py` to rerun).
 
 Measured on a virtual link, where every packet has to be converted before
 XDP sees it; not yet on a physical card with native XDP. Full tables,
@@ -163,6 +168,7 @@ can also run on another host. More: [architecture](docs/ARCHITECTURE.md),
 - [Enforcement](docs/enforcement.md): bouncer-xdp, bouncer-nft, privileges, services
 - [Local API](docs/local-api.md): decisions, evidence export, Prometheus metrics
 - [Benchmarks](docs/benchmarks.md): drop cost against iptables and nftables, block latency
+- [Accuracy](docs/accuracy.md): catch rates and false alarms on public data, rule samples
 - [Roadmap](ROADMAP.md): what is done and what comes next
 - [Testing](docs/testing.md), [attack testbench](docs/testbench.md), [multi-host lab](docs/multihost-lab.md)
 - [Development](docs/development.md): building, tests, repository layout
