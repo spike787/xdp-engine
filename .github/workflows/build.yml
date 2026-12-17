@@ -152,7 +152,11 @@ jobs:
         sudo apt-get install -y shellcheck
         pipx install ruff
     - name: shellcheck
-      run: git ls-files -z '*.sh' | xargs -0 shellcheck -S warning
+      run: |
+        git ls-files -z '*.sh' | xargs -0 shellcheck -S warning
+        shellcheck -S warning deploy/xdp-engine packaging/debian/postinst packaging/debian/prerm packaging/debian/postrm
+    - name: get.sh picks the right package
+      run: tests/get_test.sh
     - name: ruff
       run: ruff check --isolated --select E9,F testbench tests
     - name: dashboard script
@@ -178,6 +182,8 @@ jobs:
         sudo apt-get install -y nginx-light openssh-server sshpass
         sudo systemctl stop nginx || true
         sudo tests/integration/real_services.sh
+    - name: Setup command (nginx server blocks, settings)
+      run: sudo tests/setup_test.sh
     - name: Installed services under systemd
       run: sudo tests/integration/services.sh
     - name: Demo

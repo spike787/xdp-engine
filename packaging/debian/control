@@ -1,0 +1,35 @@
+Source: xdp-engine
+Section: net
+Priority: optional
+Maintainer: spike787 <spike787@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13),
+               clang,
+               g++,
+               make,
+               pkg-config,
+               libbpf-dev,
+               libelf-dev,
+               zlib1g-dev,
+               libyaml-cpp-dev,
+               libsqlite3-dev,
+               libcurl4-openssl-dev,
+               libssl-dev,
+               nlohmann-json3-dev,
+               libcpp-httplib-dev,
+               libre2-dev
+Standards-Version: 4.6.2
+Homepage: https://github.com/spike787/xdp-engine
+Rules-Requires-Root: no
+
+Package: xdp-engine
+Architecture: amd64 arm64
+Depends: ${shlibs:Depends}, ${misc:Depends}, iproute2, passwd
+Recommends: nftables
+Suggests: nginx
+Description: host intrusion prevention that blocks in the network driver (XDP)
+ xdp-engine reads SSH, web and DNS logs and the kernel's own packet
+ counters, decides which addresses are attacking, and blocks them in the
+ network driver with XDP, about a millisecond after the log line. nginx
+ can ask it about each request before passing it on.
+ .
+ It starts in detect mode: run "sudo xdp-engine setup" after installing.

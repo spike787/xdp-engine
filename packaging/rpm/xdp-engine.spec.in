@@ -1,0 +1,84 @@
+# SPDX-License-Identifier: MIT
+# The RPM package. packaging/build-rpm.sh (and .copr/Makefile, for Fedora
+# COPR) fill in the version from VERSION and build it.
+Name:           xdp-engine
+Version:        @VERSION@
+Release:        1%{?dist}
+Summary:        Host intrusion prevention that blocks in the network driver (XDP)
+# The programs MIT; the XDP program GPL-2.0-only; libinjection BSD-3-Clause.
+License:        MIT AND GPL-2.0-only AND BSD-3-Clause
+URL:            https://github.com/spike787/xdp-engine
+Source0:        %{name}-%{version}.tar.gz
+ExclusiveArch:  x86_64 aarch64
+
+BuildRequires:  make
+BuildRequires:  gcc-c++
+BuildRequires:  clang
+BuildRequires:  pkgconfig(libbpf) >= 1.0
+BuildRequires:  elfutils-libelf-devel
+BuildRequires:  zlib-devel
+BuildRequires:  yaml-cpp-devel
+BuildRequires:  sqlite-devel
+BuildRequires:  libcurl-devel
+BuildRequires:  openssl-devel
+BuildRequires:  json-devel
+BuildRequires:  cpp-httplib-devel
+BuildRequires:  re2-devel
+BuildRequires:  systemd-rpm-macros
+Requires:       iproute
+Requires:       shadow-utils
+Recommends:     nftables
+%{?systemd_requires}
+
+%global units xdp-engine.service xdp-engine-api.service xdp-engine-bouncer.service xdp-engine-nft.service
+
+%description
+xdp-engine reads SSH, web and DNS logs and the kernel's own packet
+counters, decides which addresses are attacking, and blocks them in the
+network driver with XDP, about a millisecond after the log line. nginx
+can ask it about each request before passing it on. It starts in detect
+mode: run "sudo xdp-engine setup" after installing.
+
+%prep
+%autosetup
+
+%build
+%make_build all EXTRA_CXXFLAGS="%{optflags}" LDFLAGS="%{build_ldflags}" CCACHE=
+
+%install
+%make_install PREFIX=/opt/xdp-engine UNITDIR=%{_unitdir} BINDIR=%{_bindir} CONFDIR=%{_sysconfdir}/xdp-engine
+
+%post
+/opt/xdp-engine/postinstall
+%systemd_post %{units}
+if [ $1 -eq 1 ]; then
+    echo "xdp-engine: installed. To set it up and start it (detect mode): sudo xdp-engine setup"
+fi
+
+%preun
+if [ $1 -eq 0 ]; then
+    /opt/xdp-engine/preremove || :
+fi
+%systemd_preun %{units}
+
+%postun
+%systemd_postun_with_restart %{units}
+
+%files
+%license LICENSE LICENSE-GPL-2.0
+%doc README.md
+/opt/xdp-engine
+%{_unitdir}/xdp-engine.service
+%{_unitdir}/xdp-engine-api.service
+%{_unitdir}/xdp-engine-bouncer.service
+%{_unitdir}/xdp-engine-nft.service
+%{_bindir}/engine-cli
+%{_bindir}/xdp-engine
+%dir %{_sysconfdir}/xdp-engine
+%config(noreplace) %{_sysconfdir}/xdp-engine/rules.yaml
+%config(noreplace) %{_sysconfdir}/xdp-engine/playbooks.yaml
+%config(noreplace) %{_sysconfdir}/xdp-engine/parsers
+
+%changelog
+* @DATE@ spike787 <spike787@users.noreply.github.com> - @VERSION@-1
+- Built from the source at version @VERSION@.

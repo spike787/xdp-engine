@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+case "$1" in
+    remove | deconfigure)
+        /opt/xdp-engine/preremove || true
+        ;;
+esac
+
+#DEBHELPER#
+
+exit 0

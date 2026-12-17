@@ -48,7 +48,13 @@ endif
 INCLUDES := -I. -Isrc/common -Isrc/engine -Isrc/bouncers -Isrc/api
 HTTPLIB_CFLAGS := $(shell pkg-config --cflags cpp-httplib 2>/dev/null)
 HTTPLIB_LIBS := $(shell pkg-config --libs cpp-httplib 2>/dev/null)
-CXXFLAGS := -std=c++20 -O2 -Wall -Wextra -pthread $(INCLUDES) $(LIBBPF_CFLAGS) $(HTTPLIB_CFLAGS)
+# The version (VERSION): --version prints it, the packages carry it.
+VERSION := $(shell cat VERSION 2>/dev/null || echo 0)
+# Distribution packages pass their hardening flags in these two.
+EXTRA_CXXFLAGS ?=
+LDFLAGS ?=
+CXXFLAGS := -std=c++20 -O2 -Wall -Wextra -pthread $(INCLUDES) $(LIBBPF_CFLAGS) $(HTTPLIB_CFLAGS) \
+            $(EXTRA_CXXFLAGS) -DXDP_ENGINE_VERSION='"$(VERSION)"'
 DEPFLAGS := -MMD -MP
 
 # Ubuntu keeps architecture-specific headers (asm/types.h) in a multiarch directory.
@@ -149,7 +155,7 @@ $(O)/xdp_prog_embed.o: $(B)/xdp_prog.bpf.o
 
 # --- Programs ---------------------------------------------------------------
 $(B)/engine: $(call objs,$(O),src/engine/main.cpp $(ENGINE_LIB_SRC)) $(LIBINJ)
-	$(CXX) $(CXXFLAGS) $(filter %.o,$^) -o $@ $(ENGINE_LIBS)
+	$(CXX) $(CXXFLAGS) $(filter %.o,$^) -o $@ $(LDFLAGS) $(ENGINE_LIBS)
 
 $(B)/engine-cli: src/cli/engine-cli.cpp | $(B)
 	$(CXX) -O2 -Wall -Wextra $< -o $@
@@ -157,16 +163,16 @@ $(B)/engine-cli: src/cli/engine-cli.cpp | $(B)
 # Local API: reads the engine's database and serves it (and the dashboard)
 # over HTTP.
 $(B)/local-api: $(call objs,$(O),src/api/local_api.cpp src/api/dashboard_api.cpp src/common/storage.cpp)
-	$(CXX) $(CXXFLAGS) $^ -o $@ -lsqlite3 $(HTTPLIB_LIBS)
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS) -lsqlite3 $(HTTPLIB_LIBS)
 
 # bouncer-xdp (ADR-0002): loads and attaches the XDP program and keeps the
 # kernel block list in step with Local API.
 $(B)/bouncer-xdp: $(O)/src/bouncers/bouncer_xdp.o $(O)/xdp_prog_embed.o
-	$(CXX) $(CXXFLAGS) $^ -o $@ $(LIBBPF_LIBS) -lcurl
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS) $(LIBBPF_LIBS) -lcurl
 
 # bouncer-nft (ADR-0004): the same job with nftables; runs the nft binary.
 $(B)/bouncer-nft: $(O)/src/bouncers/bouncer_nft.o
-	$(CXX) $(CXXFLAGS) $^ -o $@ -lcurl
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS) -lcurl
 
 $(B)/bench_flood: tools/bench_flood.c | $(B)
 	gcc -O3 -Wall -Wextra $< -o $@ -pthread
@@ -174,7 +180,7 @@ $(B)/bench_flood: tools/bench_flood.c | $(B)
 # replay-cli: feeds a captured log through a parser and rules.yaml and
 # reports what would have fired. No BPF or root needed.
 $(B)/replay-cli: $(call objs,$(O),tools/replay_cli.cpp src/engine/rule_engine.cpp) $(LIBINJ)
-	$(CXX) $(CXXFLAGS) $(filter %.o,$^) -o $@ -lyaml-cpp $(DETECT_LIBS)
+	$(CXX) $(CXXFLAGS) $(filter %.o,$^) -o $@ $(LDFLAGS) -lyaml-cpp $(DETECT_LIBS)
 
 # Short names: `make engine` builds build/engine, and so on.
 engine engine-cli local-api bouncer-xdp bouncer-nft replay-cli: %: $(B)/%
@@ -186,7 +192,7 @@ test: $(B)/test_logic
 	./$(B)/test_logic
 
 $(B)/test_logic: $(call objs,$(O),$(TEST_BUILD_SRC)) $(LIBINJ)
-	$(CXX) $(CXXFLAGS) $(filter %.o,$^) -o $@ $(TEST_LIBS)
+	$(CXX) $(CXXFLAGS) $(filter %.o,$^) -o $@ $(LDFLAGS) $(TEST_LIBS)
 
 # Sanitizer build of the engine.
 asan: $(B)/engine_asan
@@ -238,10 +244,52 @@ demo-stop:
 
 xdp-prog-test: $(B)/xdp-prog-test
 $(B)/xdp-prog-test: $(O)/tools/xdp_prog_test.o $(O)/xdp_prog_embed.o
-	$(CXX) $(CXXFLAGS) $^ -o $@ $(LIBBPF_LIBS)
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS) $(LIBBPF_LIBS)
 
 clean:
 	rm -rf $(B)
 
 # Header dependencies recorded by -MMD while compiling.
 -include $(shell find $(B) -name '*.d' 2>/dev/null)
+
+# --- Installing -----------------------------------------------------------
+# Copies the built programs and their files into DESTDIR (the packages; a
+# fresh tree). install.sh uses it too, then does what only a live host
+# needs: users, settings, services (deploy/postinstall.sh). Builds nothing:
+# run `make` first, as yourself.
+#   PREFIX   the programs and their files        /opt/xdp-engine
+#   UNITDIR  systemd units                       /etc/systemd/system
+#   BINDIR   engine-cli and xdp-engine commands  /usr/local/bin
+#   CONFDIR  if set, the default settings too    (packages: /etc/xdp-engine)
+DESTDIR ?=
+PREFIX ?= /opt/xdp-engine
+UNITDIR ?= /etc/systemd/system
+BINDIR ?= /usr/local/bin
+CONFDIR ?=
+INSTALL_PROGRAMS := engine engine-cli local-api bouncer-xdp bouncer-nft
+
+.PHONY: install
+install:
+	@for p in $(INSTALL_PROGRAMS); do test -x $(B)/$$p || { echo "build/$$p is missing: run make first" >&2; exit 1; }; done
+	install -d -m 0755 $(DESTDIR)$(PREFIX) $(DESTDIR)$(PREFIX)/nginx $(DESTDIR)$(PREFIX)/selinux \
+		$(DESTDIR)$(PREFIX)/dashboard/fonts $(DESTDIR)$(UNITDIR) $(DESTDIR)$(BINDIR)
+	install -m 0755 $(addprefix $(B)/,$(INSTALL_PROGRAMS)) $(DESTDIR)$(PREFIX)/
+	install -m 0755 deploy/xdp-engine $(DESTDIR)$(PREFIX)/xdp-engine
+	install -m 0755 deploy/postinstall.sh $(DESTDIR)$(PREFIX)/postinstall
+	install -m 0755 deploy/preremove.sh $(DESTDIR)$(PREFIX)/preremove
+	install -m 0644 deploy/xdp-engine.env $(DESTDIR)$(PREFIX)/xdp-engine.env.template
+	install -m 0644 VERSION $(DESTDIR)$(PREFIX)/VERSION
+	install -m 0644 deploy/nginx/xdp-engine.conf $(DESTDIR)$(PREFIX)/nginx/
+	install -m 0644 deploy/selinux/xdp_engine_nginx.cil $(DESTDIR)$(PREFIX)/selinux/
+	find dashboard -maxdepth 1 -type f \( -name '*.html' -o -name '*.css' -o -name '*.js' \) \
+		-exec install -m 0644 {} $(DESTDIR)$(PREFIX)/dashboard/ \;
+	install -m 0644 dashboard/fonts/*.woff2 dashboard/fonts/*.txt $(DESTDIR)$(PREFIX)/dashboard/fonts/
+	cd config && find . -type f \( -name '*.yaml' -o -name '*.yml' \) \
+		-exec install -D -m 0644 {} $(DESTDIR)$(PREFIX)/config/{} \;
+	install -m 0644 deploy/systemd/*.service $(DESTDIR)$(UNITDIR)/
+	ln -sf $(PREFIX)/engine-cli $(DESTDIR)$(BINDIR)/engine-cli
+	ln -sf $(PREFIX)/xdp-engine $(DESTDIR)$(BINDIR)/xdp-engine
+	if [ -n "$(CONFDIR)" ]; then \
+		cd config && find . -type f \( -name '*.yaml' -o -name '*.yml' \) \
+			-exec install -D -m 0644 {} $(DESTDIR)$(CONFDIR)/{} \; ; \
+	fi

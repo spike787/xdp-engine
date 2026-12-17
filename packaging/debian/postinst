@@ -1,0 +1,19 @@
+#!/bin/sh
+set -e
+case "$1" in
+    configure)
+        /opt/xdp-engine/postinstall
+        if [ -n "$2" ]; then
+            # an upgrade: what was running picks up the new programs
+            if [ -d /run/systemd/system ]; then
+                systemctl try-restart xdp-engine-api xdp-engine-bouncer xdp-engine-nft xdp-engine || true
+            fi
+        else
+            echo "xdp-engine: installed. To set it up and start it (detect mode): sudo xdp-engine setup"
+        fi
+        ;;
+esac
+
+#DEBHELPER#
+
+exit 0

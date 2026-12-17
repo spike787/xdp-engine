@@ -1,0 +1,93 @@
+# The RPM and deb packages: built for each supported distribution in its
+# own container, each taken through install, reinstall, remove and purge
+# (tests/package_test.sh); then the Ubuntu 24.04 deb on a host with
+# systemd and nginx, through `xdp-engine setup` to a refused attack and a
+# clean purge (tests/integration/package_e2e.sh). release.yml runs this
+# too, and publishes what it builds.
+name: Packages
+
+on:
+  pull_request:
+    branches: [ master ]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  deb:
+    name: deb ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: ubuntu22.04, image: "ubuntu:22.04" }
+          - { name: ubuntu24.04, image: "ubuntu:24.04" }
+          - { name: ubuntu26.04, image: "ubuntu:26.04" }
+          - { name: debian12, image: "debian:12" }
+          - { name: debian13, image: "debian:13" }
+    steps:
+    - name: Tools to fetch the source
+      run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
+    - uses: actions/checkout@v4
+      with:
+        submodules: true
+    - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+    - name: Build dependencies
+      run: packaging/build-deb.sh --deps
+    - name: Build
+      run: packaging/build-deb.sh
+    - name: Install, reinstall, remove, purge
+      run: tests/package_test.sh deb build/packages/*.deb
+    - uses: actions/upload-artifact@v4
+      with:
+        name: deb-${{ matrix.name }}
+        path: build/packages/*.deb
+
+  rpm:
+    name: rpm ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: fedora44, image: "fedora:44" }
+          - { name: fedora45, image: "fedora:45" }
+    steps:
+    - name: Tools to fetch the source
+      run: dnf install -y git rpm-build dnf-plugins-core tar
+    - uses: actions/checkout@v4
+    - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+    - name: Build dependencies
+      run: packaging/build-rpm.sh --deps
+    - name: Build
+      run: packaging/build-rpm.sh
+    - name: Install, reinstall, remove
+      run: tests/package_test.sh rpm "$(ls build/packages/xdp-engine-[0-9]*.x86_64.rpm)"
+    - uses: actions/upload-artifact@v4
+      with:
+        name: rpm-${{ matrix.name }}
+        path: build/packages/*.rpm
+
+  host:
+    name: deb on a host with systemd and nginx
+    needs: deb
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/download-artifact@v4
+      with:
+        name: deb-ubuntu24.04
+        path: pkg
+    - name: nginx and sshd
+      run: |
+        sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+        sudo apt-get update
+        sudo apt-get install -y nginx-light openssh-server
+    - name: Install, set up, attack, purge
+      run: sudo tests/integration/package_e2e.sh pkg/*.deb
