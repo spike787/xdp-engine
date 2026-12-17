@@ -10,11 +10,14 @@ also type the commands there.
 
 | Command | Action |
 |---|---|
-| `mode enforce` | Switch to blocking (the dashboard shows "enforcing") |
+| `mode enforce` | Switch to blocking (the dashboard shows "enforcing"). During a trial, this confirms it |
+| `mode enforce trial [MINUTES]` | Block for a while (default 10 minutes) as a test. Unless confirmed with `mode enforce` in time, the engine goes back to detect mode and lifts the automatic blocks made meanwhile, so a mistake that locks you out undoes itself |
 | `mode detect` | Switch to alerts only (the dashboard shows "detect only") |
-| `mode` | Print the current mode |
-| `block <ADDR> [TTL]` | Record a block decision (address or range, IPv4 or IPv6), default TTL 600 s; refused if it overlaps the allowlist |
+| `mode` | Print the current mode, and the time left in a trial |
+| `block <ADDR> [TTL]` | Record a block decision (address or range, IPv4 or IPv6), default TTL 600 s; refused if it overlaps the allowlist. Refused for a protected address (this host, its gateway or resolvers, a logged-in session, an address that logged in over SSH in the last 24 h) unless `force` is added |
 | `unblock <ADDR>` | Record an unblock decision |
+| `unblock all` | Lift every active block at once |
+| `why <ADDR>` | Whether the address is blocked, by which rule, for how long and how to lift it; whether it is allow-listed or protected; its latest alerts and events |
 | `allow <ADDR>` / `unallow <ADDR>` | Add or remove an address or range on the allowlist. A range wider than a /16 (IPv4) or /32 (IPv6) needs `force` at the end, for `allow` and `block` alike |
 | `list` | Every active decision, `[pending]` or `[enforced]` |
 | `stats` | Packet counters: dropped, passed, TCP/UDP/ICMP |

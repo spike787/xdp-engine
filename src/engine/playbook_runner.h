@@ -38,6 +38,11 @@ public:
     // Adds a never-block entry while alerts may be running (the guard is
     // used under exec_mutex_). True if it wasn't there already.
     bool add_never_block(const std::string& text);
+    // Trusts an address that just logged in (login_trust.h) for
+    // `for_how_long`; safe while alerts run.
+    void trust(const std::string& addr, std::chrono::seconds for_how_long);
+    // Why automatic blocks skip `text`, "" if nothing protects it.
+    std::string protection(const std::string& text);
 
     // rule name -> steps, as loaded (for the config cross-check).
     // Takes the playbooks, escalation ladders and address labels of

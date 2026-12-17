@@ -20,6 +20,8 @@
 #include "event_sink.h"
 #include "host_info.h"
 #include "kernel_events.h"
+#include "login_trust.h"
+#include "ban_guard.h"
 #include "options.h"
 #include "playbook_runner.h"
 #include "storage.h"
@@ -217,7 +219,7 @@ TEST_F(CommandFixture, ModeSwitching) {
     EXPECT_TRUE(enforce);
     EXPECT_EQ(run("detect"), std::vector<std::string>{"Mode switched to: DETECT"});
     EXPECT_FALSE(enforce);
-    EXPECT_EQ(run("mode sideways"), std::vector<std::string>{"Usage: mode [detect|enforce|show]"});
+    EXPECT_EQ(run("mode sideways"), std::vector<std::string>{"Usage: mode [detect|enforce|enforce trial [MINUTES]|show]"});
 }
 
 TEST_F(CommandFixture, BlockRecordsCanonicalDecisions) {
@@ -447,4 +449,117 @@ TEST(BlockListTest, WritesTheKernelBlockList) {
     }
     close(fd);
     for (const char* suffix : {"", "-wal", "-shm"}) std::remove((path + suffix).c_str());
+}
+
+// ---- Keeping the operator in ----
+
+TEST(LoginTrustTest, ALoginEarnsTrustUnlessItFollowedGuessing) {
+    LoginTrust t;
+    auto ev = [](const std::string& type, const std::string& ip) {
+        Event e;
+        e.source = "ssh_log";
+        e.type = type;
+        e.src_ip = ip;
+        return e;
+    };
+    const auto t0 = LoginTrust::Clock::now();
+    EXPECT_EQ(t.observe(ev("ssh_success", "203.0.113.1"), t0), "203.0.113.1");
+    // Two typos, then in: still the operator.
+    EXPECT_FALSE(t.observe(ev("ssh_failed", "203.0.113.2"), t0));
+    EXPECT_FALSE(t.observe(ev("ssh_failed", "203.0.113.2"), t0));
+    EXPECT_EQ(t.observe(ev("ssh_success", "203.0.113.2"), t0), "203.0.113.2");
+    // Three or more failures in the hour before: a guesser who got lucky.
+    for (int i = 0; i < 5; i++) t.observe(ev("ssh_invalid_user", "203.0.113.3"), t0);
+    EXPECT_FALSE(t.observe(ev("ssh_success", "203.0.113.3"), t0));
+    // ... unless they are over an hour old.
+    EXPECT_EQ(t.observe(ev("ssh_success", "203.0.113.3"), t0 + std::chrono::minutes(61)), "203.0.113.3");
+    // Only sshd's own log counts.
+    Event web = ev("ssh_success", "203.0.113.4");
+    web.source = "http_log";
+    EXPECT_FALSE(t.observe(web, t0));
+}
+
+TEST(BanGuardTrust, TrustedAddressesAreSkippedUntilTheyExpire) {
+    BanGuard g;
+    const auto now = BanGuard::Clock::now();
+    g.trust("203.0.113.9", now + std::chrono::hours(24), now);
+    g.trust("2001:db8:7::5", now + std::chrono::hours(24), now);
+    EXPECT_EQ(g.evaluate("203.0.113.9", false, 600, now).verdict, BanVerdict::Trusted);
+    // A range covering a trusted address is refused too: an IPv6 /64.
+    EXPECT_EQ(g.evaluate("2001:db8:7::/64", false, 600, now).verdict, BanVerdict::Trusted);
+    EXPECT_EQ(g.evaluate("203.0.113.10", false, 600, now).verdict, BanVerdict::Block);
+    EXPECT_NE(g.protection("203.0.113.9", now).find("logged in over SSH"), std::string::npos);
+    EXPECT_EQ(g.protection("203.0.113.10", now), "");
+    const auto later = now + std::chrono::hours(25);
+    EXPECT_EQ(g.evaluate("203.0.113.9", false, 600, later).verdict, BanVerdict::Block);
+    EXPECT_EQ(g.protection("203.0.113.9", later), "");
+    g.add_never_block("192.0.2.53");
+    EXPECT_NE(g.protection("192.0.2.53", now).find("never-block"), std::string::npos);
+}
+
+TEST_F(CommandFixture, AProtectedAddressNeedsForce) {
+    runner->trust("203.0.113.9", std::chrono::hours(24));
+    auto out = run("block 203.0.113.9");
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_EQ(out[0].find("refused: 203.0.113.9 is logged in over SSH recently"), 0u) << out[0];
+    EXPECT_EQ(run("block 203.0.113.9 60 force"), std::vector<std::string>{"ok"});
+    EXPECT_EQ(run("block 203.0.113.10"), std::vector<std::string>{"ok"});
+}
+
+TEST_F(CommandFixture, AnUnconfirmedTrialUndoesItsAutomaticBlocks) {
+    blocklist->block("198.51.100.1", "SSH_BRUTE_FORCE", std::chrono::seconds(600));  // before the trial
+    const auto t0 = std::chrono::steady_clock::now();
+    auto out = run("mode enforce trial 5");
+    EXPECT_TRUE(enforce);
+    ASSERT_EQ(out.size(), 2u);
+    EXPECT_NE(out[1].find("back to DETECT in 5 min"), std::string::npos);
+    EXPECT_NE(run("mode")[0].find("trial: back to DETECT in"), std::string::npos);
+    blocklist->block("198.51.100.2", "SSH_BRUTE_FORCE", std::chrono::seconds(600));         // automatic, during it
+    blocklist->block("198.51.100.3", "manual", std::chrono::seconds(600), false, true);    // manual, during it
+    std::vector<std::string> log;
+    auto to_log = [&](const std::string& s) { log.push_back(s); };
+    commands->tick(to_log, t0 + std::chrono::minutes(4));
+    EXPECT_TRUE(enforce);
+    EXPECT_TRUE(log.empty());
+    commands->tick(to_log, t0 + std::chrono::minutes(6));
+    EXPECT_FALSE(enforce);
+    ASSERT_FALSE(log.empty());
+    EXPECT_NE(log.back().find("lifted 1 automatic block"), std::string::npos) << log.back();
+    storage->flush();
+    std::vector<std::string> ips;
+    for (const auto& d : storage->get_active_decisions()) ips.push_back(d.ip);
+    std::sort(ips.begin(), ips.end());
+    EXPECT_EQ(ips, (std::vector<std::string>{"198.51.100.1", "198.51.100.3"}));
+    EXPECT_FALSE(commands->trial_seconds_left());
+}
+
+TEST_F(CommandFixture, AConfirmedTrialKeepsEnforcing) {
+    const auto t0 = std::chrono::steady_clock::now();
+    run("mode enforce trial");
+    auto out = run("mode enforce");
+    ASSERT_EQ(out.size(), 2u);
+    EXPECT_EQ(out[1], "Trial confirmed: enforcing for good");
+    std::vector<std::string> log;
+    commands->tick([&](const std::string& s) { log.push_back(s); }, t0 + std::chrono::hours(2));
+    EXPECT_TRUE(enforce);
+    EXPECT_TRUE(log.empty());
+    EXPECT_EQ(run("mode enforce trial 0")[0], "Usage: mode enforce trial [MINUTES] (1 to 1440, default 10)");
+}
+
+TEST_F(CommandFixture, WhyExplainsABlockAndUnblockAllLiftsEverything) {
+    run("block 2001:db8:9::/64 600");
+    run("block 203.0.113.20 600");
+    storage->flush();
+    auto out = run("why 2001:db8:9::42");
+    ASSERT_GE(out.size(), 4u);
+    EXPECT_EQ(out[0], "2001:db8:9::42:");
+    EXPECT_NE(out[1].find("Blocked: as part of 2001:db8:9::/64"), std::string::npos) << out[1];
+    EXPECT_NE(out[1].find("a manual block"), std::string::npos);
+    EXPECT_EQ(out[2], "  To lift it: engine-cli unblock 2001:db8:9::/64");
+    auto plain = run("why 198.51.100.200");
+    EXPECT_EQ(plain[1], "  Blocked: no");
+    EXPECT_NE(std::find(plain.begin(), plain.end(), "Alerts:"), plain.end());
+    EXPECT_EQ(run("unblock all"), std::vector<std::string>{"lifted 2 block(s)"});
+    storage->flush();
+    EXPECT_TRUE(storage->get_active_decisions().empty());
 }

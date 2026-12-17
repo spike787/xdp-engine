@@ -15,6 +15,7 @@
 #pragma once
 
 #include <chrono>
+#include <deque>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -61,6 +62,10 @@ public:
     // one: the engine ends the address's open connections (conn_reset.h).
     void set_on_block(std::function<void(const lpm_key&)> f) { on_block_ = std::move(f); }
 
+    // Automatic blocks recorded since `since`, oldest first: what a trial
+    // run of enforce mode undoes (commands.h). The last 10,000 are kept.
+    std::vector<std::string> automatic_blocks_since(std::chrono::steady_clock::time_point since) const;
+
     // Whether the kernel block list drops `addr` now: an entry covering it
     // that hasn't expired. False without a kernel block list.
     bool blocked_in_kernel(const std::string& addr) const;
@@ -80,6 +85,8 @@ private:
     Storage* storage_;
     std::string host_;
     PrefixLimitsFn direct_limits_;
+    mutable std::mutex recent_mutex_;
+    std::deque<std::pair<std::chrono::steady_clock::time_point, std::string>> recent_automatic_;
     std::function<void(const lpm_key&)> on_block_;
 
     // Writes one block into blocked_ips; false if it is wider than the

@@ -26,6 +26,9 @@
 //      at or above it the block is short (spoofable_max_block_seconds),
 //      draws from its own rate budget instead of the global one, and is
 //      not recorded as an offense, so it never escalates the ban ladder.
+//   1b. trusted: addresses that logged in over SSH recently
+//      (login_trust.h), for a day from their last login. Same effect as
+//      never-block, with an expiry.
 //   3. per-neighbourhood cap: at most per_subnet_cap automatic blocks per
 //      /24 (IPv4) or /48 (IPv6, one site's allocation) in subnet_window,
 //      so neither spoofing nor a bug can wall off a whole neighbourhood.
@@ -73,6 +76,7 @@ struct BanGuardConfig {
 enum class BanVerdict {
     Block,          // go ahead, for BanDecision::block_seconds
     NeverBlock,     // address is on the never-block list
+    Trusted,        // address logged in over SSH recently (login_trust.h)
     ScoreOnly,      // spoofable signal, score below threshold
     SpoofRateCap,   // spoofable block budget for this minute is used up
     SubnetCap,      // too many recent blocks in this /24 (IPv4)
@@ -91,6 +95,7 @@ inline const char* ban_verdict_name(BanVerdict v) {
     switch (v) {
         case BanVerdict::Block:        return "block";
         case BanVerdict::NeverBlock:   return "never-block";
+        case BanVerdict::Trusted:      return "trusted (logged in)";
         case BanVerdict::ScoreOnly:    return "scored";
         case BanVerdict::SpoofRateCap: return "spoof ratecap";
         case BanVerdict::SubnetCap:    return "subnet cap";
@@ -123,6 +128,40 @@ public:
         auto k = addrpfx::parse(text);
         return k && is_never_block(*k);
     }
+    // Trusts `text` (an address) until `until` (login_trust.h). A later
+    // call moves the expiry. Bounded: the oldest entries go first.
+    void trust(const std::string& text, TimePoint until, TimePoint now = Clock::now()) {
+        auto k = addrpfx::parse(text);
+        if (!k) return;
+        const std::string f = addrpfx::format(*k);
+        for (auto it = trusted_.begin(); it != trusted_.end();) {
+            it = it->second.until <= now ? trusted_.erase(it) : std::next(it);
+        }
+        if (trusted_.size() >= kMaxTrusted && !trusted_.count(f)) {
+            auto oldest = trusted_.begin();
+            for (auto it = trusted_.begin(); it != trusted_.end(); ++it) {
+                if (it->second.until < oldest->second.until) oldest = it;
+            }
+            trusted_.erase(oldest);
+        }
+        trusted_[f] = {*k, until};
+    }
+
+    // Why `text` (address or range) must not be blocked automatically:
+    // "" when nothing protects it.
+    std::string protection(const std::string& text, TimePoint now = Clock::now()) const {
+        auto k = addrpfx::parse(text);
+        if (!k) return "";
+        if (is_never_block(*k)) return "on the never-block list (this host, its gateway or resolvers, a logged-in "
+                                       "session, or --never-block)";
+        if (auto t = trusted_until(*k, now)) {
+            const auto left = std::chrono::duration_cast<std::chrono::minutes>(*t - now).count();
+            return "logged in over SSH recently (trusted for another " + std::to_string(left / 60) + "h " +
+                   std::to_string(left % 60) + "m)";
+        }
+        return "";
+    }
+
     std::vector<std::string> never_block() const {
         std::vector<std::string> out;
         for (const auto& k : never_block_) out.push_back(addrpfx::format(k));
@@ -140,6 +179,10 @@ public:
         if (!v) return d;  // InvalidIp
         if (is_never_block(*v)) {
             d.verdict = BanVerdict::NeverBlock;
+            return d;
+        }
+        if (trusted_until(*v, now)) {
+            d.verdict = BanVerdict::Trusted;
             return d;
         }
 
@@ -172,7 +215,8 @@ public:
                 // unrelated people (carrier NAT), so the cap just holds.
                 addr16 a{};
                 std::memcpy(a.w, v->addr, 16);
-                if (!spoofable && !addrpfx::is_v4_mapped(a) && !is_never_block(hood)) {
+                if (!spoofable && !addrpfx::is_v4_mapped(a) && !is_never_block(hood) &&
+                    !trusted_until(*addrpfx::parse(hood), now)) {
                     d.verdict = BanVerdict::BlockNeighbourhood;
                     d.target = hood;
                     return d;
@@ -222,6 +266,23 @@ public:
     }
 
 private:
+    static constexpr std::size_t kMaxTrusted = 4096;
+    struct Trust {
+        lpm_key key;
+        TimePoint until;
+    };
+    // The latest expiry of a trusted address `k` is, contains or lies in.
+    std::optional<TimePoint> trusted_until(const lpm_key& k, TimePoint now) const {
+        std::optional<TimePoint> out;
+        for (const auto& [name, t] : trusted_) {
+            if (t.until > now && (addrpfx::contains(t.key, k) || addrpfx::contains(k, t.key)) && (!out || t.until > *out)) {
+                out = t.until;
+            }
+        }
+        return out;
+    }
+    std::unordered_map<std::string, Trust> trusted_;
+
     bool is_never_block(const lpm_key& k) const {
         for (const auto& n : never_block_) {
             if (addrpfx::contains(n, k) || addrpfx::contains(k, n)) return true;

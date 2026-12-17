@@ -210,6 +210,12 @@ spoofable rule anyway, BanGuard handles it as below.
    engine restarts. A block that would cover any of these is refused too. Held in engine memory, so `unallow` can't
    remove an entry, and not added to the kernel allowlist, so these
    addresses don't skip XDP rate limiting.
+   **Recent logins** count too: an address that logs in over SSH
+   (`Accepted ... from ADDR`) is skipped for 24 hours from its last
+   login (`login_trust.h`), so an operator who mistypes a password, or
+   trips a web rule testing their own site, isn't locked out. Not if it
+   had 3 or more failed logins in the hour before: that login is the
+   one `SSH_LOGIN_AFTER_FAILURES` alerts on.
 2. **Scoring for spoofable alerts.** Each adds 1 to the source's score
    (10-minute window). Under 3, nothing is blocked. At 3 or more the block
    lasts at most 60s, is not recorded as an offense (no ladder
@@ -228,9 +234,10 @@ Each rule may also cause at most `max_blocks_per_minute` automatic blocks
 skipped as `ratecap`.
 
 Skipped blocks show in the engine log as `result=skipped: <reason>`
-(`never-block`, `scored (n/3)`, `spoof ratecap`, `subnet cap`, `ratecap`), and are
+(`never-block`, `trusted (logged in)`, `scored (n/3)`, `spoof ratecap`, `subnet cap`, `ratecap`), and are
 recorded in the actions table with that reason instead of `block`.
-Manual `block` commands are not affected. The thresholds are the defaults
+Manual `block` commands skip the scoring and the caps, but refuse a
+never-block or trusted address unless `force` is added. The thresholds are the defaults
 in `BanGuardConfig`.
 
 ## Rules and playbooks: what each setting does

@@ -46,18 +46,18 @@ CommandHandler::Next CommandHandler::handle(const std::string& line, const Reply
     } else if (cmd == "reload") {
         out(reload_ ? reload_() : "reload isn't available here");
     } else if (cmd == "help") {
-        out("mode [detect|enforce], block ADDR [SECONDS] [force], unblock ADDR, allow ADDR [force], unallow ADDR, "
-            "list, stats, "
+        out("mode [detect|enforce|enforce trial [MINUTES]|show], block ADDR [SECONDS] [force], unblock ADDR|all, "
+            "why ADDR, allow ADDR [force], unallow ADDR, list, stats, "
             "alerts, approve ID, deny ID, export [events|alerts|all] [PREFIX], reload, shutdown");
     } else if (cmd == "mode") {
-        if (arg == "enforce") set_mode(true, out);
-        else if (arg == "detect") set_mode(false, out);
-        else if (arg == "show" || arg.empty()) out(std::string("Current mode: ") + (enforce_mode_ ? "ENFORCE" : "DETECT"));
-        else out("Usage: mode [detect|enforce|show]");
+        mode_command(arg, arg2, arg3, out);
     } else if (cmd == "enforce") {
-        set_mode(true, out);
+        mode_command("enforce", arg, arg2, out);
     } else if (cmd == "detect") {
-        set_mode(false, out);
+        mode_command("detect", "", "", out);
+    } else if (cmd == "why") {
+        if (!addrpfx::parse(arg)) out("Usage: why ADDR (an address or range)");
+        else why(*addrpfx::canonical(arg), out);
     } else if (cmd == "allow") {
         if (!addrpfx::parse(arg)) out("invalid address or range (e.g. 1.2.3.4, 10.0.0.0/8, 2001:db8::/48)");
         else if (too_wide("allowing")) return Next::Continue;
@@ -75,11 +75,21 @@ CommandHandler::Next CommandHandler::handle(const std::string& line, const Reply
         blocklist_.print_blocked(out);
     } else if (cmd == "stats") {
         blocklist_.print_stats(out);
+    } else if (cmd == "unblock" && arg == "all") {
+        unblock_all(out);
     } else if (cmd == "block" || cmd == "unblock") {
         if (!addrpfx::parse(arg)) {
             out("invalid address or range (e.g. 1.2.3.4, 10.0.0.0/24, 2001:db8::1, 2001:db8::/64)");
         } else if (cmd == "block") {
             if (too_wide("blocking")) return Next::Continue;
+            if (!force) {
+                const std::string why_not = runner_.protection(arg);
+                if (!why_not.empty()) {
+                    out("refused: " + *addrpfx::canonical(arg) + " is " + why_not +
+                        "; add \"force\" to block it anyway");
+                    return Next::Continue;
+                }
+            }
             try {
                 int seconds = arg2.empty() ? 600 : std::stoi(arg2);
                 out(blocklist_.block(arg, "manual", std::chrono::seconds(seconds), false, true) ? "ok"
@@ -104,6 +114,115 @@ CommandHandler::Next CommandHandler::handle(const std::string& line, const Reply
         out("unknown command (try: help)");
     }
     return Next::Continue;
+}
+
+void CommandHandler::mode_command(const std::string& arg, const std::string& arg2, const std::string& arg3,
+                                  const Reply& out) {
+    const auto now = std::chrono::steady_clock::now();
+    if (arg == "enforce" && arg2 == "trial") {
+        int minutes = 10;
+        if (!arg3.empty()) {
+            try {
+                minutes = std::stoi(arg3);
+            } catch (...) {
+                minutes = -1;
+            }
+        }
+        if (minutes < 1 || minutes > 1440) {
+            out("Usage: mode enforce trial [MINUTES] (1 to 1440, default 10)");
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(trial_mutex_);
+            if (!trial_) trial_start_ = now;  // a second trial extends the first
+            trial_ = true;
+            trial_end_ = now + std::chrono::minutes(minutes);
+        }
+        set_mode(true, out);
+        out("Trial: back to DETECT in " + std::to_string(minutes) +
+            " min, lifting the automatic blocks made meanwhile, unless you confirm with: engine-cli mode enforce");
+        return;
+    }
+    if (arg == "enforce" || arg == "detect") {
+        bool was_trial;
+        {
+            std::lock_guard<std::mutex> lock(trial_mutex_);
+            was_trial = trial_;
+            trial_ = false;
+        }
+        set_mode(arg == "enforce", out);
+        if (was_trial) out(arg == "enforce" ? "Trial confirmed: enforcing for good" : "Trial cancelled");
+        return;
+    }
+    if (arg == "show" || arg.empty()) {
+        std::string s = std::string("Current mode: ") + (enforce_mode_ ? "ENFORCE" : "DETECT");
+        if (auto left = trial_seconds_left(now)) {
+            s += " (trial: back to DETECT in " + std::to_string(*left / 60) + "m " + std::to_string(*left % 60) +
+                 "s unless confirmed with: engine-cli mode enforce)";
+        }
+        out(s);
+        return;
+    }
+    out("Usage: mode [detect|enforce|enforce trial [MINUTES]|show]");
+}
+
+std::optional<long long> CommandHandler::trial_seconds_left(std::chrono::steady_clock::time_point now) {
+    std::lock_guard<std::mutex> lock(trial_mutex_);
+    if (!trial_) return std::nullopt;
+    return std::max<long long>(0, std::chrono::duration_cast<std::chrono::seconds>(trial_end_ - now).count());
+}
+
+void CommandHandler::tick(const Reply& log, std::chrono::steady_clock::time_point now) {
+    std::chrono::steady_clock::time_point since;
+    {
+        std::lock_guard<std::mutex> lock(trial_mutex_);
+        if (!trial_ || now < trial_end_) return;
+        trial_ = false;
+        since = trial_start_;
+    }
+    set_mode(false, log);
+    std::vector<std::string> lifted;
+    for (const auto& addr : blocklist_.automatic_blocks_since(since)) {
+        if (std::find(lifted.begin(), lifted.end(), addr) != lifted.end()) continue;
+        if (blocklist_.unblock(addr)) lifted.push_back(addr);
+    }
+    log("Trial of enforce mode not confirmed: back to DETECT, lifted " + std::to_string(lifted.size()) +
+        " automatic block(s) made during it");
+}
+
+void CommandHandler::why(const std::string& addr, const Reply& out) {
+    out(addr + ":");
+    const auto key = addrpfx::parse(addr);
+    const long long now = static_cast<long long>(std::time(nullptr));
+    bool blocked = false;
+    for (const auto& d : storage_.get_active_decisions()) {
+        auto dk = addrpfx::parse(d.ip);
+        if (!dk || !key || !(addrpfx::contains(*dk, *key) || addrpfx::contains(*key, *dk))) continue;
+        blocked = true;
+        std::string left = d.expires_at_unix == 0 ? std::string("permanently")
+                                                  : "for another " + std::to_string((d.expires_at_unix - now) / 60) +
+                                                        "m " + std::to_string((d.expires_at_unix - now) % 60) + "s";
+        out("  Blocked: " + (d.ip == addr ? std::string() : "as part of " + d.ip + ", ") + left + ", by " +
+            (d.rule.empty() || d.rule == "manual" ? std::string("a manual block") : "rule " + d.rule) +
+            (blocklist_.blocked_in_kernel(addr) ? " (in the kernel block list)" : " (not in the kernel yet)"));
+        out("  To lift it: engine-cli unblock " + d.ip);
+    }
+    if (!blocked) out("  Blocked: no");
+    if (auto hit = blocklist_.allowlist_overlap(addr)) out("  Allow-listed: yes, by " + *hit + " (never blocked)");
+    const std::string prot = runner_.protection(addr);
+    out("  Protected from automatic blocks: " + (prot.empty() ? std::string("no") : "yes, " + prot));
+    if (prot.empty() && !blocklist_.allowlist_overlap(addr)) {
+        out("  To never block it: engine-cli allow " + addr + " (or --never-block " + addr + " in ENGINE_ARGS)");
+    }
+    storage_.print_history(addr, 5, out);
+}
+
+void CommandHandler::unblock_all(const Reply& out) {
+    int n = 0;
+    for (const auto& d : storage_.get_active_decisions()) {
+        if (blocklist_.unblock(d.ip)) n++;
+    }
+    out("lifted " + std::to_string(n) + " block(s)");
 }
 
 // Records the switch (actions table and a metrics row, which is what the

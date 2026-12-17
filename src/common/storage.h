@@ -133,6 +133,9 @@ public:
     void record_offense(const std::string& ip);
 
     void print_last_alerts(int limit, std::function<void(const std::string&)> out);
+    // The latest `limit` alerts and events for one address, newest first,
+    // each as "  [time] what".
+    void print_history(const std::string& ip, int limit, std::function<void(const std::string&)> out);
     void generate_report(const std::string& path);
 
     // --- Local API support: decisions and export ---

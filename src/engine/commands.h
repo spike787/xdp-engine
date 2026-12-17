@@ -1,11 +1,21 @@
 // SPDX-License-Identifier: MIT
 // commands.h - the commands engine-cli sends (and that can be typed into the
 // engine's own terminal): mode, block, unblock, allow, unallow, list, stats,
-// alerts, export, approve, deny, quit.
+// alerts, why, export, approve, deny, quit.
+//
+// Keeping the operator in: a manual block of a protected address (this
+// host, its gateway or resolvers, a logged-in session, an address that
+// just logged in over SSH) needs "force"; `mode enforce trial [MINUTES]`
+// enforces for a while and, unless confirmed with `mode enforce`, goes
+// back to detect mode and lifts the automatic blocks made meanwhile;
+// `unblock all` lifts every block at once.
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <functional>
+#include <mutex>
+#include <optional>
 #include <string>
 
 #include "blocklist.h"
@@ -41,8 +51,19 @@ public:
     // What `reload` runs: re-reads the settings, returns what happened.
     void set_reload(std::function<std::string()> reload) { reload_ = std::move(reload); }
 
+    // Call about once a second: ends an unconfirmed trial of enforce mode
+    // once its time is up. Messages go to `log`.
+    void tick(const Reply& log, std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
+
+    // Seconds left in a trial of enforce mode; nullopt when none runs.
+    std::optional<long long> trial_seconds_left(std::chrono::steady_clock::time_point now =
+                                                    std::chrono::steady_clock::now());
+
 private:
     void set_mode(bool enforce, const Reply& out);
+    void mode_command(const std::string& arg, const std::string& arg2, const std::string& arg3, const Reply& out);
+    void why(const std::string& addr, const Reply& out);
+    void unblock_all(const Reply& out);
     void export_csv(const std::string& type, const std::string& prefix_arg, const Reply& out);
 
     Storage& storage_;
@@ -53,4 +74,7 @@ private:
     std::function<int()> syn_limit_;
     std::string export_dir_;
     std::function<std::string()> reload_;
+    std::mutex trial_mutex_;
+    bool trial_ = false;
+    std::chrono::steady_clock::time_point trial_start_{}, trial_end_{};
 };
