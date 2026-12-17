@@ -41,8 +41,10 @@ The engine waits up to 20 s for `bouncer-xdp`. If it then says
 "bouncer-xdp is not attached", start step 1 first; if the bouncer is
 attached to a different interface, the message says how to clear it.
 
-A block takes effect when the bouncer next polls (every 2 s by default);
-`engine-cli list` shows `[pending]` or `[enforced]` for each.
+A block takes effect the moment the engine decides: it writes it into the
+kernel block list itself. `engine-cli list` shows `[enforced]` for each,
+or `[pending]` for one the bouncer will apply on its next poll (every 2 s):
+a range wider than the bouncer allows, say, or a block from another host.
 
 ## The dashboard
 

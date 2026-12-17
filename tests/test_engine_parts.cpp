@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
-// Tests for the engine's parts that run without BPF or root: option
-// parsing, event wording, kernel event decoding, and engine-cli commands.
+// Tests for the engine's parts: option parsing, event wording, kernel event
+// decoding, engine-cli commands, and the block list (with a real BPF map
+// when run as root).
 #include <gtest/gtest.h>
 #include <sys/stat.h>
 #include "test_support.h"
 
+#include <bpf/bpf.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -370,4 +372,79 @@ TEST_F(CommandFixture, WideRangesNeedForce) {
     EXPECT_NE(run("block 10.0.0.0/8 600")[0].find("add \"force\""), std::string::npos);
     EXPECT_EQ(run("allow 192.0.2.0/24")[0].find("add \"force\""), std::string::npos);
     EXPECT_EQ(run("allow 10.0.0.0/8 force")[0].find("add \"force\""), std::string::npos);
+}
+
+// With bouncer-xdp's block list there, a block is written straight into it
+// once recorded: single addresses always, ranges only as wide as the
+// bouncer accepts. Needs a real BPF map, so root.
+TEST(BlockListTest, WritesTheKernelBlockList) {
+    LIBBPF_OPTS(bpf_map_create_opts, opts, .map_flags = BPF_F_NO_PREALLOC);
+    const int fd = bpf_map_create(BPF_MAP_TYPE_LPM_TRIE, "test_blocked", sizeof(lpm_key), sizeof(block_record), 64, &opts);
+    if (fd < 0) GTEST_SKIP() << "cannot create a BPF map here (needs root): " << std::strerror(errno);
+    const std::string path = tmp_path("direct_") + std::to_string(getpid()) + ".db";
+    std::remove(path.c_str());
+    auto entry = [fd](const std::string& text) -> std::optional<block_record> {
+        block_record rec{};
+        auto k = addrpfx::parse(text);
+        if (!k || bpf_map_lookup_elem(fd, &*k, &rec) != 0) return std::nullopt;
+        return rec;
+    };
+    auto seconds_left = [](const block_record& r) {
+        timespec mono{};
+        clock_gettime(CLOCK_MONOTONIC, &mono);
+        const std::uint64_t now = static_cast<std::uint64_t>(mono.tv_sec) * 1000000000ULL + mono.tv_nsec;
+        return static_cast<long long>((r.expires_at_ns - now) / 1000000000ULL);
+    };
+    {
+        Storage storage(path);
+        BlockList blocks(-1, fd, -1, -1, {"192.0.2.0/24"}, &storage);
+
+        EXPECT_TRUE(blocks.block("203.0.113.5", "R", std::chrono::seconds(600), false, false));
+        auto rec = entry("203.0.113.5");
+        ASSERT_TRUE(rec);
+        EXPECT_GE(seconds_left(*rec), 598);
+        EXPECT_LE(seconds_left(*rec), 600);
+
+        // A later block of the same address sets the new expiry and keeps
+        // the hit count; 0 seconds is permanent.
+        rec->hits = 7;
+        const lpm_key k5 = *addrpfx::parse("203.0.113.5");
+        bpf_map_update_elem(fd, &k5, &*rec, BPF_ANY);
+        EXPECT_TRUE(blocks.block("203.0.113.5", "R", std::chrono::seconds(60), false, false));
+        rec = entry("203.0.113.5");
+        ASSERT_TRUE(rec);
+        EXPECT_EQ(rec->hits, 7u);
+        EXPECT_LE(seconds_left(*rec), 60);
+        EXPECT_TRUE(blocks.block("2001:db8:1::7", "R", std::chrono::seconds(0), false, true));
+        ASSERT_TRUE(entry("2001:db8:1::7"));
+        EXPECT_EQ(entry("2001:db8:1::7")->expires_at_ns, 0u);
+
+        // Ranges: recorded either way, written only within the bouncer's limits.
+        EXPECT_TRUE(blocks.block("198.51.100.0/24", "R", std::chrono::seconds(60), false, true));
+        EXPECT_FALSE(entry("198.51.100.0/24"));
+        blocks.set_direct_prefix_limits([] { return std::make_optional(std::make_pair(16u, 32u)); });
+        EXPECT_TRUE(blocks.block("198.51.100.0/24", "R", std::chrono::seconds(60), false, true));
+        EXPECT_TRUE(entry("198.51.100.0/24"));
+        EXPECT_TRUE(blocks.block("2001:db8:2::/48", "R", std::chrono::seconds(60), false, true));
+        EXPECT_TRUE(entry("2001:db8:2::/48"));
+        EXPECT_TRUE(blocks.block("10.0.0.0/8", "R", std::chrono::seconds(60), false, true));
+        EXPECT_FALSE(entry("10.0.0.0/8"));
+
+        // Allow-listed: neither recorded nor written.
+        EXPECT_FALSE(blocks.block("192.0.2.9", "R", std::chrono::seconds(60), false, false));
+        EXPECT_FALSE(entry("192.0.2.9"));
+
+        EXPECT_TRUE(blocks.unblock("203.0.113.5"));
+        EXPECT_FALSE(entry("203.0.113.5"));
+
+        // Not recorded, not written.
+        sqlite3* raw = nullptr;
+        ASSERT_EQ(sqlite3_open(path.c_str(), &raw), SQLITE_OK);
+        sqlite3_exec(raw, "DROP TABLE decisions", nullptr, nullptr, nullptr);
+        sqlite3_close(raw);
+        EXPECT_FALSE(blocks.block("203.0.113.6", "R", std::chrono::seconds(600), false, false));
+        EXPECT_FALSE(entry("203.0.113.6"));
+    }
+    close(fd);
+    for (const char* suffix : {"", "-wal", "-shm"}) std::remove((path + suffix).c_str());
 }

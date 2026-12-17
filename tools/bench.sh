@@ -17,7 +17,9 @@
 #      answering every SYN with a reset.
 #   2. Block latency. From the moment the 8th failed SSH login is written to
 #      the log until the attacker's next connection fails: engine, local-api
-#      and bouncer-xdp, with the bouncer's default 2-second poll.
+#      and bouncer-xdp. The engine writes the block into the kernel itself;
+#      the bouncer's 2-second poll is only the fallback. The attacker tries
+#      to connect every millisecond, so the drop is timed to about 1 ms.
 #
 #   make && make xdp-prog-test && sudo tools/bench.sh [SECONDS_PER_RUN] [LATENCY_RUNS]
 #
@@ -220,7 +222,7 @@ python3 tests/integration/net_probe.py listen "$HOST_IP" "$PROBE_PORT" >/dev/nul
 PIDS+=($!)
 sleep 1
 for k in $(seq 1 "$RUNS"); do
-    sleep "$(python3 -c 'import random; print(random.uniform(0, 2))')"  # not in step with the bouncer's poll
+    sleep "$(python3 -c 'import random; print(random.uniform(0, 2))')"  # not in step with any poll
     ip netns exec "$NS" python3 - "$HOST_IP" "$PROBE_PORT" "10.77.$k.2" "$WORK/auth.log" "$WORK/db/engine.db" <<'EOF'
 import socket, sqlite3, sys, time
 host, port, src, log, dbpath = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
@@ -243,16 +245,21 @@ with open(log, "a") as f:
     t0 = time.monotonic()
     f.write(f"{stamp} bench sshd[42]: Failed password for root from {src} port 50007 ssh2\n")
     f.flush()
+# Each attempt answers in well under a millisecond until the block; the
+# first refused attempt started at most one loop after the drop began.
 t_decided = None
-while connects():
+while True:
+    t_try = time.monotonic() - t0
+    if not connects():
+        break
     if t_decided is None and decided():
         t_decided = time.monotonic() - t0
-    if time.monotonic() - t0 > 10:
+    if t_try > 10:
         print("timeout timeout")
         sys.exit()
-    time.sleep(0.02)
-t_blocked = time.monotonic() - t0
-print(f"{t_decided if t_decided is not None else t_blocked:.2f} {t_blocked:.2f}")
+    time.sleep(0.001)
+t_blocked = t_try
+print(f"{t_decided if t_decided is not None else t_blocked:.4f} {t_blocked:.4f}")
 EOF
 done | tee "$WORK/latency.txt"
 python3 - "$WORK/latency.txt" <<'EOF'
@@ -260,9 +267,11 @@ import statistics, sys
 rows = [l.split() for l in open(sys.argv[1]) if l.strip() and "timeout" not in l]
 lost = sum(1 for l in open(sys.argv[1]) if "timeout" in l)
 print("\n| From the 8th failed login to | Min | Median | Max |\n|---|---|---|---|")
-for i, what in ((0, "the block decision (engine)"), (1, "packets dropped (bouncer-xdp, 2 s poll)")):
+def fmt(x):
+    return f"{x * 1000:.0f} ms" if x < 1 else f"{x:.2f} s"
+for i, what in ((0, "the block decision (engine)"), (1, "packets dropped")):
     v = sorted(float(r[i]) for r in rows)
     if v:
-        print(f"| {what} | {v[0]:.2f} s | {statistics.median(v):.2f} s | {v[-1]:.2f} s |")
+        print(f"| {what} | {fmt(v[0])} | {fmt(statistics.median(v))} | {fmt(v[-1])} |")
 print(f"\n{len(rows)} runs" + (f", {lost} never blocked within 10 s" if lost else ""))
 EOF

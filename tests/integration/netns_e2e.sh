@@ -184,6 +184,15 @@ else
     fail "$ATTACKER_IP can still connect"
 fi
 if has_decision "$ATTACKER_IP"; then pass "local-api lists the block"; else fail "local-api has no decision for $ATTACKER_IP"; fi
+# The engine writes the block into the kernel itself; the bouncer's next
+# poll finds it there and writes nothing.
+sleep 3
+if grep -q "$ATTACKER_IP .*dropped in the kernel now" "$WORK/engine.$ENGINE_RUNS.log" &&
+   ! grep -q "ENFORCE\] blocking $ATTACKER_IP\b" "$WORK/bouncer-xdp.log"; then
+    pass "the engine blocked it in the kernel, without waiting for the bouncer"
+else
+    fail "the block went through the bouncer's poll: $(grep "$ATTACKER_IP" "$WORK/engine.$ENGINE_RUNS.log" "$WORK/bouncer-xdp.log" | tail -n 3)"
+fi
 if can_connect "$CLIENT_IP"; then pass "$CLIENT_IP is unaffected"; else fail "$CLIENT_IP was blocked too"; fi
 
 echo "== 3. the block survives an engine restart"

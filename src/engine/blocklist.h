@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
 // blocklist.h - block decisions and the kernel allowlist.
 //
-// ADR-0002: the engine never writes blocked_ips; a block is a decision in
-// storage, which bouncer-xdp applies on its next poll of Local API. The
-// engine reads blocked_ips only to report [pending] or [enforced].
-// allowed_ips is the engine's own safety rail, written directly. Both are LPM
-// tries over 16-byte addresses (common.h), so entries are addresses or
-// ranges, IPv4 or IPv6, given as text (addr_prefix.h).
+// A block is first a decision in storage, then, when bouncer-xdp's maps are
+// there, an entry the engine writes straight into blocked_ips, so packets
+// drop the moment the engine decides (ADR-0017). bouncer-xdp still applies
+// every decision from Local API on its poll, which covers remote engines,
+// bouncer-nft and anything the direct write missed. allowed_ips is the
+// engine's own safety rail, written directly. Both are LPM tries over
+// 16-byte addresses (common.h), so entries are addresses or ranges, IPv4
+// or IPv6, given as text (addr_prefix.h).
 //
 // A map fd of -1 makes the corresponding kernel step a no-op (lookups find
 // nothing), which lets tests use a BlockList without BPF.
@@ -20,6 +22,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "common.h"
@@ -38,11 +41,21 @@ public:
     // any. A block that would cover an allowed address is refused.
     std::optional<std::string> allowlist_overlap(const std::string& text) const;
 
-    // Records a block decision; false (and a log line saying why) if it's
-    // not an address, overlaps the allowlist, or there's no storage.
+    // Records a block decision and, with a kernel block list, writes it
+    // there too; false (and a log line saying why) if it's not an address,
+    // overlaps the allowlist, or there's no storage. Nothing reaches the
+    // kernel unless the decision was recorded first: bouncer-xdp removes
+    // entries Local API doesn't list.
     bool block(const std::string& text, std::string_view reason, std::chrono::seconds duration = std::chrono::seconds(600),
                bool detect_only = false, bool manual = false);
     bool unblock(const std::string& text);
+
+    // The widest ranges written straight into blocked_ips are those
+    // bouncer-xdp accepts (its --min-prefix4/6), asked of `limits` at each
+    // block so a bouncer restarted with other limits is followed. Without
+    // it, or when it answers nullopt, single addresses only.
+    using PrefixLimitsFn = std::function<std::optional<std::pair<unsigned, unsigned>>()>;
+    void set_direct_prefix_limits(PrefixLimitsFn limits) { direct_limits_ = std::move(limits); }
 
     // Every active decision, with whether bouncer-xdp has applied it yet.
     void print_blocked(const std::function<void(const std::string&)>& out);
@@ -58,6 +71,11 @@ private:
     int proto_stats_fd_;
     Storage* storage_;
     std::string host_;
+    PrefixLimitsFn direct_limits_;
+
+    // Writes one block into blocked_ips; false if it is wider than the
+    // direct limits or the write failed (the bouncer's poll then does it).
+    bool write_kernel(const lpm_key& key, std::chrono::seconds duration);
     // The allowlist when there is no kernel map (allowed_fd -1, --no-xdp).
     mutable std::mutex local_allow_mutex_;
     std::vector<lpm_key> local_allow_;

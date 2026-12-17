@@ -12,6 +12,8 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
+#include <utility>
 #include <string>
 
 template <typename K, typename V>
@@ -41,6 +43,10 @@ public:
     int surge_fd() const { return surge_fd_; }
     const std::string& ifname() const { return ifname_; }
     int syn_limit() const { return limit_; }
+
+    // bouncer-xdp's --min-prefix4/6 as it published them in the limits
+    // map; nullopt from a bouncer older than that.
+    std::optional<std::pair<unsigned, unsigned>> bouncer_prefix_limits() const;
 
     // Per-source SYN rate (packets/s) above which the XDP program drops.
     void set_syn_limit(std::uint32_t limit);

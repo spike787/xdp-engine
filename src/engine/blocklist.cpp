@@ -13,6 +13,7 @@
 #include "addr_prefix.h"
 #include "common.h"
 #include "engine_log.h"
+#include "kernel_time.h"
 
 BlockList::BlockList(int allowed_fd, int blocked_fd, int stats_fd, int proto_stats_fd,
                      const std::vector<std::string>& allow, Storage* storage)
@@ -117,10 +118,29 @@ bool BlockList::block(const std::string& text, std::string_view reason, std::chr
                   "\x1b[31m", {{"ip", *canon}});
         return false;
     }
-    print_log("[BLOCKED]",
-              *canon + " ttl=" + std::to_string(duration.count()) + "s " + label +
-                  " (decision recorded, the bouncer will enforce)",
-              "\x1b[31m", {{"ip", *canon}, {"ttl", std::to_string(duration.count())}, {"kind", label}});
+    const auto key = addrpfx::parse(*canon);
+    const bool in_kernel = blocked_fd_ >= 0 && key && write_kernel(*key, duration);
+    const char* how = in_kernel             ? " (dropped in the kernel now)"
+                      : blocked_fd_ >= 0    ? " (decision recorded, bouncer-xdp will enforce on its next poll)"
+                                            : " (decision recorded, the bouncer will enforce)";
+    print_log("[BLOCKED]", *canon + " ttl=" + std::to_string(duration.count()) + "s " + label + how, "\x1b[31m",
+              {{"ip", *canon}, {"ttl", std::to_string(duration.count())}, {"kind", label}});
+    return true;
+}
+
+bool BlockList::write_kernel(const lpm_key& key, std::chrono::seconds duration) {
+    std::optional<std::pair<unsigned, unsigned>> limits;
+    if (direct_limits_) limits = direct_limits_();
+    if (addrpfx::broader_than(key, limits ? limits->first : 32, limits ? limits->second : 128)) return false;
+    block_record rec{};
+    bpf_map_lookup_elem(blocked_fd_, &key, &rec);  // keeps the hit count of an earlier block
+    rec.expires_at_ns =
+        duration.count() > 0 ? ktime::mono_now_ns() + static_cast<std::uint64_t>(duration.count()) * 1000000000ULL : 0;
+    if (bpf_map_update_elem(blocked_fd_, &key, &rec, BPF_ANY) != 0) {
+        log_warn("could not write " + addrpfx::format(key) + " into the kernel block list (" + std::strerror(errno) +
+                 "); bouncer-xdp will on its next poll");
+        return false;
+    }
     return true;
 }
 
@@ -131,6 +151,9 @@ bool BlockList::unblock(const std::string& text) {
         print_log("[ERROR]", "unblock of " + *canon + " NOT recorded (database write failed)", "\x1b[31m");
         return false;
     }
+    // Only after the decision is recorded: bouncer-xdp would otherwise put
+    // the entry back from the old one.
+    if (auto key = addrpfx::parse(*canon); key && blocked_fd_ >= 0) bpf_map_delete_elem(blocked_fd_, &*key);
     print_log("[RELEASE]", *canon + " (manual unblock, decision recorded)");
     return true;
 }
@@ -143,7 +166,7 @@ void BlockList::print_blocked(const std::function<void(const std::string&)>& out
     auto decisions = storage_->get_active_decisions();
     long long now_unix = static_cast<long long>(std::time(nullptr));
 
-    out(blocked_fd_ >= 0 ? "Active Blocks (decisions; bouncer-xdp enforces within its poll interval):"
+    out(blocked_fd_ >= 0 ? "Active Blocks ([pending]: not in the kernel block list yet):"
                          : "Active Blocks (decisions; bouncer-nft enforces within its poll interval):");
     if (decisions.empty()) {
         out("  <none>");

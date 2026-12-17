@@ -3,7 +3,10 @@
 Detection and enforcement are separate processes. `engine` decides what to
 block; a **bouncer** polls `local-api`'s `GET /decisions` and enforces the
 list, the same split CrowdSec uses (see
-[ADR-0001](adr/0001-architecture.md)). There are two bouncers. Run one per
+[ADR-0001](adr/0001-architecture.md)). With `bouncer-xdp`, the engine on
+the same host also writes each block into the kernel itself as soon as it
+has recorded it, so nothing waits for the poll
+([ADR-0017](adr/0017-engine-writes-blocks.md)). There are two bouncers. Run one per
 host:
 
 | | `bouncer-xdp` | `bouncer-nft` |
@@ -28,7 +31,11 @@ Both accept addresses and ranges of either family: `203.0.113.9`,
 `bouncer-xdp` is the only program that loads `xdp_prog.bpf.c` and attaches
 it ([ADR-0002](adr/0002-bouncer-xdp-separation.md)). It polls `/decisions`
 and keeps the kernel's `blocked_ips` trie in step, writing each entry's
-expiry with it.
+expiry with it. Entries the engine has already written are left as they
+are. About once a minute it re-reads the whole trie, so anything there
+that Local API no longer lists is released. It publishes its
+`--min-prefix4/6` in the `limits` map, and the engine writes no range
+wider than that.
 
 ```bash
 sudo ./build/bouncer-xdp wlp8s0

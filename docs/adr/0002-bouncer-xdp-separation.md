@@ -1,7 +1,9 @@
 # ADR 0002: bouncer-xdp as the first real bouncer
 
 ## Status
-Accepted
+Accepted. The engine writes its own blocks into `blocked_ips` again since
+[ADR-0017](0017-engine-writes-blocks.md), after recording them; the rest
+stands.
 
 ## Context
 
