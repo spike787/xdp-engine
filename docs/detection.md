@@ -282,28 +282,51 @@ and fire at `threshold`. Options:
 Each access-log line is decoded the way the web server would see it
 (`http_request.h`): URL decoding repeated until nothing changes, `%uXXXX`,
 overlong UTF-8, nginx `\x` escapes, backslashes as slashes, NUL bytes; the
-query is split into arguments and the path resolved. Detection runs on
-that (`http_classifier.h`):
+query is split into arguments and the path resolved. With the inline
+check (below), nginx also passes the cookies, the other headers and the
+request body, which no access log has. Detection runs on all of that
+(`http_classifier.h`, `http_checks.h`):
+
+- **Where it looks.** Query arguments; body fields (form, multipart and
+  JSON bodies, up to 64 KB; uploaded file names); cookies; and headers.
+  Every attack check below runs on arguments, body fields and cookies.
+  Headers get the checks that make sense there: Log4j lookups, Shellshock
+  and serialized objects in any header, SQL injection in address headers
+  (`X-Forwarded-For`, `X-Real-IP`, ...). `Authorization` and
+  `Proxy-Authorization` are never sent to the engine. There is no limit on
+  the number of fields: an attack after 400 harmless ones is still found.
 
 - `http_sqli`: libinjection (`third_party/libinjection`) on each argument
-  name and value, the User-Agent and the Referer. Values that are only
-  words ("credit union select savings") are not flagged.
-- `http_xss`: libinjection on each argument, the path and the Referer, and
-  arguments that are `javascript:` / `vbscript:` / `data:text/html` URLs.
+  name and value, the User-Agent and the Referer; and what libinjection
+  misses: time delays (`sleep(`, `pg_sleep(`, `waitfor delay`,
+  `benchmark(`), `xp_cmdshell`, `into outfile`, `load_file(`,
+  `information_schema.`. Values that are only words ("credit union select
+  savings") are not flagged.
+- `http_xss`: libinjection on each argument, the path and the Referer;
+  arguments that are `javascript:` / `vbscript:` / `data:text/html` URLs;
+  and what libinjection misses: a tag with an `on...=` handler, a
+  JavaScript call after a closing quote (`";alert(1)//`), also after
+  JavaScript escapes (`\u0061lert`).
 - `http_traversal`: the resolved path climbs above the web root (also
   Tomcat's `..;`); or an argument climbs 3+ directories, or 2 to a
-  config/key/log-type file, reaches a known system file, or uses a PHP
-  wrapper (`php://filter`, `phar://`). One `../` to a config-type file, or
-  an absolute path into `/etc/` or `C:/`, is a weak sign. One `../` to
-  anything else (a relative link) and paths like `/usr/share/doc` are not
-  flagged.
+  config/key/log-type file, reaches a known system file (also one of the
+  Core Rule Set's 1,200 operating-system files, by `../` or as an
+  absolute path that ends at it: `/home/x/.aws/credentials`), or uses a
+  PHP wrapper (`php://filter`, `phar://`). Look-alike slashes and dots
+  (`∕`, `／`, `．`) and stray bytes used as separators (`..%c0/`) count as
+  the real thing. One `../` to a config-type file, or an absolute path
+  into `/etc/` or `C:/`, is a weak sign. One `../` to anything else (a
+  relative link) and paths like `/usr/share/doc` or `/var/www/uploads/a.png`
+  are not flagged.
 - `http_cmdi`: a shell separator (`;` `|` `&` newline `` ` `` `$(`)
   followed by a command, in an argument: `|id`, `$(whoami)`,
-  `;cat /etc/passwd`, `${IFS}` for spaces. Ordinary words (`cat`, `echo`,
+  `;cat /etc/passwd`, `${IFS}` for spaces, `/bin/sh` and the like by path.
+  The commands are the Core Rule Set's list of about 400. Ordinary words (`cat`, `echo`,
   `sleep`) only count with a shell-style argument after them, so
   "fish & chips; cat videos" isn't flagged. Rule `HTTP_CMD_INJECTION`.
-- `http_scanner`: the User-Agent matches `HTTP_SCANNER`'s patterns;
-  the rule wants 10 such requests in a minute.
+- `http_scanner`: the User-Agent matches `HTTP_SCANNER`'s patterns or
+  the Core Rule Set's scanner list (about 80 tools: commix, Detectify,
+  sqlninja, ...); the rule wants 10 such requests in a minute.
 - `http_jndi`: a Log4j JNDI lookup (`${jndi:`) in the path, an argument,
   the User-Agent or the Referer, also when hidden inside other lookups
   (`${${lower:j}ndi:`, `${${::-j}ndi:`). Rule `HTTP_JNDI`.
@@ -327,6 +350,53 @@ that (`http_classifier.h`):
   `HTTP_OVERSIZED` alerts. Shorter lines are inspected in full, fields
   and arguments included, however much nginx's `\xHH` escaping lengthens
   them.
+- `http_ssti` (template injection): Python/Jinja internals
+  (`__class__`, `.mro()`, `config.items()`), Java expression languages
+  (`${T(java.lang.Runtime)}`, OGNL, FreeMarker), Twig, Smarty and Mako
+  calls, and Java classes from the Core Rule Set's list. Arithmetic probes
+  (`{{7*7}}`, `${7*7}`) and `{{ self }}` are weak signs. Rule `HTTP_SSTI`.
+- `http_xxe`: an XML external entity (`<!ENTITY x SYSTEM`), a parameter
+  entity or XInclude, in a field or the raw body. Three or more entity
+  declarations alone (an entity expansion bomb) are a weak sign. Rule
+  `HTTP_XXE`.
+- `http_nosqli`: MongoDB operators where a value is expected
+  (`password[$ne]=x`, `{"$where": ...}`, `{"$gt": ""}`) and JavaScript
+  breaking out of a string (`';return true;var a='`, `';sleep(5000)`).
+  `$where`, `$function` and `$accumulator` are clear; other operators are
+  weak signs. Rule `HTTP_NOSQLI`.
+- `http_php`: PHP code (`<?php`, `system(`, `${@phpinfo()}`), PHP
+  functions from the Core Rule Set's list followed by `(` (weak), and
+  uploads named `.php`, `.phtml`, `.phar` (also `x.php.jpg`; weak). Rule
+  `HTTP_PHP_INJECTION`.
+- `http_deserialization`: serialized objects: Java (`rO0AB`, `aced0005`)
+  and .NET (`AAEAAAD/////`) with a known gadget class are clear, without
+  one weak; Python pickle only with a module and a call; PHP objects
+  (`O:8:"stdClass"`); Ruby Marshal and YAML tags with a gadget; JSON
+  `"@type"` / `"$type"` with a gadget or a class package. Rule
+  `HTTP_DESERIALIZATION`.
+- `http_redirect` (open redirect): a redirect-type argument (`next`,
+  `url`, `return_to`, `redirect_uri`, ...) using a trick to leave the site:
+  backslashes, `///`, a tab, `https:/x`, `user@host`, a numeric host,
+  `/javascript:`. A plain `//other.example` is a weak sign; a plain
+  `https://other.example` isn't flagged (single sign-on and payment pages
+  do this all the time). Rule `HTTP_OPEN_REDIRECT`, which blocks for 5
+  minutes.
+- `http_smuggling`: a CR or LF followed by a header name or a request line,
+  in the path, an argument or a cookie (response splitting, header
+  injection); and a `Transfer-Encoding` other than plain `chunked`. Rule
+  `HTTP_SMUGGLING`.
+- `http_sensitive_file`: a request for a file that should never be served,
+  from the Core Rule Set's list (`.env`, `.git/config`, `wp-config.php~`,
+  `.aws/credentials`, `id_rsa`, ...), matched at a path segment so
+  `/blog/env-tips` isn't. Dot-files are clear; other names (`config.xml`,
+  `web.config`) count only when the answer was 4xx/5xx, so a crawler
+  fetching a page that exists isn't blocked. `/.well-known/` is never
+  flagged. Rule `HTTP_SENSITIVE_FILE`.
+- `http_exploit`: a path from a known exploit for a CVE (581 paths, from
+  CISA's Known Exploited Vulnerabilities list matched to nuclei's
+  templates), with the exploit's query where the path alone is too common.
+  Weak, and only on a 4xx/5xx answer: a site that really has that page
+  isn't flagged. Rule `HTTP_EXPLOIT_PROBE`.
 - `http_anomaly`: points for double encoding, overlong UTF-8, NUL, unusual
   methods, no User-Agent and the like; `HTTP_ANOMALY` alerts at 15 per
   source per minute.
@@ -334,14 +404,16 @@ that (`http_classifier.h`):
 ### Scores
 
 The attack rules (`HTTP_SQLI`, `HTTP_XSS`, `HTTP_TRAVERSAL`, `HTTP_JNDI`,
-`HTTP_SHELLSHOCK`, `HTTP_METADATA_SSRF`, `HTTP_CMD_INJECTION`) add up
-scores per source and block at 10 within a minute:
+`HTTP_SHELLSHOCK`, `HTTP_METADATA_SSRF`, `HTTP_CMD_INJECTION`, and the
+nine above from `HTTP_SSTI` to `HTTP_EXPLOIT_PROBE`) add up scores per
+source and block at 10 within a minute:
 
 | finding | score |
 |---|---|
 | a clear attack (injection in an ID-type argument, `../../../etc/passwd`, `${jndi:`, ...) | 10: blocks on its own |
 | a weak sign (absolute path into `/etc/`, one `../` to a `.php` file) | 5 |
 | anything in a free-text argument (`q`, `s`, `search`, `query`, `comment`, `message`, `title`, ...) | 3 |
+| SQL injection or XSS in a cookie (cookies hold encoded data that sometimes looks like either) | at most 5 |
 
 A request whose findings add up to 10 counts as 10. So someone searching
 for "select * from users where id = 1" or "javascript: the good parts"
@@ -353,8 +425,32 @@ block step then records "would block" (`simulated` in the actions table)
 and blocks nothing.
 
 `patterns:` on an http_* rule add RE2 matches on the decoded path, query
-(and User-Agent for SQLi and scanners). POST bodies are not in access logs,
-so injections sent only in a body are not seen.
+(and User-Agent for SQLi and scanners). POST bodies, cookies and most
+headers are not in access logs: they are only checked with the inline
+check below.
+
+### Data files
+
+The lists come from files in `config/data/` (installed to
+`/opt/xdp-engine/data/`), read at start and on reload. A file of the same
+name in a `data/` folder next to the rules file replaces the shipped one.
+
+| file | what | from |
+|---|---|---|
+| `crs/restricted-files.data` | files that should never be served | OWASP Core Rule Set |
+| `crs/lfi-os-files.data` | operating-system files a traversal goes for | OWASP Core Rule Set |
+| `crs/unix-shell.data` | shell commands | OWASP Core Rule Set |
+| `crs/php-function-names-933150.data` | PHP functions | OWASP Core Rule Set |
+| `crs/java-classes.data` | Java classes used in template and expression injection | OWASP Core Rule Set |
+| `crs/scanner-user-agents.regex` | security scanners' User-Agents (rule 913100's pattern) | OWASP Core Rule Set |
+| `exploit-paths.txt` | paths of known exploits, with their CVEs | `tools/exploit_paths.py` |
+
+The Core Rule Set files are copied unchanged (Apache 2.0; the commit is in
+`config/data/crs/README.md`). `tools/exploit_paths.py` rebuilds
+`exploit-paths.txt` from CISA's KEV list and nuclei's templates; it keeps
+only paths specific enough not to match ordinary sites (`/administrator/`
+alone, for example, is left out). If a file is missing the engine says
+so at start and runs without that list.
 
 ## Refusing web attacks inline (nginx)
 
@@ -382,25 +478,47 @@ and the engine answers *pass* or *refuse*.
   lines; and any request from an address that is blocked (behind a proxy
   or CDN, where XDP sees only the proxy). Rules counted over many
   requests (recon, floods) still act from the log.
-- **What isn't changed:** the answer is all the check does. nginx logs the
-  refused request (status 403), and the engine reads that line as before:
-  that is what raises the alert and blocks the address. So a question
-  forged on the socket can't get anyone blocked.
+- **What else it sees:** cookies and headers, which aren't in the access
+  log. A finding there is stored as an event like a log finding, so it
+  counts toward the rule and can block the address.
+- **Bodies:** `auth_request` can't see a request body, so the snippet also
+  uses nginx's `mirror`: a copy of each request that has a body is sent to
+  the engine after nginx has started passing it to the app. Bodies are
+  therefore checked *after* the fact, like log lines: the first
+  injection in a body reaches the app, and the address is blocked (and
+  its open connections reset) a moment later. Bodies are checked up to
+  64 KB; the rest is read and thrown away, and bodies over 16 MB aren't
+  read at all. Requests without a body cost nothing extra.
+- **Counted once:** nginx asks again after an internal redirect
+  (`error_page`, `try_files`); the engine counts each request once, by
+  nginx's `$request_id`.
+- **Who may report:** the socket is open to every local account, so that
+  any web server can reach it. Only root and the web server's account
+  (`nginx`, `www-data`, `http`, `apache`, or one named with
+  `--inline-user NAME`, repeatable) can turn what they send into events.
+  The engine checks the account with `SO_PEERCRED` when the connection
+  opens. Any other local user can still ask questions and get answers,
+  but nothing they send is stored or blocks anyone; the engine log says
+  so once per account (`[WARN] inline check: NAME isn't a web server
+  account ...`).
 - **Detect mode** refuses nothing; the engine logs what it would have
   refused.
 - **If the engine is down,** nginx can't connect and lets requests through
   (fail open). nginx's error log then has a `connect() ... failed` line
   per request.
-- **Cost:** the engine takes about 25 µs to decide. Through a real nginx
+- **Cost:** the engine takes about 25 µs to decide (a request with a few
+  cookies and headers, about 17 µs on a laptop core for the checks). Through a real nginx
   on a virtual machine, a request took 136 µs instead of 82 µs (median;
   p99 246 µs instead of 116 µs).
 - With the shipped attack and ordinary-request samples
   (`tests/corpus/`), all 48 attacks were refused before reaching the app
-  and none of the 51 ordinary requests was
+  and none of the 51 ordinary requests was; Log4Shell in a header is
+  stopped, SQL injection in a POST body gets its sender blocked, and
+  ordinary posts with cookies raise nothing
   ([real_services.sh](../tests/integration/real_services.sh)).
 - The engine log says what it refused, at most 20 lines a second; the
-  metrics count `inline_allowed`, `inline_refused`, `inline_would_refuse`
-  and `inline_decide_microseconds`.
+  metrics count `inline_allowed`, `inline_refused`, `inline_would_refuse`,
+  `inline_decide_microseconds` and `inline_bodies_checked`.
 - **SELinux (Fedora, RHEL):** the stock policy doesn't let nginx connect
   to the engine. The engine labels its socket `httpd_var_run_t`, and
   `install.sh` loads a one-rule policy module that lets nginx connect

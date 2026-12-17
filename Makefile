@@ -286,6 +286,10 @@ install:
 	install -m 0644 dashboard/fonts/*.woff2 dashboard/fonts/*.txt $(DESTDIR)$(PREFIX)/dashboard/fonts/
 	cd config && find . -type f \( -name '*.yaml' -o -name '*.yml' \) \
 		-exec install -D -m 0644 {} $(DESTDIR)$(PREFIX)/config/{} \;
+	# The web checks' word lists (web_data.h): the program's, replaced on
+	# upgrade; a file of the same name in /etc/xdp-engine/data/ wins.
+	rm -rf $(DESTDIR)$(PREFIX)/data
+	cd config/data && find . -type f -exec install -D -m 0644 {} $(DESTDIR)$(PREFIX)/data/{} \;
 	install -m 0644 deploy/systemd/*.service $(DESTDIR)$(UNITDIR)/
 	ln -sf $(PREFIX)/engine-cli $(DESTDIR)$(BINDIR)/engine-cli
 	ln -sf $(PREFIX)/xdp-engine $(DESTDIR)$(BINDIR)/xdp-engine

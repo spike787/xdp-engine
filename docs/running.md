@@ -74,6 +74,10 @@ popup. From another machine, use an SSH tunnel (`ssh -L
   request before passing it on (see [Refusing web attacks
   inline](detection.md#refusing-web-attacks-inline-nginx)). `auto`, the
   default, is `/run/xdp_engine-inline.sock` (next to the control socket).
+- `--inline-user NAME` (repeatable): an account, besides root and the
+  usual web server accounts (`nginx`, `www-data`, `http`, `apache`), whose
+  connections to the inline socket may report findings from cookies,
+  headers and bodies. Needed only if nginx's workers run as another user.
 - `--allow ADDR|RANGE` adds to the kernel allowlist and `--never-block
   ADDR|RANGE` to the list automatic blocks never touch (both repeatable).
 - `--trusted-proxy ADDR|RANGE` (repeatable): your reverse proxy, CDN or

@@ -142,6 +142,8 @@ public:
     void set_ipv6_prefix(unsigned bits) { ipv6_prefix_ = bits; }
     unsigned ipv6_prefix() const { return ipv6_prefix_; }
     const std::vector<RuleDef>& get_rules() const { return rules_; }
+    // The rules file this was read from.
+    const std::string& source() const { return source_; }
     // Forgets everything learned from events (windows, counts, sequences,
     // cooldowns), as if freshly loaded. The rules themselves stay.
     void reset_state();
@@ -160,6 +162,7 @@ public:
     uint64_t tracking_overflow() const { return overflow_.load(std::memory_order_relaxed); }
 
 private:
+    std::string source_;
     std::vector<RuleDef> rules_;
     std::size_t max_tracked_;
     // All times are event-time Unix milliseconds (Event::event_time_ms, or

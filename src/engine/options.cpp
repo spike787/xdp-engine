@@ -72,6 +72,8 @@ std::optional<Options> parse_options(const std::vector<std::string>& args, std::
             o.state_dir = args[++i];
         } else if (arg == "--access-log" && has_value) {
             o.access_log = args[++i];
+        } else if (arg == "--inline-user" && has_value) {
+            o.inline_users.push_back(args[++i]);
         } else if (arg == "--inline-check" && has_value) {
             o.inline_check = args[++i];
             if (o.inline_check != "off" && o.inline_check != "auto" && o.inline_check.front() != '/') {
@@ -119,7 +121,7 @@ void print_usage(const char* argv0) {
     std::cerr << "Usage: sudo " << argv0
               << " <iface> [--enforce] [--no-xdp] [--allow IP|RANGE]... [--never-block IP|RANGE]... [--trusted-proxy IP|RANGE]... "
                  "[--auth-log P|journald] "
-                 "[--access-log P] [--inline-check SOCKET|auto|off] [--dns-log P] [--surge-min-syn N] [--surge-min-udp N] [--state-dir D] [--db FILE] [--db-max-mb N] [--ipv6-prefix N] "
+                 "[--access-log P] [--inline-check SOCKET|auto|off] [--inline-user NAME]... [--dns-log P] [--surge-min-syn N] [--surge-min-udp N] [--state-dir D] [--db FILE] [--db-max-mb N] [--ipv6-prefix N] "
                  "[--config-dir D] [--user NAME] [--log-level L] [--log-format text|json]\n";
     std::cerr << "       sudo " << argv0 << " cleanup <iface>\n";
     std::cerr << "       sudo " << argv0 << " report [DB]   (report.md next to the database)\n";

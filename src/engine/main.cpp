@@ -356,7 +356,7 @@ int run_engine(const Options& o) {
         if (inline_fd >= 0) {
             inline_check = std::make_unique<inlinecheck::Server>(
                 inline_fd, std::make_shared<const inlinecheck::Rules>(inlinecheck::rules_for(rules, runner.playbooks())),
-                [&http] { return http.classifier(); }, blocklist, enforce_mode);
+                [&http] { return http.classifier(); }, blocklist, enforce_mode, on_event, o.inline_users);
         }
         std::unique_ptr<DnsDetector> dns;
         std::jthread dns_thread;
@@ -400,6 +400,7 @@ int run_engine(const Options& o) {
                 {"inline_refused", inline_check ? inline_check->denied() : 0},
                 {"inline_would_refuse", inline_check ? inline_check->would_deny() : 0},
                 {"inline_decide_microseconds", inline_check ? inline_check->decide_nanoseconds() / 1000 : 0},
+                {"inline_bodies_checked", inline_check ? inline_check->bodies_checked() : 0},
                 {"webhooks_sent", notifier.sent()},
                 {"webhooks_failed", notifier.failed()},
                 {"webhooks_dropped", notifier.dropped()},

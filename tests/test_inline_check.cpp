@@ -139,6 +139,13 @@ TEST(InlineCheck, AnswersOverTheSocket) {
     enforce = false;
     EXPECT_EQ(ask(q("HTTP/1.0", sqli, "203.0.113.9")).rfind("HTTP/1.1 204", 0), 0u);
     EXPECT_EQ(server.would_deny(), 1u);
+    // Let through in detect mode, a request is asked about again after an
+    // internal redirect (/ to /index.html): counted once, by its id.
+    const std::string again = "GET / HTTP/1.0\r\nX-Original-URI: " + sqli +
+                              "\r\nX-Real-IP: 203.0.113.10\r\nX-Request-Id: 5f1d0c0e\r\n\r\n";
+    EXPECT_EQ(ask(again).rfind("HTTP/1.1 204", 0), 0u);
+    EXPECT_EQ(ask(again).rfind("HTTP/1.1 204", 0), 0u);
+    EXPECT_EQ(server.would_deny(), 2u);
     EXPECT_EQ(server.denied(), 2u);
     EXPECT_GE(server.allowed(), 4u);
     unlink(path.c_str());

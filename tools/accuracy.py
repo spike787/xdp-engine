@@ -46,7 +46,8 @@ SSH = os.path.join(REPO, "config", "parsers", "s01-parse", "ssh-auth.yaml")
 SOURCES = {
     "pat": ("https://github.com/swisskyrepo/PayloadsAllTheThings",
             ["SQL Injection/Intruder", "XSS Injection/Intruders", "Directory Traversal/Intruder",
-             "Command Injection/Intruder"]),
+             "Command Injection/Intruder", "Server Side Template Injection/Intruder", "XXE Injection/Intruders",
+             "NoSQL Injection/Intruder", "Open Redirect/Intruder", "CRLF Injection/Files"]),
     "examples": ("https://github.com/elastic/examples",
                  ["Common Data Formats/nginx_logs", "Common Data Formats/apache_logs"]),
 }
@@ -69,12 +70,19 @@ ATTACKS = {
                                          "/download?file={}", None),
     "Path traversal, dotdotpwn fuzz": ("Directory Traversal/Intruder/dotdotpwn.txt", "/download?file={}", None),
     "Command injection": ("Command Injection/Intruder", "/ping?host={}", "127.0.0.1"),
+    "Template injection": ("Server Side Template Injection/Intruder", "/hello?name={}", "hello"),
+    "XXE (in a parameter)": ("XXE Injection/Intruders", "/import?xml={}", None),
+    "NoSQL injection": ("NoSQL Injection/Intruder", "/login?user=admin&password={}", "x"),
+    "Open redirect": ("Open Redirect/Intruder/Open-Redirect-payloads.txt", "/login?next={}", None),
+    "CRLF injection": ("CRLF Injection/Files/crlfinjection.txt", "/lang?l={}", None),
 }
 # Some lists leave the file for the tool to fill in.
 FILE_PLACEHOLDER = ("{FILE}", "etc/passwd")
 # Rules whose playbook blocks on web traffic (config/playbooks.yaml).
 WEB_BLOCKING = {"HTTP_SQLI", "HTTP_XSS", "HTTP_TRAVERSAL", "HTTP_JNDI", "HTTP_SHELLSHOCK", "HTTP_METADATA_SSRF",
-                "HTTP_CMD_INJECTION", "HTTP_SCANNER", "HTTP_RECON", "HTTP_FLOOD"}
+                "HTTP_CMD_INJECTION", "HTTP_SCANNER", "HTTP_RECON", "HTTP_FLOOD", "HTTP_SSTI", "HTTP_XXE",
+                "HTTP_NOSQLI", "HTTP_PHP_INJECTION", "HTTP_DESERIALIZATION", "HTTP_OPEN_REDIRECT", "HTTP_SMUGGLING",
+                "HTTP_SENSITIVE_FILE", "HTTP_EXPLOIT_PROBE"}
 UA = "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0"
 
 
@@ -126,7 +134,11 @@ def run_attacks(items, template, prefix, work):
     path = os.path.join(work, "attacks.log")
     with open(path, "w", encoding="utf-8") as f:
         for i, p in enumerate(items):
-            target = template.format(urllib.parse.quote(prefix + p, safe="/:"))
+            if p.startswith("[") and "={}" in template:
+                # "[$ne]=1" goes after the parameter's name: password[$ne]=1
+                target = template.replace("={}", urllib.parse.quote(p, safe="/:[]$="))
+            else:
+                target = template.format(urllib.parse.quote(prefix + p, safe="/:"))
             f.write(f'{address(i)} - - [17/Dec/2026:10:00:00 +0000] "GET {target} HTTP/1.1" 404 0 "-" "{UA}"\n')
     out = replay(NGINX, path)
     caught = {a["src_ip"] for a in out["alerts"] if a["rule"] in WEB_BLOCKING}

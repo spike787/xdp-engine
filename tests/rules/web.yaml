@@ -144,6 +144,10 @@
       ip: 203.0.113.9
       repeat: 10
       line: '203.0.113.9 - - [{nginx}] "GET /probe{i} HTTP/1.1" 404 0 "-" "Mozilla/5.0 (compatible; Nuclei - Open-source project (github.com/projectdiscovery/nuclei))"'
+    - name: ten from commix (only in the Core Rule Set's list)
+      ip: 203.0.113.9
+      repeat: 10
+      line: '203.0.113.9 - - [{nginx}] "GET /ping?host={i} HTTP/1.1" 200 64 "-" "commix/v3.9-stable (https://commixproject.com)"'
   quiet:
     - name: nine (someone trying a tool once on their own site)
       ip: 203.0.113.9

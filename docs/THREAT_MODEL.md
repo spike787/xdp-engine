@@ -45,7 +45,16 @@ who is a member of the `xdp-engine` group (the admin group for people).
 5. **Enforcement state.** Only the bouncer writes the block list. The
    engine writes the allowlist and detection limits but never blocks
    directly; every block is a decision that goes through Local API.
-6. **The dashboard.** Served by local-api; its data needs the same token
+6. **The inline check socket** (`/run/xdp_engine-inline.sock`). Mode
+   `0666`, so any web server can reach it, and labelled for SELinux. Its
+   input (URLs, headers, cookies, bodies up to 64 KB) is untrusted and
+   handled like a log line; larger bodies are discarded unread past
+   16 MB. Anyone may ask and get an answer, but findings become events
+   (and so blocks) only from root and the web server's account, checked
+   with `SO_PEERCRED`; another local user can't get an address blocked
+   by forging requests. `Authorization` headers are dropped by nginx's
+   snippet and ignored by the engine.
+7. **The dashboard.** Served by local-api; its data needs the same token
    as `/decisions`, and its queries are refused if they could write.
    Attacker-controlled strings are only ever set as text, and the pages
    carry a strict Content-Security-Policy (no inline or third-party

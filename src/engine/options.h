@@ -25,6 +25,10 @@ struct Options {
     // --inline-check: the socket nginx asks before passing a request on
     // (inline_check.h). "auto": next to the control socket; "off": none.
     std::string inline_check = "auto";
+    // --inline-user: accounts besides root and the usual web server ones
+    // (nginx, www-data, http, apache) whose connections to the inline socket
+    // may report findings (and so get addresses blocked).
+    std::vector<std::string> inline_users;
     std::string state_dir = "state";  // where log read positions survive restarts
     std::string db_path = "engine.db";
     std::string config_dir;  // --config-dir; empty: see paths.h

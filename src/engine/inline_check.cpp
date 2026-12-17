@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: MIT
 #include "inline_check.h"
 
+#include "event_time.h"
+
 #include <poll.h>
 #include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/xattr.h>
+#include <pwd.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -42,9 +45,12 @@ Rules rules_for(const RuleEngine& engine, const std::unordered_map<std::string, 
 
 Verdict judge(const Rules& rules, const HttpClassifier& classifier, const std::string& method,
               const std::string& target, const std::string& user_agent, const std::string& referer) {
+    if (rules.rules.empty()) return {};
+    return judge(rules, classifier.classify(make_http_request(method, target, 0, user_agent, referer)));
+}
+
+Verdict judge(const Rules& rules, const std::vector<HttpFinding>& findings) {
     Verdict v;
-    if (rules.rules.empty()) return v;
-    const auto findings = classifier.classify(make_http_request(method, target, 0, user_agent, referer));
     for (const auto& rule : rules.rules) {
         int sum = 0;
         const HttpFinding* first = nullptr;
@@ -123,7 +129,9 @@ bool parse_question(const std::string& head, Question& q, bool& keep_alive) {
     std::size_t eol = head.find("\r\n");
     if (eol == std::string::npos) return false;
     const std::string request_line = head.substr(0, eol);
-    if (request_line.find(' ') == std::string::npos) return false;
+    const auto sp = request_line.find(' ');
+    if (sp == std::string::npos) return false;
+    q.mirror = request_line.compare(sp + 1, 7, "/mirror") == 0;
     keep_alive = request_line.size() >= 8 && request_line.compare(request_line.size() - 8, 8, "HTTP/1.1") == 0;
     std::size_t pos = eol + 2;
     while (pos < head.size()) {
@@ -151,23 +159,77 @@ bool parse_question(const std::string& head, Question& q, bool& keep_alive) {
             q.user_agent = std::move(value);
         } else if (name == "referer") {
             q.referer = std::move(value);
+        } else if (name == "x-original-host") {
+            q.host = std::move(value);
+        } else if (name == "x-request-id") {
+            q.request_id = std::move(value);
         } else if (name == "connection") {
             for (char& c : value) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
             if (value == "close") keep_alive = false;
             else if (value == "keep-alive") keep_alive = true;
+        } else if (name == "content-length") {
+            q.content_length = 0;
+            for (char ch : value) {
+                if (ch < '0' || ch > '9' || q.content_length > (std::size_t{1} << 40)) break;
+                q.content_length = q.content_length * 10 + static_cast<std::size_t>(ch - '0');
+            }
+        } else if (name == "content-type") {
+            q.content_type = value;
+            q.headers.emplace_back(std::move(name), q.content_type);
+        } else if (name == "host" || name == "authorization" || name == "proxy-authorization") {
+            // Host is nginx's own (the socket); credentials are never looked at.
+        } else if (q.headers.size() < 100) {
+            q.headers.emplace_back(std::move(name), std::move(value));
         }
     }
     return true;
 }
 
+bool Server::Seen::first(const std::string& id) {
+    if (id.empty()) return true;  // an older snippet: no id to go by
+    if (!ids.insert(id).second) return false;
+    order.push_back(id);
+    if (order.size() > 4096) {
+        ids.erase(order.front());
+        order.pop_front();
+    }
+    return true;
+}
+
+HttpRequest request_of(const Question& q) {
+    HttpRequest r = make_http_request(q.method, q.target, 0, q.user_agent, q.referer);
+    if (q.mirror) {
+        // The body only: the auth_request half checked the headers and
+        // cookies, and the access log the path and query.
+        r.skip_url = true;
+        add_body(r, q.content_type, q.body);
+    } else {
+        add_headers(r, q.headers);
+    }
+    r.host = q.host.substr(0, q.host.find(':'));
+    for (auto& c : r.host) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return r;
+}
+
 Server::Server(int listen_fd, std::shared_ptr<const Rules> rules, ClassifierFn classifier, BlockList& blocks,
-               const std::atomic<bool>& enforce)
+               const std::atomic<bool>& enforce, std::function<void(const Event&)> on_event,
+               const std::vector<std::string>& trusted_users)
     : listen_fd_(listen_fd),
       wake_fd_(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)),
       rules_(std::move(rules)),
       classifier_(std::move(classifier)),
       blocks_(blocks),
-      enforce_(enforce) {
+      enforce_(enforce),
+      on_event_(std::move(on_event)) {
+    trusted_uids_.push_back(0);
+    std::vector<std::string> names = {"nginx", "www-data", "http", "apache", "_www"};
+    names.insert(names.end(), trusted_users.begin(), trusted_users.end());
+    for (const auto& n : names) {
+        if (const passwd* pw = getpwnam(n.c_str())) trusted_uids_.push_back(pw->pw_uid);
+        else if (!n.empty() && std::all_of(n.begin(), n.end(), ::isdigit)) {
+            trusted_uids_.push_back(static_cast<uid_t>(std::stoul(n)));
+        }
+    }
     thread_ = std::jthread{[this](std::stop_token st) { run(st); }};
 }
 
@@ -202,8 +264,47 @@ int Server::answer(const Question& q) {
     int status = 204;
     const auto client = addrpfx::canonical_addr(q.client);
     std::string why;
+    // Findings a log line can't show become events for the rules: from the
+    // headers and cookies here, from the body in the mirror copy.
+    auto report = [&](const HttpRequest& req, const std::vector<HttpFinding>& findings) {
+        if (!on_event_ || !client || !q.trusted_peer) return;
+        {
+            std::lock_guard<std::mutex> lock(seen_mutex_);
+            if (!(q.mirror ? seen_mirror_ : seen_check_).first(q.request_id)) return;
+        }
+        const std::int64_t now = evtime::now_ms();
+        for (const auto& f : findings) {
+            if (!q.mirror && f.where.rfind("cookie ", 0) != 0 && f.where.rfind("header ", 0) != 0 &&
+                f.where != "transfer-encoding") {
+                continue;  // the access log line reports these
+            }
+            Event e;
+            e.event_time_ms = now;
+            e.ts_iso = evtime::to_iso(now);
+            e.source = "inline";
+            e.type = f.type;
+            e.src_ip = *client;
+            e.score = f.score;
+            e.detail = f.where + (f.detail.empty() ? "" : ": " + f.detail);
+            if (e.detail.size() > 200) e.detail.resize(200);
+            e.target = req.path;
+            on_event_(e);
+        }
+    };
     if (!q.has_target || (client && blocks_.allowlist_overlap(*client))) {
         status = 204;  // nothing to judge, or an allow-listed client
+    } else if (q.mirror) {
+        if (!q.trusted_peer) return 204;  // nothing it may report, nothing to answer
+        {
+            std::lock_guard<std::mutex> lock(seen_mutex_);
+            if (seen_mirror_.ids.count(q.request_id)) return 204;  // read already, before a redirect
+        }
+        if (const auto classifier = classifier_()) {
+            bodies_.fetch_add(1, std::memory_order_relaxed);
+            const HttpRequest req = request_of(q);
+            report(req, classifier->classify(req));
+        }
+        return 204;  // the app has the request already; a block stops what follows
     } else if (client && blocks_.blocked_in_kernel(*client)) {
         status = 403;
         why = "the address is blocked";
@@ -215,16 +316,26 @@ int Server::answer(const Question& q) {
         }
         const auto classifier = classifier_();
         if (rules && classifier) {
-            const Verdict v = judge(*rules, *classifier, q.method, q.target, q.user_agent, q.referer);
+            const HttpRequest req = request_of(q);
+            const auto findings = classifier->classify(req);
+            const Verdict v = judge(*rules, findings);
             if (v.deny) {
                 status = 403;
                 why = v.rule + ", " + v.detail;
             }
+            report(req, findings);
         }
     }
     if (status == 403 && !enforce_.load()) {
-        would_deny_.fetch_add(1, std::memory_order_relaxed);
-        log_denial("would refuse " + (client ? *client : std::string("?")) + " " + q.method + " " +
+        // Allowed through, so nginx may ask again after an internal
+        // redirect (/ to /index.html): say it once per request.
+        bool first;
+        {
+            std::lock_guard<std::mutex> lock(seen_mutex_);
+            first = seen_would_refuse_.first(q.request_id);
+        }
+        if (first) would_deny_.fetch_add(1, std::memory_order_relaxed);
+        if (first) log_denial("would refuse " + (client ? *client : std::string("?")) + " " + q.method + " " +
                    q.target.substr(0, 100) + " (" + why + "; detect mode)");
         status = 204;
     } else if (status == 403) {
@@ -245,7 +356,15 @@ void Server::run(std::stop_token st) {
     struct Conn {
         int fd;
         std::string buf;
+        // A mirror request whose body is still arriving: the bytes to keep,
+        // then the bytes to throw away (a body is checked up to kMaxBody).
+        bool in_body = false;
+        Question q;
+        bool keep_alive = false;
+        std::size_t keep = 0, skip = 0;
+        bool trusted = false;  // SO_PEERCRED: root or the web server
     };
+    constexpr std::size_t kMaxSkip = 16 * 1024 * 1024;  // a larger body: answer and hang up
     constexpr std::size_t kMaxConns = 1024;
     constexpr std::size_t kMaxHead = 64 * 1024;  // nginx's own limit on a request head is about this
     std::vector<Conn> conns;
@@ -266,7 +385,25 @@ void Server::run(std::stop_token st) {
                     close(c);  // nginx gets an error and lets the request through
                     continue;
                 }
-                conns.push_back({c, {}});
+                ucred cred{};
+                socklen_t len = sizeof cred;
+                const bool trusted = getsockopt(c, SOL_SOCKET, SO_PEERCRED, &cred, &len) == 0 &&
+                                     std::find(trusted_uids_.begin(), trusted_uids_.end(), cred.uid) != trusted_uids_.end();
+                if (!trusted && cred.uid != 0 && untrusted_told_.size() < 16 &&
+                    std::find(untrusted_told_.begin(), untrusted_told_.end(), cred.uid) == untrusted_told_.end()) {
+                    // Said once per account: if this is nginx, its header and
+                    // body findings are being dropped.
+                    untrusted_told_.push_back(cred.uid);
+                    const passwd* pw = getpwuid(cred.uid);
+                    const std::string who = pw ? pw->pw_name : std::to_string(cred.uid);
+                    print_log("[WARN]",
+                              "inline check: " + who +
+                                  " isn't a web server account the engine knows, so findings in the cookies, headers"
+                                  " and bodies it sends aren't stored. If nginx runs as " + who +
+                                  ", add --inline-user " + who + ".",
+                              "\x1b[33m");
+                }
+                conns.push_back({c, {}, false, {}, false, 0, 0, trusted});
             }
         }
         std::vector<std::size_t> gone;
@@ -282,25 +419,55 @@ void Server::run(std::stop_token st) {
             }
             c.buf.append(chunk, static_cast<std::size_t>(n));
             bool close_it = false;
-            std::size_t end;
-            while ((end = c.buf.find("\r\n\r\n")) != std::string::npos) {
-                Question q;
-                bool keep_alive = false;
-                const bool ok = parse_question(c.buf.substr(0, end + 2), q, keep_alive);
-                c.buf.erase(0, end + 4);
-                const int status = ok ? answer(q) : 400;
-                const char* reply = status == 204 ? "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n"
-                                    : status == 403 ? "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n"
-                                                    : "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n";
-                std::string out = reply;
-                out += keep_alive && ok ? "\r\n" : "Connection: close\r\n\r\n";
-                if (send(c.fd, out.data(), out.size(), MSG_NOSIGNAL) != static_cast<ssize_t>(out.size()) || !keep_alive ||
-                    !ok) {
+            auto reply = [&](int status, bool ok) {
+                const char* line = status == 204 ? "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n"
+                                   : status == 403 ? "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n"
+                                                   : "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n";
+                std::string out = line;
+                out += c.keep_alive && ok ? "\r\n" : "Connection: close\r\n\r\n";
+                if (send(c.fd, out.data(), out.size(), MSG_NOSIGNAL) != static_cast<ssize_t>(out.size()) ||
+                    !c.keep_alive || !ok) {
                     close_it = true;
-                    break;
                 }
+            };
+            for (;;) {
+                if (c.in_body) {
+                    // keep, then skip, then answer
+                    const std::size_t take = std::min(c.keep - c.q.body.size(), c.buf.size());
+                    c.q.body.append(c.buf, 0, take);
+                    c.buf.erase(0, take);
+                    if (c.q.body.size() < c.keep) break;
+                    const std::size_t drop = std::min(c.skip, c.buf.size());
+                    c.buf.erase(0, drop);
+                    c.skip -= drop;
+                    if (c.skip > 0) break;
+                    c.in_body = false;
+                    reply(answer(c.q), true);
+                    if (close_it) break;
+                    continue;
+                }
+                const std::size_t end = c.buf.find("\r\n\r\n");
+                if (end == std::string::npos) break;
+                c.q = Question{};
+                c.keep_alive = false;
+                const bool ok = parse_question(c.buf.substr(0, end + 2), c.q, c.keep_alive);
+                c.q.trusted_peer = c.trusted;
+                c.buf.erase(0, end + 4);
+                if (ok && c.q.content_length > 0) {
+                    if (c.q.content_length > HttpRequest::kMaxBody + kMaxSkip) {
+                        c.keep_alive = false;
+                        reply(204, true);  // too big to read through: no check
+                        break;
+                    }
+                    c.in_body = true;
+                    c.keep = c.q.mirror ? std::min(c.q.content_length, HttpRequest::kMaxBody) : 0;
+                    c.skip = c.q.content_length - c.keep;
+                    continue;
+                }
+                reply(ok ? answer(c.q) : 400, ok);
+                if (close_it) break;
             }
-            if (close_it || c.buf.size() > kMaxHead) gone.push_back(i);
+            if (close_it || (!c.in_body && c.buf.size() > kMaxHead)) gone.push_back(i);
         }
         for (auto it = gone.rbegin(); it != gone.rend(); ++it) {
             close(conns[*it].fd);

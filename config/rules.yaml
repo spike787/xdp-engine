@@ -171,6 +171,141 @@
   block_seconds: 600
   cooldown_seconds: 300
 
+# Server-side template and expression injection: Jinja2, Twig, Freemarker,
+# Velocity, ERB, Smarty, Spring SpEL, Struts OGNL, Java EL, and Java classes
+# from the Core Rule Set (http_checks.h). A bare probe like {{7*7}} scores 5.
+- name: HTTP_SSTI
+  type: threshold
+  match_type: http_ssti
+  sum: score
+  threshold: 10
+  window_seconds: 60
+  severity: critical
+  mitre: [T1190, T1059]
+  action: block
+  block_seconds: 600
+  cooldown_seconds: 300
+
+# XML external entities and XInclude: reading files or reaching internal
+# services through an XML parser. Seen in XML bodies by the inline check,
+# and in any value.
+- name: HTTP_XXE
+  type: threshold
+  match_type: http_xxe
+  sum: score
+  threshold: 10
+  window_seconds: 60
+  severity: critical
+  mitre: T1190
+  action: block
+  block_seconds: 600
+  cooldown_seconds: 300
+
+# MongoDB query operators where a value belongs: "password[$ne]=" logs in
+# without a password; {"$where": "sleep(5000)"} runs JavaScript.
+- name: HTTP_NOSQLI
+  type: threshold
+  match_type: http_nosqli
+  sum: score
+  threshold: 10
+  window_seconds: 60
+  severity: critical
+  mitre: T1190
+  action: block
+  block_seconds: 600
+  cooldown_seconds: 300
+
+# PHP code in a value ("<?php", system(), ${@print(...)}), or an upload
+# named to run as PHP (shell.php, shell.php.jpg; weak).
+- name: HTTP_PHP_INJECTION
+  type: threshold
+  match_type: http_php
+  sum: score
+  threshold: 10
+  window_seconds: 60
+  severity: critical
+  mitre: [T1190, T1059]
+  action: block
+  block_seconds: 600
+  cooldown_seconds: 300
+
+# Serialized objects that run code when read: Java, .NET, PHP, Python
+# pickle, YAML tags, Ruby Marshal, Fastjson and Json.NET type names. Strong
+# with a known gadget class inside; a bare Java or .NET object is weak (some
+# old frameworks keep their state that way).
+- name: HTTP_DESERIALIZATION
+  type: threshold
+  match_type: http_deserialization
+  sum: score
+  threshold: 10
+  window_seconds: 60
+  severity: critical
+  mitre: T1190
+  action: block
+  block_seconds: 600
+  cooldown_seconds: 300
+
+# Open redirects: a redirect parameter sending visitors to another site
+# with a URL-parser trick (/\evil.com, https://good@evil). A plain URL to
+# another site isn't counted: login services and share links do that.
+- name: HTTP_OPEN_REDIRECT
+  type: threshold
+  match_type: http_redirect
+  sum: score
+  threshold: 10
+  window_seconds: 60
+  severity: medium
+  mitre: T1190
+  action: block
+  block_seconds: 300
+  cooldown_seconds: 300
+
+# CR/LF followed by a header or a request line in the path, a query value
+# or a cookie (response splitting, request smuggling through a value), or
+# a Transfer-Encoding other than "chunked".
+- name: HTTP_SMUGGLING
+  type: threshold
+  match_type: http_smuggling
+  sum: score
+  threshold: 10
+  window_seconds: 60
+  severity: critical
+  mitre: T1190
+  action: block
+  block_seconds: 600
+  cooldown_seconds: 300
+
+# A path no site serves: .git/, .env, .aws/, .ssh/ (10, from one request)
+# or backups and config files like config.php.bak (5) - the Core Rule
+# Set's restricted-files list.
+- name: HTTP_SENSITIVE_FILE
+  type: threshold
+  match_type: http_sensitive_file
+  sum: score
+  threshold: 10
+  window_seconds: 60
+  severity: high
+  mitre: [T1190, T1083]
+  action: block
+  block_seconds: 600
+  cooldown_seconds: 300
+
+# The path of a web vulnerability exploited in the wild (CISA KEV, paths
+# from nuclei; config/data/exploit-paths.txt) answered with 4xx: a scanner
+# looking for software that isn't here. 5 each: two in a minute. A 2xx
+# means the software is here and the request may be its own user's.
+- name: HTTP_EXPLOIT_PROBE
+  type: threshold
+  match_type: http_exploit
+  sum: score
+  threshold: 10
+  window_seconds: 60
+  severity: high
+  mitre: [T1595.002, T1190]
+  action: block
+  block_seconds: 600
+  cooldown_seconds: 300
+
 # Requests from known scanning tools, by User-Agent. 10 in a minute: one
 # curl with a borrowed User-Agent isn't a scan. Put your own scanner's
 # address on the never-block list (--never-block).

@@ -65,6 +65,16 @@
   blocks its own host. Test from another machine.
 - `grep -r xdp-engine.conf /etc/nginx` should show the include in the
   server block that answers; `sudo xdp-engine nginx on` adds it.
+- An attack in a POST body reaches the app by design: bodies are checked
+  from a copy, and the address is blocked right after.
+
+**An attack in a cookie, header or body raises nothing**
+- The engine log may say `inline check: NAME isn't a web server account
+  the engine knows`. nginx's workers run as NAME; add `--inline-user NAME`
+  to `ENGINE_ARGS` in `/etc/xdp-engine/xdp-engine.env` and restart the
+  engine.
+- After an upgrade nginx keeps the old snippet (no body copy) until it is
+  reloaded: `sudo systemctl reload nginx`.
 
 **Nothing is being detected**
 - `sudo engine-cli inputs` shows each log the engine reads and whether it
