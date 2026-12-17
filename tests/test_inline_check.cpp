@@ -143,3 +143,12 @@ TEST(InlineCheck, AnswersOverTheSocket) {
     EXPECT_GE(server.allowed(), 4u);
     unlink(path.c_str());
 }
+
+TEST(InlineCheck, SELinuxContextWithAnotherType) {
+    EXPECT_EQ(inlinecheck::context_with_type("system_u:object_r:var_run_t:s0", "httpd_var_run_t"),
+              "system_u:object_r:httpd_var_run_t:s0");
+    EXPECT_EQ(inlinecheck::context_with_type(std::string("system_u:object_r:var_run_t:s0-s0:c0.c1023") + '\0',
+                                             "httpd_var_run_t"),
+              "system_u:object_r:httpd_var_run_t:s0-s0:c0.c1023");
+    EXPECT_EQ(inlinecheck::context_with_type("unlabeled", "httpd_var_run_t"), "");
+}

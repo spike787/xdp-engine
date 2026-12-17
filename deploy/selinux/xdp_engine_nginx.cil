@@ -1,0 +1,11 @@
+; SELinux policy module (CIL) for xdp-engine's inline check.
+;
+; nginx runs as httpd_t; the engine, started by systemd from /opt, as
+; unconfined_service_t. The engine labels its inline-check socket
+; httpd_var_run_t, which nginx may already write to. What the stock policy
+; doesn't allow is nginx connecting to an unconfined service's socket; this
+; one rule does.
+;
+; install.sh loads it when SELinux is on and nginx is installed
+; (semodule -i); uninstall.sh removes it (semodule -r xdp_engine_nginx).
+(allow httpd_t unconfined_service_t (unix_stream_socket (connectto)))

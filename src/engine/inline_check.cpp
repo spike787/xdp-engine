@@ -6,6 +6,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -93,6 +94,29 @@ std::string default_path(const std::string& control_socket) {
     std::string p = control_socket;
     if (p.size() > 5 && p.compare(p.size() - 5, 5, ".sock") == 0) p.resize(p.size() - 5);
     return p + "-inline.sock";
+}
+
+std::string context_with_type(const std::string& context, const std::string& type) {
+    std::string c = context;
+    while (!c.empty() && c.back() == '\0') c.pop_back();
+    const auto a = c.find(':');
+    const auto b = a == std::string::npos ? a : c.find(':', a + 1);
+    const auto t = b == std::string::npos ? b : c.find(':', b + 1);
+    if (t == std::string::npos) return "";
+    return c.substr(0, b + 1) + type + c.substr(t);
+}
+
+std::string label_for_nginx(const std::string& path) {
+    if (access("/sys/fs/selinux/enforce", F_OK) != 0) return "";
+    char buf[256]{};
+    const ssize_t n = getxattr(path.c_str(), "security.selinux", buf, sizeof buf - 1);
+    if (n <= 0) return std::string("SELinux: cannot read the socket's label: ") + std::strerror(errno);
+    const std::string want = context_with_type(std::string(buf, static_cast<std::size_t>(n)), "httpd_var_run_t");
+    if (want.empty()) return "SELinux: unexpected label " + std::string(buf);
+    if (setxattr(path.c_str(), "security.selinux", want.c_str(), want.size() + 1, 0) != 0) {
+        return "SELinux: cannot label the socket " + want + ": " + std::strerror(errno);
+    }
+    return "labelled httpd_var_run_t for nginx";
 }
 
 bool parse_question(const std::string& head, Question& q, bool& keep_alive) {
