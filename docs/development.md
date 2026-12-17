@@ -27,8 +27,16 @@ make
 
 This builds, into `build/`, the eBPF object (`xdp_prog.bpf.o`) and every
 C++20 program: `engine`, `engine-cli`, `local-api`, the two bouncers
-(`bouncer-xdp`, `bouncer-nft`), `replay-cli` and `bench_flood`. `make
-clean` removes `build/`.
+(`bouncer-xdp`, `bouncer-nft`), `replay-cli` and `bench_flood`. The XDP
+program is built into `bouncer-xdp`, so the `.o` file isn't needed to run
+it. `make clean` removes `build/`.
+
+libbpf: `make` uses the system's when it is 1.0 or newer (Fedora,
+Ubuntu 24.04, Debian 12), and otherwise builds the copy pinned in
+`third_party/libbpf` (a git submodule, fetched on first use) and links it
+in. `make LIBBPF=bundled` always uses the copy, so the programs don't
+depend on the installed libbpf (release builds do this). See
+[ADR-0018](adr/0018-portable-build.md).
 
 `make` uses every CPU core, and compiles each source file once into
 `build/obj/`. After an edit, only the changed files (and the files that
@@ -37,8 +45,11 @@ takes seconds. Optional: install `ccache` (`sudo dnf install ccache` /
 `sudo apt install ccache`), and even a build after `make clean` reuses
 everything that didn't change.
 
-Requirements to run: Linux 5.12+ (the XDP program uses BPF atomic
-instructions from that release); kernel BTF is not needed. Root for setup
+Requirements to run: Linux 5.12 or newer (the XDP program uses BPF atomic
+instructions from that release); kernel BTF is not needed. `sudo
+./build/bouncer-xdp check` says whether this kernel can run the program.
+CI runs the program on 5.15, 6.1, 6.6, 6.12, 6.18 and 7.0, and checks that
+5.10 is refused with an explanation. Root for setup
 only: loading XDP and editing nftables need it, and every program drops
 what it doesn't need after that.
 
@@ -51,6 +62,7 @@ Each pull request runs all of these on GitHub.
 | `make test` | Unit tests (no root or kernel features needed; as root they also test switching users) |
 | `make test-asan`, `make test-tsan` | The unit tests built with sanitizers: memory errors and undefined behaviour, then data races |
 | `make xdp-prog-test` then `sudo ./build/xdp-prog-test` | The XDP program itself, with test packets run through it in the kernel |
+| `tools/kernel_check.sh` (CI job `kernels`) | The same program and tests on other kernels, each booted in a VM with virtme-ng: 5.15 to 7.0 must pass, 5.10 must be refused with an explanation. Locally: `vng -r v6.1 --user root -- tools/kernel_check.sh ok` |
 | `sudo tools/bench.sh` | Drop cost against iptables and nftables, and block latency ([benchmarks](benchmarks.md)); not run on GitHub |
 | `sudo tools/compare.py` | The same SSH attacks against xdp-engine, fail2ban and CrowdSec: time to block, CPU and memory on a heavy log ([benchmarks](benchmarks.md#against-fail2ban-and-crowdsec)); on GitHub by the Compare workflow |
 | `make fuzz` | Fuzzers for the log parsers ([detection](detection.md)); CI also runs the log fuzzer from long seeds (to 300 KB) at full length |
@@ -71,6 +83,7 @@ Each pull request runs all of these on GitHub.
 | `src/api/`, `src/bouncers/`, `src/cli/` | `local-api`; `bouncer-xdp` and `bouncer-nft`; `engine-cli` |
 | `config/` | the default detection settings: `rules.yaml`, `playbooks.yaml`, `parsers/` |
 | `build/` | everything `make` produces (not in git) |
+| `third_party/` | libinjection (vendored), libbpf (pinned submodule) |
 | `deploy/` | systemd units and the settings template used by `install.sh` |
 | `dashboard/` | the web dashboard (HTML, CSS, JavaScript; local-api serves it) |
 | `tests/`, `fuzz/` | unit and end-to-end tests, fuzzing corpora |

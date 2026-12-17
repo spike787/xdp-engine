@@ -23,6 +23,10 @@ claim.
 - **Rule testing:** every rule has samples it must and must not catch,
   checked in CI; catch rates and false alarms on public data
   ([accuracy](docs/accuracy.md)).
+- **One build for every kernel from 5.12:** the XDP program is built into
+  bouncer-xdp, libbpf is pinned, `bouncer-xdp check` explains a kernel
+  that is too old, and CI runs the program on 5.15 to 7.0
+  ([ADR-0018](docs/adr/0018-portable-build.md)).
 - **Input health checks:** a log that goes missing, can't be read, stops
   being read or changes format shows in `engine-cli inputs`, `/healthz`
   and the dashboard, and is sent to the webhook.
@@ -30,7 +34,6 @@ claim.
 ## Next, in order
 
 ### B. Easy to try
-4. Portable build (CO-RE): one binary for many kernels.
 5. `xdp-engine setup`: detects services, switches on their rule packs,
    adds the nginx line, starts in detect mode.
 6. Packages and signed releases: RPM (Fedora COPR), deb, one-command

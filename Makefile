@@ -26,10 +26,29 @@ CCACHE := $(shell command -v ccache 2>/dev/null)
 #   src/api/      local-api and the dashboard's data
 #   src/bouncers/ bouncer-xdp, bouncer-nft
 #   src/cli/      engine-cli
+
+# libbpf: the system's if it is 1.0 or newer, else the pinned copy in
+# third_party/libbpf (a git submodule), built here and linked statically.
+# `make LIBBPF=bundled` picks the copy anyway: the programs then don't
+# depend on the distribution's libbpf (release builds do this).
+LIBBPF ?= $(if $(shell pkg-config --atleast-version=1.0 libbpf 2>/dev/null && echo y),system,bundled)
+ifeq ($(LIBBPF),bundled)
+LIBBPF_DIR := $(B)/libbpf
+LIBBPF_A := $(LIBBPF_DIR)/lib/libbpf.a
+LIBBPF_CFLAGS := -I$(LIBBPF_DIR)/include
+LIBBPF_LIBS := $(LIBBPF_A) -lelf -lz
+else ifeq ($(LIBBPF),system)
+LIBBPF_A :=
+LIBBPF_CFLAGS :=
+LIBBPF_LIBS := -lbpf -lelf -lz
+else
+$(error LIBBPF must be "system" or "bundled", not "$(LIBBPF)")
+endif
+
 INCLUDES := -I. -Isrc/common -Isrc/engine -Isrc/bouncers -Isrc/api
 HTTPLIB_CFLAGS := $(shell pkg-config --cflags cpp-httplib 2>/dev/null)
 HTTPLIB_LIBS := $(shell pkg-config --libs cpp-httplib 2>/dev/null)
-CXXFLAGS := -std=c++20 -O2 -Wall -Wextra -pthread $(INCLUDES) $(HTTPLIB_CFLAGS)
+CXXFLAGS := -std=c++20 -O2 -Wall -Wextra -pthread $(INCLUDES) $(LIBBPF_CFLAGS) $(HTTPLIB_CFLAGS)
 DEPFLAGS := -MMD -MP
 
 # Ubuntu keeps architecture-specific headers (asm/types.h) in a multiarch directory.
@@ -39,7 +58,7 @@ ARCH_INC := $(firstword $(wildcard /usr/include/$(shell uname -m)-linux-gnu))
 # calls), -g emits debug info from which BTF is generated, -target bpf
 # selects the BPF backend.
 # -mcpu=v3: atomic fetch-add, exchange and compare-and-swap (kernel 5.12+)
-BPF_CFLAGS := -g -O2 -Wall -target bpf -mcpu=v3 -Isrc/common
+BPF_CFLAGS := -g -O2 -Wall -target bpf -mcpu=v3 -Isrc/common $(LIBBPF_CFLAGS)
 ifneq ($(ARCH_INC),)
 BPF_CFLAGS += -I$(ARCH_INC)
 endif
@@ -58,7 +77,7 @@ ENGINE_LIB_SRC := src/engine/rule_engine.cpp src/engine/playbook_runner.cpp \
                   src/engine/kernel_events.cpp src/engine/commands.cpp src/engine/control.cpp \
                   src/engine/check_config.cpp src/engine/conn_reset.cpp \
                   src/engine/inline_check.cpp
-ENGINE_LIBS := -lbpf -lelf -lz -lyaml-cpp -lsqlite3 -lcurl -lcrypto $(DETECT_LIBS)
+ENGINE_LIBS := $(LIBBPF_LIBS) -lyaml-cpp -lsqlite3 -lcurl -lcrypto $(DETECT_LIBS)
 
 TEST_SRC := $(wildcard tests/test_*.cpp)
 TEST_BUILD_SRC := $(TEST_SRC) $(ENGINE_LIB_SRC) src/api/dashboard_api.cpp
@@ -72,8 +91,8 @@ OT := $(B)/obj-tsan
 objs = $(patsubst %.cpp,$(1)/%.o,$(2))
 
 ASAN_FLAGS := -fsanitize=address,undefined -g -O1
-ASAN_CXXFLAGS := -std=c++20 $(ASAN_FLAGS) -fno-sanitize-recover=undefined -Wall -Wextra -pthread $(INCLUDES) $(HTTPLIB_CFLAGS)
-TSAN_CXXFLAGS := -std=c++20 -fsanitize=thread -g -O1 -Wall -Wextra -pthread $(INCLUDES) $(HTTPLIB_CFLAGS)
+ASAN_CXXFLAGS := -std=c++20 $(ASAN_FLAGS) -fno-sanitize-recover=undefined -Wall -Wextra -pthread $(INCLUDES) $(LIBBPF_CFLAGS) $(HTTPLIB_CFLAGS)
+TSAN_CXXFLAGS := -std=c++20 -fsanitize=thread -g -O1 -Wall -Wextra -pthread $(INCLUDES) $(LIBBPF_CFLAGS) $(HTTPLIB_CFLAGS)
 
 PROGRAMS := $(B)/xdp_prog.bpf.o $(B)/engine $(B)/engine-cli $(B)/local-api \
             $(B)/bouncer-xdp $(B)/bouncer-nft $(B)/bench_flood $(B)/replay-cli
@@ -88,13 +107,13 @@ $(B):
 	mkdir -p $(B)
 
 # --- Compiling ------------------------------------------------------------
-$(O)/%.o: %.cpp
+$(O)/%.o: %.cpp | $(LIBBPF_A)
 	@mkdir -p $(@D)
 	$(CCACHE) $(CXX) $(CXXFLAGS) $(DEPFLAGS) $(EXTRA_DEFS) -c $< -o $@
-$(OA)/%.o: %.cpp
+$(OA)/%.o: %.cpp | $(LIBBPF_A)
 	@mkdir -p $(@D)
 	$(CCACHE) $(CXX) $(ASAN_CXXFLAGS) $(DEPFLAGS) $(EXTRA_DEFS) -c $< -o $@
-$(OT)/%.o: %.cpp
+$(OT)/%.o: %.cpp | $(LIBBPF_A)
 	@mkdir -p $(@D)
 	$(CCACHE) $(CXX) $(TSAN_CXXFLAGS) $(DEPFLAGS) $(EXTRA_DEFS) -c $< -o $@
 $(O)/%.o: %.c
@@ -107,10 +126,26 @@ $(O)/tests/%.o $(OA)/tests/%.o $(OT)/tests/%.o: EXTRA_DEFS := $(TEST_DEFS)
 $(LIBINJ): $(patsubst %.c,$(O)/%.o,$(LIBINJ_SRC)) | $(B)
 	ar rcs $@ $^
 
-# The XDP program: C -> BPF bytecode in an ELF object. bouncer-xdp loads it
-# from its own folder.
-$(B)/xdp_prog.bpf.o: bpf/xdp_prog.bpf.c src/common/common.h | $(B)
+# The pinned libbpf, built as a static library with its headers
+# (LIBBPF=bundled). The submodule is fetched on first use.
+$(B)/libbpf/lib/libbpf.a:
+	@test -f third_party/libbpf/src/Makefile || git submodule update --init third_party/libbpf
+	$(MAKE) -C third_party/libbpf/src BUILD_STATIC_ONLY=1 OBJDIR=$(CURDIR)/$(B)/libbpf/obj \
+		DESTDIR=$(CURDIR)/$(B)/libbpf PREFIX= LIBSUBDIR=lib install
+
+# The XDP program: C -> BPF bytecode in an ELF object. It only reads
+# packet headers, whose layout every kernel shares, so it needs no CO-RE
+# relocations; the same object loads on any kernel with the BPF features
+# it uses (bpf_support.h checks them).
+$(B)/xdp_prog.bpf.o: bpf/xdp_prog.bpf.c src/common/common.h | $(B) $(LIBBPF_A)
 	$(CLANG) $(BPF_CFLAGS) -c $< -o $@
+
+# The same object inside the programs that load it (bpf_program.h), so
+# bouncer-xdp is one file and can't meet a mismatched .o.
+$(O)/xdp_prog_embed.o: $(B)/xdp_prog.bpf.o
+	@mkdir -p $(@D)
+	printf '\t.section .rodata\n\t.balign 8\n\t.globl xdp_prog_bpf_start\nxdp_prog_bpf_start:\n\t.incbin "%s"\n\t.globl xdp_prog_bpf_end\nxdp_prog_bpf_end:\n\t.section .note.GNU-stack,"",@progbits\n' \
+		'$(CURDIR)/$<' | $(CC) -x assembler -c - -o $@
 
 # --- Programs ---------------------------------------------------------------
 $(B)/engine: $(call objs,$(O),src/engine/main.cpp $(ENGINE_LIB_SRC)) $(LIBINJ)
@@ -126,8 +161,8 @@ $(B)/local-api: $(call objs,$(O),src/api/local_api.cpp src/api/dashboard_api.cpp
 
 # bouncer-xdp (ADR-0002): loads and attaches the XDP program and keeps the
 # kernel block list in step with Local API.
-$(B)/bouncer-xdp: $(O)/src/bouncers/bouncer_xdp.o
-	$(CXX) $(CXXFLAGS) $^ -o $@ -lbpf -lelf -lz -lcurl
+$(B)/bouncer-xdp: $(O)/src/bouncers/bouncer_xdp.o $(O)/xdp_prog_embed.o
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LIBBPF_LIBS) -lcurl
 
 # bouncer-nft (ADR-0004): the same job with nftables; runs the nft binary.
 $(B)/bouncer-nft: $(O)/src/bouncers/bouncer_nft.o
@@ -202,8 +237,8 @@ demo-stop:
 	./tools/demo.sh stop
 
 xdp-prog-test: $(B)/xdp-prog-test
-$(B)/xdp-prog-test: $(O)/tools/xdp_prog_test.o $(B)/xdp_prog.bpf.o
-	$(CXX) $(CXXFLAGS) $(filter %.o,$<) -o $@ -lbpf -lelf -lz
+$(B)/xdp-prog-test: $(O)/tools/xdp_prog_test.o $(O)/xdp_prog_embed.o
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LIBBPF_LIBS)
 
 clean:
 	rm -rf $(B)
