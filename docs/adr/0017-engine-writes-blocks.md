@@ -46,8 +46,10 @@ unacceptable"). It is now: the project is meant to block in milliseconds.
 ## Consequences
 
 - From the decision to dropped packets: no measurable gap (under 1 ms;
-  the benchmark times it to about 1 ms). What is left is the time to the
-  decision, mostly the engine's 200 ms log poll, which is the next change.
+  the benchmark times it to about 1 ms). What was left was the time to the
+  decision, mostly the engine's 200 ms log poll; the engine now reads the
+  log the moment it changes (inotify), and the whole path takes about
+  0.7 ms ([benchmarks](../benchmarks.md)).
 - Enforcement still survives the engine stopping: entries live in the
   pinned map, and the bouncer keeps expiring and reconciling them.
 - `bouncer-nft` and engines on other hosts work as before, through the

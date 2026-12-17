@@ -51,6 +51,7 @@
 #include "lapi_client.h"
 #include "kernel_time.h"
 #include "map_sizes.h"
+#include "sd_notify.h"
 
 namespace {
 
@@ -353,6 +354,7 @@ int main(int argc, char** argv) {
 
     int blocked_fd = -1;
     struct bpf_object* obj = nullptr;
+    const sdnotify::Notifier systemd;  // opened as root; "ready" once attached
 
     const bool attached = already_attached();
     if (attached) {
@@ -501,6 +503,7 @@ int main(int argc, char** argv) {
         std::cerr << "[bouncer-xdp] warning: system call filter not installed: " << e << "\n";
     }
 
+    systemd.send("READY=1");
     LapiClient lapi{lapi_url, lapi_token, tls};
     std::mt19937 rng{std::random_device{}()};
     std::cout << "[bouncer-xdp] polling " << lapi_url << "/decisions about every "

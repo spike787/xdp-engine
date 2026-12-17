@@ -5,7 +5,9 @@
 #include <unistd.h>
 #include <chrono>
 #include <filesystem>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <fstream>
 #include <thread>
 #include <vector>
@@ -215,4 +217,99 @@ TEST(JournalTailer, FollowsJournalctlAndResumesFromSavedCursor) {
     EXPECT_NE(l1.find("_COMM=sshd"), std::string::npos) << l1;
     EXPECT_NE(l1.find("_UID=0"), std::string::npos) << l1;
     EXPECT_NE(l2.find("--after-cursor=c1"), std::string::npos) << l2;    // restart: resume
+}
+
+// ---- run(): woken by the kernel, not a timer ----
+
+namespace {
+// Lines from a running tailer, with when each arrived.
+struct LiveTail {
+    std::mutex m;
+    std::vector<std::string> lines;
+    std::vector<std::chrono::steady_clock::time_point> at;
+    std::unique_ptr<LogTailer> tailer;
+    std::jthread th;
+
+    LiveTail(const std::string& path, const std::string& state) {
+        tailer = std::make_unique<LogTailer>(path, [this](const std::string& l) {
+            std::lock_guard<std::mutex> g(m);
+            lines.push_back(l);
+            at.push_back(std::chrono::steady_clock::now());
+        }, state);
+        th = std::jthread([this](std::stop_token st) { tailer->run(st); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));  // watching by now
+    }
+    // Waits up to `ms` for `n` lines; the time from `t0` to the n-th.
+    std::optional<std::chrono::milliseconds> wait_for(std::size_t n, std::chrono::steady_clock::time_point t0,
+                                                      int ms = 3000) {
+        for (int i = 0; i < ms; i++) {
+            {
+                std::lock_guard<std::mutex> g(m);
+                if (lines.size() >= n)
+                    return std::chrono::duration_cast<std::chrono::milliseconds>(at[n - 1] - t0);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return std::nullopt;
+    }
+};
+// Far under the 1 s fallback check (and the old 200 ms poll): only inotify
+// gets a line there this fast.
+constexpr auto kPrompt = std::chrono::milliseconds(50);
+}  // namespace
+
+TEST(TailerLive, ALineIsReadAsSoonAsItIsWritten) {
+    TmpDir t;
+    append(t.log(), "old\n");
+    LiveTail live(t.log(), t.state());
+    for (int i = 1; i <= 3; i++) {
+        const auto t0 = std::chrono::steady_clock::now();
+        append(t.log(), "line " + std::to_string(i) + "\n");
+        auto took = live.wait_for(static_cast<std::size_t>(i), t0);
+        ASSERT_TRUE(took) << "line " << i << " never arrived";
+        EXPECT_LT(*took, kPrompt) << "line " << i;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    std::lock_guard<std::mutex> g(live.m);
+    EXPECT_EQ(live.lines, (std::vector<std::string>{"line 1", "line 2", "line 3"}));
+}
+
+TEST(TailerLive, FollowsRotationAndAFileCreatedLater) {
+    TmpDir t;
+    LiveTail live(t.log(), t.state());  // no file yet
+    append(t.log(), "");
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    auto t0 = std::chrono::steady_clock::now();
+    append(t.log(), "first\n");
+    auto took = live.wait_for(1, t0);
+    ASSERT_TRUE(took);
+    EXPECT_LT(*took, kPrompt);
+
+    // logrotate: rename, create. The writer only reopens later, and keeps
+    // writing to the old file until then; both files are read.
+    fs::rename(t.log(), t.log() + ".1");
+    append(t.log(), "");
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    t0 = std::chrono::steady_clock::now();
+    append(t.log() + ".1", "late in the old file\n");
+    took = live.wait_for(2, t0);
+    ASSERT_TRUE(took);
+    EXPECT_LT(*took, kPrompt);
+    t0 = std::chrono::steady_clock::now();
+    append(t.log(), "in the new file\n");
+    took = live.wait_for(3, t0);
+    ASSERT_TRUE(took);
+    EXPECT_LT(*took, kPrompt);
+    std::lock_guard<std::mutex> g(live.m);
+    EXPECT_EQ(live.lines, (std::vector<std::string>{"first", "late in the old file", "in the new file"}));
+}
+
+TEST(TailerLive, StopsPromptly) {
+    TmpDir t;
+    append(t.log(), "x\n");
+    auto live = std::make_unique<LiveTail>(t.log(), t.state());
+    const auto t0 = std::chrono::steady_clock::now();
+    live->th.request_stop();
+    live->th.join();
+    EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::milliseconds(100));
 }

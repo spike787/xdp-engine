@@ -9,7 +9,7 @@ Wants=network-online.target xdp-engine-api.service
 Conflicts=xdp-engine-nft.service
 
 [Service]
-Type=simple
+Type=notify
 EnvironmentFile=/etc/xdp-engine/xdp-engine.env
 WorkingDirectory=/opt/xdp-engine
 ExecStart=/opt/xdp-engine/bouncer-xdp ${IFACE} --user xdp-engine-bouncer $BOUNCER_ARGS

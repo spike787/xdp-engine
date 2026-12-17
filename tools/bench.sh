@@ -19,9 +19,12 @@
 #      the log until the attacker's next connection fails: engine, local-api
 #      and bouncer-xdp. The engine writes the block into the kernel itself;
 #      the bouncer's 2-second poll is only the fallback. The attacker tries
-#      to connect every millisecond, so the drop is timed to about 1 ms.
+#      to connect every 0.3 ms or so, so the drop is timed to about 0.3 ms;
+#      the decision comes from its own timestamp, in whole milliseconds.
 #
 #   make && make xdp-prog-test && sudo tools/bench.sh [SECONDS_PER_RUN] [LATENCY_RUNS]
+#
+# SECONDS_PER_RUN 0 skips (0) and (1) and measures block latency only.
 #
 # On a veth pair every packet starts as a socket buffer, and XDP has to
 # convert it first, so (1) shows XDP costing about what nftables does: it
@@ -53,6 +56,7 @@ done
 for f in engine local-api bouncer-xdp bouncer-nft bench_flood xdp-prog-test; do
     [[ -x build/$f ]] || { echo "build/$f is missing: run make" >&2; exit 1; }
 done
+mountpoint -q /sys/fs/bpf || mount -t bpf bpf /sys/fs/bpf
 [[ ! -e /sys/fs/bpf/xdp_engine/link_xdp_firewall ]] || { echo "an XDP program is pinned (installed services?); stop them first" >&2; exit 1; }
 
 RX_CPU=$((NCPU - 1))
@@ -154,6 +158,7 @@ wait_enforced() {  # LOG N: the bouncer has written N "blocking" lines
     return 1
 }
 
+if [[ $SECS != 0 ]]; then
 {
 echo "The XDP program alone, average over a million runs:"
 echo
@@ -202,6 +207,7 @@ EOF
     ./build/bouncer-xdp cleanup "$H" >/dev/null 2>&1
 done
 } | tee "$WORK/drop.md"
+fi
 
 # ---- block latency ----
 echo
@@ -226,9 +232,6 @@ for k in $(seq 1 "$RUNS"); do
     ip netns exec "$NS" python3 - "$HOST_IP" "$PROBE_PORT" "10.77.$k.2" "$WORK/auth.log" "$WORK/db/engine.db" <<'EOF'
 import socket, sqlite3, sys, time
 host, port, src, log, dbpath = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
-db = sqlite3.connect(f"file:{dbpath}?mode=ro", uri=True)
-def decided():
-    return db.execute("SELECT COUNT(*) FROM decisions WHERE ip = ? AND action = 'block'", (src,)).fetchone()[0] > 0
 def connects():
     try:
         socket.create_connection((host, port), timeout=0.2, source_address=(src, 0)).close()
@@ -242,24 +245,26 @@ with open(log, "a") as f:
         f.write(f"{stamp} bench sshd[42]: Failed password for root from {src} port {50000 + i} ssh2\n")
     f.flush()
     time.sleep(0.2)
-    t0 = time.monotonic()
     f.write(f"{stamp} bench sshd[42]: Failed password for root from {src} port 50007 ssh2\n")
+    w0, t0 = time.time(), time.monotonic()
     f.flush()
-# Each attempt answers in well under a millisecond until the block; the
-# first refused attempt started at most one loop after the drop began.
-t_decided = None
+# Nothing but connection attempts until the block: each answers in well
+# under a millisecond, so the first refused one started at most one loop
+# (about 0.3 ms) after the drop began.
 while True:
     t_try = time.monotonic() - t0
     if not connects():
         break
-    if t_decided is None and decided():
-        t_decided = time.monotonic() - t0
     if t_try > 10:
         print("timeout timeout")
         sys.exit()
-    time.sleep(0.001)
+    time.sleep(0.0002)
 t_blocked = t_try
-print(f"{t_decided if t_decided is not None else t_blocked:.4f} {t_blocked:.4f}")
+# The decision's own timestamp (whole milliseconds) against the write.
+db = sqlite3.connect(f"file:{dbpath}?mode=ro", uri=True)
+row = db.execute("SELECT MIN(ts_ms) FROM decisions WHERE ip = ? AND action = 'block'", (src,)).fetchone()
+t_decided = max(0.0, row[0] / 1000 - w0) if row and row[0] else t_blocked
+print(f"{t_decided:.5f} {t_blocked:.5f}")
 EOF
 done | tee "$WORK/latency.txt"
 python3 - "$WORK/latency.txt" <<'EOF'
@@ -267,11 +272,15 @@ import statistics, sys
 rows = [l.split() for l in open(sys.argv[1]) if l.strip() and "timeout" not in l]
 lost = sum(1 for l in open(sys.argv[1]) if "timeout" in l)
 print("\n| From the 8th failed login to | Min | Median | Max |\n|---|---|---|---|")
-def fmt(x):
+def fmt(x, whole_ms=False):
+    if whole_ms and x < 0.001:
+        return "under 1 ms"
+    if x < 0.01 and not whole_ms:
+        return f"{x * 1000:.1f} ms"
     return f"{x * 1000:.0f} ms" if x < 1 else f"{x:.2f} s"
 for i, what in ((0, "the block decision (engine)"), (1, "packets dropped")):
     v = sorted(float(r[i]) for r in rows)
     if v:
-        print(f"| {what} | {fmt(v[0])} | {fmt(statistics.median(v))} | {fmt(v[-1])} |")
+        print(f"| {what} | {fmt(v[0], i == 0)} | {fmt(statistics.median(v), i == 0)} | {fmt(v[-1], i == 0)} |")
 print(f"\n{len(rows)} runs" + (f", {lost} never blocked within 10 s" if lost else ""))
 EOF
