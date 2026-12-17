@@ -70,6 +70,14 @@ int open_socket(const std::string& path, std::string& err);
 // demo) gets its own.
 std::string default_path(const std::string& control_socket);
 
+// With SELinux on, labels the socket httpd_var_run_t so nginx (httpd_t) may
+// write to it; deploy/selinux/ allows the connection itself. Returns what
+// it did, "" when SELinux is off. Root, before the engine switches user.
+std::string label_for_nginx(const std::string& path);
+
+// "user:role:type:level" with the type replaced; "" if it isn't one.
+std::string context_with_type(const std::string& context, const std::string& type);
+
 // One HTTP request head from nginx, already split.
 struct Question {
     std::string method = "GET";

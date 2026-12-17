@@ -53,6 +53,10 @@ echo "Removing programs..."
 rm -rf "$PREFIX"
 [[ -L /usr/local/bin/engine-cli ]] && rm -f /usr/local/bin/engine-cli
 rm -f /run/xdp_engine.sock /run/xdp_engine-inline.sock
+if command -v semodule >/dev/null 2>&1 && semodule -l 2>/dev/null | grep -qx xdp_engine_nginx; then
+    echo "Removing SELinux module xdp_engine_nginx..."
+    semodule -r xdp_engine_nginx || true
+fi
 # nginx keeps working until its next reload, which fails on the missing file.
 if included=$(grep -rls "$PREFIX/nginx/xdp-engine.conf" /etc/nginx 2>/dev/null) && [[ -n $included ]]; then
     echo "WARNING: nginx still includes $PREFIX/nginx/xdp-engine.conf, which is gone. Remove that line from:"

@@ -394,9 +394,15 @@ and the engine answers *pass* or *refuse*.
 - The engine log says what it refused, at most 20 lines a second; the
   metrics count `inline_allowed`, `inline_refused`, `inline_would_refuse`
   and `inline_decide_microseconds`.
-- Only nginx has a snippet so far. With SELinux enforcing, check nginx's
-  error log for `Permission denied` on the socket: then the policy stops
-  nginx from connecting, and requests pass unchecked.
+- **SELinux (Fedora, RHEL):** the stock policy doesn't let nginx connect
+  to the engine. The engine labels its socket `httpd_var_run_t`, and
+  `install.sh` loads a one-rule policy module that lets nginx connect
+  ([deploy/selinux/xdp_engine_nginx.cil](../deploy/selinux/xdp_engine_nginx.cil));
+  `uninstall.sh` removes it. If nginx's error log shows `Permission
+  denied` on the socket, requests are passing unchecked:
+  `sudo ausearch -m avc -ts recent | grep xdp_engine` shows what SELinux
+  refused.
+- Only nginx has a snippet so far.
 
 ## Web logs behind a proxy, and JSON logs
 

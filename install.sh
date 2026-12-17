@@ -85,6 +85,23 @@ install -m 0644 -o root -g root build/xdp_prog.bpf.o "$PREFIX/"
 # The nginx snippet for the inline check (deploy/nginx/xdp-engine.conf).
 install -d -m 0755 -o root -g root "$PREFIX/nginx"
 install -m 0644 -o root -g root deploy/nginx/xdp-engine.conf "$PREFIX/nginx/"
+# With SELinux on, nginx may not connect to the engine's socket: one policy
+# rule allows it (deploy/selinux/). Loaded once; semodule takes a while.
+SELINUX_NOTE=""
+if command -v nginx >/dev/null 2>&1 || [[ -x /usr/sbin/nginx ]]; then
+    if command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled && command -v semodule >/dev/null 2>&1; then
+        if semodule -l 2>/dev/null | grep -qx xdp_engine_nginx; then
+            SELINUX_NOTE="SELinux:  nginx may connect to the engine (policy module xdp_engine_nginx)"
+        else
+            echo "Loading SELinux module xdp_engine_nginx (lets nginx ask the engine; takes a moment)..."
+            if semodule -i deploy/selinux/xdp_engine_nginx.cil; then
+                SELINUX_NOTE="SELinux:  loaded module xdp_engine_nginx, so nginx may connect to the engine"
+            else
+                SELINUX_NOTE="SELinux:  could not load deploy/selinux/xdp_engine_nginx.cil; nginx's requests will pass unchecked"
+            fi
+        fi
+    fi
+fi
 # The web dashboard, served by local-api at /ui/.
 rm -rf "$PREFIX/dashboard"
 install -d -m 0755 -o root -g root "$PREFIX/dashboard"
@@ -203,6 +220,7 @@ if command -v nginx >/dev/null 2>&1 || [[ -x /usr/sbin/nginx ]]; then
         echo "          block, then sudo systemctl reload nginx:"
         echo "          include $PREFIX/nginx/xdp-engine.conf;"
     fi
+    if [[ -n $SELINUX_NOTE ]]; then echo "$SELINUX_NOTE"; fi
 fi
 if systemctl is-active --quiet xdp-engine; then
     echo "The services are running; restart them to use what was just installed:"

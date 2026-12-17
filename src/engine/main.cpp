@@ -286,7 +286,11 @@ int run_engine(const Options& o) {
             std::string err;
             inline_fd = inlinecheck::open_socket(path, err);
             if (inline_fd < 0) log_warn("inline check unavailable, nginx can't ask before passing requests on: " + err);
-            else diag << "Inline:    " << path << " (nginx auth_request; see deploy/nginx/)\n";
+            else {
+                const std::string selinux = inlinecheck::label_for_nginx(path);
+                diag << "Inline:    " << path << " (nginx auth_request; see deploy/nginx/)"
+                     << (selinux.empty() ? "" : "; " + selinux) << "\n";
+            }
         }
 
         if (!drop_privileges(o, pre)) return 1;
