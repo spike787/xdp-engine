@@ -52,6 +52,7 @@ Each pull request runs all of these on GitHub.
 | `make test-asan`, `make test-tsan` | The unit tests built with sanitizers: memory errors and undefined behaviour, then data races |
 | `make xdp-prog-test` then `sudo ./build/xdp-prog-test` | The XDP program itself, with test packets run through it in the kernel |
 | `sudo tools/bench.sh` | Drop cost against iptables and nftables, and block latency ([benchmarks](benchmarks.md)); not run on GitHub |
+| `sudo tools/compare.py` | The same SSH attacks against xdp-engine, fail2ban and CrowdSec: time to block, CPU and memory on a heavy log ([benchmarks](benchmarks.md#against-fail2ban-and-crowdsec)); on GitHub by the Compare workflow |
 | `make fuzz` | Fuzzers for the log parsers ([detection](detection.md)); CI also runs the log fuzzer from long seeds (to 300 KB) at full length |
 | `sudo tests/integration/real_services.sh` | Real nginx and OpenSSH (`apt install nginx-light openssh-server sshpass`): 48 web attacks through nginx must reach 95% detection and 51 ordinary requests (`tests/corpus/`) none; an injection at the end of a 20 KB line is caught; SSH guessing is blocked, a user with typos isn't, a login after many failures alerts; the engine runs with no capabilities and refuses ordinary users |
 | `sudo tests/integration/services.sh` | CI machines only (installs, then purges): the installed services under a real systemd, on a veth pair: they start as their own users, block a brute force, reload, recreate their pins, and uninstall cleanly |
