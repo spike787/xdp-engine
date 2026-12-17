@@ -484,11 +484,14 @@ status() {
     done
     if systemctl is-active --quiet xdp-engine 2>/dev/null; then
         local cli=$XE_PREFIX/engine-cli
-        "$cli" mode 2>/dev/null || true
-        # A log input shows "none yet" until its first line; give the
-        # readers a moment after a start.
-        sleep 1
-        "$cli" inputs 2>/dev/null | sed 's/^/input: /' || true
+        if "$cli" mode 2>/dev/null; then
+            # A log input shows "none yet" until its first line; give the
+            # readers a moment after a start.
+            sleep 1
+            "$cli" inputs 2>/dev/null | sed 's/^/input: /' || true
+        else
+            say "mode and logs: run with sudo, or log out and back in if you were just added to group xdp-engine"
+        fi
     fi
     local port
     port=$(env_get "$ENV_FILE" LOCAL_API_PORT 2>/dev/null || true)
