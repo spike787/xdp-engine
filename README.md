@@ -159,6 +159,7 @@ can also run on another host. More: [architecture](docs/ARCHITECTURE.md),
 - [Enforcement](docs/enforcement.md): bouncer-xdp, bouncer-nft, privileges, services
 - [Local API](docs/local-api.md): decisions, evidence export, Prometheus metrics
 - [Benchmarks](docs/benchmarks.md): drop cost against iptables and nftables, block latency
+- [Roadmap](ROADMAP.md): what is done and what comes next
 - [Testing](docs/testing.md), [attack testbench](docs/testbench.md), [multi-host lab](docs/multihost-lab.md)
 - [Development](docs/development.md): building, tests, repository layout
 - [Troubleshooting](docs/troubleshooting.md)
