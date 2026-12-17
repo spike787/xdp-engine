@@ -327,8 +327,15 @@ int Server::answer(const Question& q) {
         }
     }
     if (status == 403 && !enforce_.load()) {
-        would_deny_.fetch_add(1, std::memory_order_relaxed);
-        log_denial("would refuse " + (client ? *client : std::string("?")) + " " + q.method + " " +
+        // Allowed through, so nginx may ask again after an internal
+        // redirect (/ to /index.html): say it once per request.
+        bool first;
+        {
+            std::lock_guard<std::mutex> lock(seen_mutex_);
+            first = seen_would_refuse_.first(q.request_id);
+        }
+        if (first) would_deny_.fetch_add(1, std::memory_order_relaxed);
+        if (first) log_denial("would refuse " + (client ? *client : std::string("?")) + " " + q.method + " " +
                    q.target.substr(0, 100) + " (" + why + "; detect mode)");
         status = 204;
     } else if (status == 403) {

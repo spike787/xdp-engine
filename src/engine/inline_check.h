@@ -166,7 +166,7 @@ private:
         bool first(const std::string& id);  // true the first time
     };
     std::mutex seen_mutex_;
-    Seen seen_check_, seen_mirror_;
+    Seen seen_check_, seen_mirror_, seen_would_refuse_;
     std::atomic<std::uint64_t> allowed_{0}, denied_{0}, would_deny_{0}, decide_ns_{0}, bodies_{0};
     std::mutex log_mutex_;
     std::int64_t log_second_ = 0;
