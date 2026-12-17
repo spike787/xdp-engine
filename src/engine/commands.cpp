@@ -47,7 +47,7 @@ CommandHandler::Next CommandHandler::handle(const std::string& line, const Reply
         out(reload_ ? reload_() : "reload isn't available here");
     } else if (cmd == "help") {
         out("mode [detect|enforce|enforce trial [MINUTES]|show], block ADDR [SECONDS] [force], unblock ADDR|all, "
-            "why ADDR, allow ADDR [force], unallow ADDR, list, stats, "
+            "why ADDR, allow ADDR [force], unallow ADDR, list, stats, inputs, "
             "alerts, approve ID, deny ID, export [events|alerts|all] [PREFIX], reload, shutdown");
     } else if (cmd == "mode") {
         mode_command(arg, arg2, arg3, out);
@@ -75,6 +75,17 @@ CommandHandler::Next CommandHandler::handle(const std::string& line, const Reply
         blocklist_.print_blocked(out);
     } else if (cmd == "stats") {
         blocklist_.print_stats(out);
+    } else if (cmd == "inputs") {
+        if (!inputs_) {
+            out("no log inputs");
+        } else {
+            const std::string text = inputs_();
+            for (std::size_t a = 0, b; a <= text.size(); a = b + 1) {
+                b = text.find('\n', a);
+                if (b == std::string::npos) b = text.size();
+                out(text.substr(a, b - a));
+            }
+        }
     } else if (cmd == "unblock" && arg == "all") {
         unblock_all(out);
     } else if (cmd == "block" || cmd == "unblock") {

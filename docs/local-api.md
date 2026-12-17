@@ -36,7 +36,7 @@ and says so.
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /healthz` | Liveness check, no auth required |
+| `GET /healthz` | Liveness check, no auth required. Always 200 while local-api runs. When the engine is running, the body also lists its log inputs: `{"status": "ok", "engine": "running", "inputs": {"ssh": "ok", "web": "ok"}}`. `"status": "degraded"` when an input isn't being read (`missing`, `unreadable`, `stalled`, `not understood`; see `engine-cli inputs`); `"engine": "not running"` when it hasn't written its counters for 30 s |
 | `GET /decisions` | Active block decisions, as served to bouncers |
 | `GET /export?type=alerts\|events&format=csv\|json&since=&until=&after_id=&limit=` | Evidence export, oldest first, filterable by ISO-8601 timestamp range; paged (see below) |
 | `GET /metrics` | Prometheus exposition format — see below |
@@ -186,6 +186,14 @@ restarts, as Prometheus counters may:
 | `webhooks_sent`, `webhooks_failed`, `webhooks_dropped` | webhook notifications |
 
 `xdp_engine_counters_timestamp_seconds` says when they were last written.
+
+Each log input (`ssh`, `web`, `dns`) also has a labelled series:
+`xdp_engine_input_ok{input="ssh"}` is 1 while it is being read and 0 when
+it is missing, unreadable, stalled or not understood (an alert on
+`xdp_engine_input_ok == 0` catches a log the engine has stopped seeing);
+`xdp_engine_input_lines_total` and
+`xdp_engine_input_last_line_timestamp_seconds` say how much it has read
+and when.
 
 Sample `prometheus.yml` scrape config:
 

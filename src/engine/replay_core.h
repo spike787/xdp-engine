@@ -34,6 +34,8 @@ struct ReplayResult {
     int lines_classified = 0; // of those, how many also classified as an attack type (HTTP-style sources only)
     int lines_without_time = 0; // matched lines whose timestamp couldn't be parsed (wall clock used)
     std::vector<Alert> alerts;
+    // Every event a line raised (--events), with the line's number (from 1).
+    std::vector<std::pair<int, Event>> events;
 };
 
 inline std::string replay_now_iso() { return evtime::to_iso(evtime::now_ms()); }
@@ -46,11 +48,13 @@ inline std::string replay_now_iso() { return evtime::to_iso(evtime::now_ms()); }
 inline ReplayResult replay_lines(const std::vector<std::string>& lines,
                                   const LogParser& parser,
                                   const HttpClassifier* classifier,
-                                  RuleEngine& rule_engine) {
+                                  RuleEngine& rule_engine, bool keep_events = false) {
     ReplayResult result;
     result.lines_read = static_cast<int>(lines.size());
 
+    int number = 0;
     for (const auto& line : lines) {
+        number++;
         ParsedLine p;
         if (!parser.parse_line(line, p)) continue;
         result.lines_matched++;
@@ -71,6 +75,7 @@ inline ReplayResult replay_lines(const std::vector<std::string>& lines,
             else events.push_back(event_from_typed_line(p, parser.source(), evtime::now_ms()));
         }
         for (const auto& e : events) {
+            if (keep_events) result.events.emplace_back(number, e);
             auto alerts = rule_engine.process(e);
             for (auto& a : alerts) result.alerts.push_back(std::move(a));
         }

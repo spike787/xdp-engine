@@ -21,6 +21,7 @@ also type the commands there.
 | `allow <ADDR>` / `unallow <ADDR>` | Add or remove an address or range on the allowlist. A range wider than a /16 (IPv4) or /32 (IPv6) needs `force` at the end, for `allow` and `block` alike |
 | `list` | Every active decision, `[pending]` or `[enforced]` |
 | `stats` | Packet counters: dropped, passed, TCP/UDP/ICMP |
+| `inputs` | Each log the engine reads (SSH, web, DNS), whether it is being read, how many lines and when the last one came. A problem is explained on the next line: `missing` (the file has been gone for a minute), `unreadable`, `stalled` (the reader stopped moving for 30 s) or `not understood` (100 web log lines in a row in no known format) |
 | `alerts` | The 10 most recent alerts |
 | `approve <id>` / `deny <id>` | Answer a block waiting for approval (rules with `approval: true`; cancelled after 2 minutes) |
 | `export [events\|alerts\|all] [prefix]` | Write CSV files: `events` (default), `alerts` (with MITRE IDs) or both. A relative prefix goes into `exports/` next to the database (as a service, `/var/lib/xdp-engine/exports/`; default name `export_<time>`), readable by the owner and the `xdp-engine` group only. An existing file is never overwritten. The database keeps events for 24 hours and alerts, actions and old decisions for 7 days |

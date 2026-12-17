@@ -1,0 +1,133 @@
+# SSH rules: samples each must fire on and near-misses it must not (see
+# tests/test_rule_samples.cpp for the format).
+
+- rule: SSH_BRUTE_FORCE
+  parser: ssh-auth
+  fires:
+    - name: eight failed passwords in a minute
+      ip: 203.0.113.9
+      repeat: 8
+      line: "{iso} h sshd[1]: Failed password for root from 203.0.113.9 port {port} ssh2"
+    - name: eight spread over 50 minutes (slow guessing)
+      ip: 203.0.113.9
+      step: 400
+      repeat: 8
+      line: "{iso} h sshd[1]: Failed password for invalid user admin{i} from 203.0.113.9 port {port} ssh2"
+    - name: syslog timestamps and IPv6 (blocked as its /64)
+      ip: "2001:db8::/64"
+      repeat: 8
+      line: "{syslog} h sshd[1]: Failed password for root from 2001:db8::9 port {port} ssh2"
+  quiet:
+    - name: seven failed passwords
+      ip: 203.0.113.9
+      repeat: 7
+      line: "{iso} h sshd[1]: Failed password for root from 203.0.113.9 port {port} ssh2"
+    - name: eight, but over more than an hour
+      ip: 203.0.113.9
+      step: 600
+      repeat: 8
+      line: "{iso} h sshd[1]: Failed password for root from 203.0.113.9 port {port} ssh2"
+    - name: a successful login resets the count
+      ip: 203.0.113.9
+      lines:
+        - "{iso} h sshd[1]: Failed password for alice from 203.0.113.9 port {port} ssh2"
+        - "{iso} h sshd[1]: Failed password for alice from 203.0.113.9 port {port} ssh2"
+        - "{iso} h sshd[1]: Failed password for alice from 203.0.113.9 port {port} ssh2"
+        - "{iso} h sshd[1]: Failed password for alice from 203.0.113.9 port {port} ssh2"
+        - "{iso} h sshd[1]: Accepted password for alice from 203.0.113.9 port {port} ssh2"
+        - "{iso} h sshd[1]: Failed password for alice from 203.0.113.9 port {port} ssh2"
+        - "{iso} h sshd[1]: Failed password for alice from 203.0.113.9 port {port} ssh2"
+        - "{iso} h sshd[1]: Failed password for alice from 203.0.113.9 port {port} ssh2"
+        - "{iso} h sshd[1]: Failed password for alice from 203.0.113.9 port {port} ssh2"
+    - name: eight failures from eight addresses
+      ip: 203.0.113.9
+      repeat: 8
+      line: "{iso} h sshd[1]: Failed password for root from 203.0.113.{i} port {port} ssh2"
+
+- rule: SSH_BRUTE_FORCE_ACCOUNT
+  parser: ssh-auth
+  fires:
+    - name: ten failures for one account from one address
+      ip: 203.0.113.9
+      repeat: 10
+      line: "{iso} h sshd[1]: Failed password for alice from 203.0.113.9 port {port} ssh2"
+  quiet:
+    - name: ten failures over ten accounts
+      ip: 203.0.113.9
+      repeat: 10
+      line: "{iso} h sshd[1]: Failed password for invalid user u{i} from 203.0.113.9 port {port} ssh2"
+    - name: nine for one account
+      ip: 203.0.113.9
+      repeat: 9
+      line: "{iso} h sshd[1]: Failed password for alice from 203.0.113.9 port {port} ssh2"
+
+- rule: SSH_LOGIN_AFTER_FAILURES
+  parser: ssh-auth
+  fires:
+    - name: five failures, then in
+      ip: 203.0.113.9
+      lines:
+        - "{iso} h sshd[1]: Failed password for root from 203.0.113.9 port {port} ssh2"
+        - "{iso} h sshd[1]: Failed password for root from 203.0.113.9 port {port} ssh2"
+        - "{iso} h sshd[1]: Failed password for root from 203.0.113.9 port {port} ssh2"
+        - "{iso} h sshd[1]: Failed password for root from 203.0.113.9 port {port} ssh2"
+        - "{iso} h sshd[1]: Failed password for root from 203.0.113.9 port {port} ssh2"
+        - "{iso} h sshd[1]: Accepted password for root from 203.0.113.9 port {port} ssh2"
+  quiet:
+    - name: two typos, then in
+      ip: 203.0.113.9
+      lines:
+        - "{iso} h sshd[1]: Failed password for alice from 203.0.113.9 port {port} ssh2"
+        - "{iso} h sshd[1]: Failed password for alice from 203.0.113.9 port {port} ssh2"
+        - "{iso} h sshd[1]: Accepted publickey for alice from 203.0.113.9 port {port} ssh2: ED25519 SHA256:abc"
+    - name: five failures, but the login comes half an hour later
+      ip: 203.0.113.9
+      step: 400
+      lines:
+        - "{iso} h sshd[1]: Failed password for root from 203.0.113.9 port {port} ssh2"
+        - "{iso} h sshd[1]: Failed password for root from 203.0.113.9 port {port} ssh2"
+        - "{iso} h sshd[1]: Failed password for root from 203.0.113.9 port {port} ssh2"
+        - "{iso} h sshd[1]: Failed password for root from 203.0.113.9 port {port} ssh2"
+        - "{iso} h sshd[1]: Failed password for root from 203.0.113.9 port {port} ssh2"
+        - "{iso} h sshd[1]: Accepted password for root from 203.0.113.9 port {port} ssh2"
+
+- rule: SSH_CREDENTIAL_STUFFING
+  parser: ssh-auth
+  fires:
+    - name: unknown accounts tried from ten addresses
+      ip: any
+      repeat: 10
+      line: "{iso} h sshd[1]: Failed password for invalid user u{i} from 198.51.100.{i} port {port} ssh2"
+  quiet:
+    - name: nine addresses
+      ip: any
+      repeat: 9
+      line: "{iso} h sshd[1]: Failed password for invalid user u{i} from 198.51.100.{i} port {port} ssh2"
+    - name: ten addresses, but real accounts (mistyped passwords)
+      ip: any
+      repeat: 10
+      line: "{iso} h sshd[1]: Failed password for alice from 198.51.100.{i} port {port} ssh2"
+
+- rule: SCAN_THEN_BRUTE
+  parser: ssh-auth
+  fires:
+    - name: a port scan, then a failed login
+      ip: 203.0.113.9
+      events:
+        - {type: port_scan, ip: 203.0.113.9, detail: "ports 22,80,443"}
+      lines:
+        - "{iso} h sshd[1]: Failed password for root from 203.0.113.9 port {port} ssh2"
+  quiet:
+    - name: the failed login comes from another address
+      ip: 203.0.113.9
+      events:
+        - {type: port_scan, ip: 203.0.113.9, detail: "ports 22,80,443"}
+      lines:
+        - "{iso} h sshd[1]: Failed password for root from 203.0.113.10 port {port} ssh2"
+    - name: the failed login comes ten minutes later
+      ip: 203.0.113.9
+      step: 600
+      events:
+        - {type: port_scan, ip: 203.0.113.9, detail: "ports 22,80,443"}
+      lines:
+        - "{iso} h sshd[1]: Failed password for root from 203.0.113.9 port {port} ssh2"

@@ -46,6 +46,7 @@
 #include "http_detector.h"
 #include "inline_check.h"
 #include "kernel_events.h"
+#include "input_health.h"
 #include "log_detectors.h"
 #include "login_trust.h"
 #include "logger.h"
@@ -355,6 +356,16 @@ int run_engine(const Options& o) {
             dns = std::make_unique<DnsDetector>(o.dns_log, on_event, o.state_dir);
             dns_thread = std::jthread{[&dns](std::stop_token st) { dns->run(st); }};
         }
+        // Is each log still being read? (input_health.h)
+        InputHealth inputs;
+        inputs.add("ssh", o.auth_log, false, ssh.status());
+        // The web log is optional when it doesn't exist at start (the
+        // default path on a host with no web server).
+        inputs.add("web", o.access_log, true, http.status(), ::access(o.access_log.c_str(), F_OK) == 0);
+        if (dns) inputs.add("dns", o.dns_log, false, dns->status());
+        inputs.set_on_change([&notifier](const std::string& input, InputState state, const std::string& text) {
+            notifier.notify_text("input", text, {{"input", input}, {"state", input_state_name(state)}});
+        });
         std::unique_ptr<KernelEventReader> kernel_events;
         std::unique_ptr<SurgeMonitor> surges;
         if (maps.present()) {
@@ -363,7 +374,7 @@ int run_engine(const Options& o) {
         }
         MetricsMonitor metrics{blocklist, storage, maps, enforce_mode, [&] {
             const auto losses = maps.event_losses();
-            return std::vector<std::pair<std::string, std::uint64_t>>{
+            auto all = std::vector<std::pair<std::string, std::uint64_t>>{
                 {"events_processed", sink.events_processed()},
                 {"alerts_raised", sink.alerts_raised()},
                 {"rule_eval_microseconds", sink.rule_eval_microseconds()},
@@ -385,6 +396,8 @@ int run_engine(const Options& o) {
                 {"webhooks_failed", notifier.failed()},
                 {"webhooks_dropped", notifier.dropped()},
             };
+            for (auto& c : inputs.counters()) all.push_back(std::move(c));
+            return all;
         }};
 
         log_info("watching " + o.iface +
@@ -432,6 +445,7 @@ int run_engine(const Options& o) {
             }
         };
         commands.set_reload(reload);
+        commands.set_inputs([&inputs] { return inputs.describe(); });
         // Never-block discovery again every minute: an admin who logs in
         // over SSH later, or a resolver from a new DHCP lease or VPN, is
         // covered too. Entries are only added.
@@ -446,10 +460,11 @@ int run_engine(const Options& o) {
                 }
             }
         }};
-        std::jthread hup_thread{[&reload, &commands](std::stop_token st) {
-            while (!st.stop_requested()) {
+        std::jthread hup_thread{[&reload, &commands, &inputs](std::stop_token st) {
+            for (unsigned n = 0; !st.stop_requested(); n++) {
                 if (g_reload.exchange(false)) reload();
                 commands.tick([](const std::string& s) { xlog::warn("MODE", s); });
+                if (n % 10 == 0) inputs.check();  // every 2 s
                 std::this_thread::sleep_for(std::chrono::milliseconds(200));
             }
         }};

@@ -16,19 +16,18 @@ claim.
 - **Measured against fail2ban and CrowdSec** (`tools/compare.py`,
   [benchmarks](docs/benchmarks.md#against-fail2ban-and-crowdsec)).
 - **Services tell systemd when they are ready.**
+- **Lock-out protection:** a successful SSH login protects its address for
+  a day; manual blocks of protected addresses need `force`; a trial of
+  enforce mode undoes itself unless confirmed; `engine-cli why ADDR` and
+  `unblock all`.
+- **Rule testing:** every rule has samples it must and must not catch,
+  checked in CI; catch rates and false alarms on public data
+  ([accuracy](docs/accuracy.md)).
+- **Input health checks:** a log that goes missing, can't be read, stops
+  being read or changes format shows in `engine-cli inputs`, `/healthz`
+  and the dashboard, and is sent to the webhook.
 
 ## Next, in order
-
-### A. Trust: safe and provably right
-1. Lock-out protection: a successful login protects its address at once;
-   manual blocks of protected addresses need `force`; a trial run of
-   enforce mode that undoes itself unless confirmed; `engine-cli why ADDR`;
-   `engine-cli unblock all`.
-2. Rule testing: samples each rule must catch and must not catch, checked
-   in CI; runs against public datasets (CSIC 2010 web traffic, loghub SSH
-   logs); published catch and false-alarm rates.
-3. Health checks for every input: a stalled reader, a rotated-away file or
-   a silent journal raises an alert.
 
 ### B. Easy to try
 4. Portable build (CO-RE): one binary for many kernels.

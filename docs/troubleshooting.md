@@ -57,6 +57,18 @@
   confirm with `engine-cli mode enforce`, it switches itself back off
   after 10 minutes and lifts what it blocked.
 
+**Nothing is being detected**
+- `sudo engine-cli inputs` shows each log the engine reads and whether it
+  works. A quiet log is fine; `missing`, `unreadable`, `stalled` or
+  `not understood` means attacks in that log go unseen. The same shows on
+  the dashboard, in `/healthz` (`"status": "degraded"`) and in the journal
+  (`[INPUT]` lines), and goes to the webhook if one is set.
+- `not understood` on the web log usually means its format changed: the
+  engine reads nginx's `combined` format, the Apache formats and nginx's
+  JSON format (see [detection](detection.md)).
+- `unreadable` with `journald`: journalctl keeps exiting. Check
+  `journalctl -u xdp-engine` for its error.
+
 **The dashboard badge stays on "Loading Mode..."**
 - The dashboard prints the database it opened at start. It uses
   `ENGINE_DB` if set, else `/var/lib/xdp-engine/engine.db` (services),

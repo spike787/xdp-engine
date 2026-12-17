@@ -44,6 +44,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "input_health.h"
 #include "logger.h"
 
 #include <nlohmann/json.hpp>
@@ -96,14 +97,24 @@ public:
         return true;
     }
 
+    // Where to report whether journalctl keeps running, and that the loop
+    // is still going (input_health.h). Set before run().
+    void set_status(InputStatus* status) { status_ = status; }
+
     void run(std::stop_token st) {
         while (!st.stop_requested()) {
+            beat();
             if (!start_child()) {
+                report(InputStatus::Source::Unreadable);
                 std::this_thread::sleep_for(std::chrono::seconds(2));
                 continue;
             }
             read_child(st);
             stop_child();
+            // journalctl only exits on its own when something is wrong (no
+            // permission to read the journal, journald gone). A journalctl
+            // that then runs for a few seconds clears this (read_child).
+            if (!st.stop_requested()) report(InputStatus::Source::Unreadable);
             if (!st.stop_requested()) std::this_thread::sleep_for(std::chrono::seconds(1));
         }
         save_cursor(true);
@@ -193,9 +204,14 @@ private:
     void read_child(std::stop_token& st) {
         std::string buf;
         char chunk[65536];
+        const auto started = std::chrono::steady_clock::now();
         while (!st.stop_requested()) {
             struct pollfd p{pipe_, POLLIN, 0};
             int r = ::poll(&p, 1, 200);
+            beat();
+            if (std::chrono::steady_clock::now() - started >= std::chrono::seconds(3)) {
+                report(InputStatus::Source::Fine);
+            }
             if (r < 0 && errno != EINTR) break;
             if (r <= 0) {
                 save_cursor();
@@ -217,6 +233,13 @@ private:
             if (buf.size() > (1u << 20)) buf.clear();
             save_cursor();
         }
+    }
+
+    void beat() {
+        if (status_) status_->beat();
+    }
+    void report(InputStatus::Source s) {
+        if (status_) status_->source(s);
     }
 
     void stop_child() {
@@ -241,6 +264,7 @@ private:
     pid_t child_ = -1;
     int pipe_ = -1;
     bool announced_ = false;
+    InputStatus* status_ = nullptr;
 };
 
 #endif // JOURNAL_TAILER_H

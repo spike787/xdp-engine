@@ -40,6 +40,7 @@ void HttpDetector::watch_loop(std::stop_token st) {
             }
         }
     }, state_dir_);
+    tailer.set_status(&status_);
     tailer.run(st);
 }
 
@@ -48,6 +49,7 @@ void HttpDetector::process_line(const std::string& line) {
     // escaped. Not classified, but never silently dropped: counted, and an
     // http_oversized event for the client so a rule can alert on it.
     if (line.size() > kMaxLineBytes) {
+        status_.line(true);  // understood well enough: an oversized request
         oversized_dropped_.fetch_add(1, std::memory_order_relaxed);
         if (auto e = oversized_line_event(line, parser_.source(), evtime::now_ms())) cb_(*e);
         static auto last_warn = std::chrono::steady_clock::time_point{};
@@ -64,6 +66,7 @@ void HttpDetector::process_line(const std::string& line) {
     // nginx's JSON log format (escape=json) or the text formats.
     const bool ok = (!line.empty() && line.front() == '{') ? parse_json_access_line(line, parsed)
                                                            : parser_.parse_line(line, parsed);
+    if (!line.empty()) status_.line(ok);
     if (!ok) {
         if (!line.empty() && unparsed_.fetch_add(1, std::memory_order_relaxed) == 0) {
             xlog::warn("HTTP", "a line in " + log_file_ + " matched no known log format (counted in "

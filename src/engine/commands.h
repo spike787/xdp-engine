@@ -51,6 +51,9 @@ public:
     // What `reload` runs: re-reads the settings, returns what happened.
     void set_reload(std::function<std::string()> reload) { reload_ = std::move(reload); }
 
+    // What `inputs` prints: each log being read and whether it works.
+    void set_inputs(std::function<std::string()> inputs) { inputs_ = std::move(inputs); }
+
     // Call about once a second: ends an unconfirmed trial of enforce mode
     // once its time is up. Messages go to `log`.
     void tick(const Reply& log, std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
@@ -74,6 +77,7 @@ private:
     std::function<int()> syn_limit_;
     std::string export_dir_;
     std::function<std::string()> reload_;
+    std::function<std::string()> inputs_;
     std::mutex trial_mutex_;
     bool trial_ = false;
     std::chrono::steady_clock::time_point trial_start_{}, trial_end_{};

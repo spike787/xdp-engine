@@ -357,6 +357,23 @@ function renderEngine(o) {
     const lost = (c.kernel_events_lost || 0) + (c.kernel_events_suppressed || 0);
     if (lost) fact("missed", fmt.format(lost), "Kernel events lost or held back", true);
     if (c.storage_rows_dropped) fact("not saved", fmt.format(c.storage_rows_dropped), "Database rows dropped: write queue full", true);
+    // Log inputs (input_health.h): a fault means attacks in that log go unseen.
+    const INPUT_STATES = ["ok", "missing", "unreadable", "stalled", "not understood"];
+    const INPUT_HELP = {
+        missing: "The log file doesn't exist; nothing from it is being checked",
+        unreadable: "The log can't be read; nothing from it is being checked",
+        stalled: "The reader has stopped moving; nothing new is being checked",
+        "not understood": "Lines arrive but match no known format (has the log format changed?)",
+    };
+    for (const k of Object.keys(c).filter((k) => /^input_.+_state$/.test(k)).sort()) {
+        const name = k.slice(6, -6);
+        const state = INPUT_STATES[c[k]] || "unknown";
+        const last = c["input_" + name + "_last_line_unix"];
+        const tip = state === "ok"
+            ? fmt.format(c["input_" + name + "_lines"] || 0) + " lines read" + (last ? "; last " + new Date(last * 1000).toLocaleString() : "")
+            : INPUT_HELP[state] || "";
+        fact(name + " log", state === "ok" ? "reading" : state, tip, state !== "ok");
+    }
     if (c.http_lines_unparsed) fact("bad log lines", fmt.format(c.http_lines_unparsed), "Web log lines in no known format", true);
     if (c.webhooks_sent || c.webhooks_failed || c.webhooks_dropped) {
         fact("webhooks", fmt.format(c.webhooks_sent || 0) + (c.webhooks_failed ? " / " + fmt.format(c.webhooks_failed) + " failed" : ""), "Sent / failed", !!c.webhooks_failed);

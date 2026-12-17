@@ -7,7 +7,10 @@
 //
 // Usage:
 //   replay-cli --rules rules.yaml --parser parsers/s01-parse/ssh-auth.yaml
-//              --log auth.log [--log auth.log.1] [--format text|json]
+//              --log auth.log [--log auth.log.1] [--format text|json] [--events]
+//
+// --events also lists every event a line raised (line number, type,
+// address, what matched): what tools/accuracy.py reviews.
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -26,7 +29,7 @@ namespace {
 void usage(const char* argv0) {
     std::cerr << "usage: " << argv0
               << " --rules RULES.yaml --parser PARSER.yaml --log LOGFILE [--log LOGFILE ...] "
-                 "[--format text|json]\n";
+                 "[--format text|json] [--events]\n";
 }
 
 std::vector<std::string> read_lines(const std::string& path) {
@@ -42,6 +45,7 @@ std::vector<std::string> read_lines(const std::string& path) {
 
 int main(int argc, char** argv) {
     std::string rules_path, parser_path, format = "text";
+    bool show_events = false;
     std::vector<std::string> log_paths;
 
     for (int i = 1; i < argc; ++i) {
@@ -50,6 +54,7 @@ int main(int argc, char** argv) {
         else if (arg == "--parser" && i + 1 < argc) parser_path = argv[++i];
         else if (arg == "--log" && i + 1 < argc) log_paths.push_back(argv[++i]);
         else if (arg == "--format" && i + 1 < argc) format = argv[++i];
+        else if (arg == "--events") show_events = true;
         else { usage(argv[0]); return 1; }
     }
 
@@ -78,7 +83,8 @@ int main(int argc, char** argv) {
             all_lines.insert(all_lines.end(), lines.begin(), lines.end());
         }
 
-        ReplayResult result = replay_lines(all_lines, parser, needs_classifier ? &classifier : nullptr, rule_engine);
+        ReplayResult result =
+            replay_lines(all_lines, parser, needs_classifier ? &classifier : nullptr, rule_engine, show_events);
 
         if (format == "json") {
             nlohmann::json out;
@@ -90,7 +96,16 @@ int main(int argc, char** argv) {
             nlohmann::json alerts = nlohmann::json::array();
             for (const auto& a : result.alerts) alerts.push_back(a.to_json());
             out["alerts"] = alerts;
-            std::cout << out.dump(2) << "\n";
+            if (show_events) {
+                nlohmann::json evs = nlohmann::json::array();
+                for (const auto& [n, e] : result.events) {
+                    evs.push_back({{"line", n}, {"type", e.type}, {"src_ip", e.src_ip}, {"score", e.score},
+                                   {"detail", e.detail}, {"target", e.target}});
+                }
+                out["events"] = evs;
+            }
+            // Log lines can hold any bytes: replace what isn't UTF-8.
+            std::cout << out.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) << "\n";
         } else {
             std::cout << "Replayed " << log_paths.size() << " file(s) through '"
                       << parser_path << "' + '" << rules_path << "'\n";
@@ -108,6 +123,13 @@ int main(int argc, char** argv) {
             for (const auto& a : result.alerts) {
                 std::cout << "    - " << a.rule << "  src_ip=" << a.src_ip
                           << "  severity=" << a.severity << "\n";
+            }
+            if (show_events) {
+                std::cout << "  events:\n";
+                for (const auto& [n, e] : result.events) {
+                    std::cout << "    line " << n << ": " << e.type << " " << e.src_ip
+                              << (e.detail.empty() ? "" : "  " + e.detail) << "\n";
+                }
             }
         }
     } catch (const std::exception& e) {
