@@ -20,6 +20,7 @@
 
 #include "blocklist.h"
 #include "playbook_runner.h"
+#include "risk.h"
 #include "storage.h"
 
 class CommandHandler {
@@ -53,6 +54,8 @@ public:
 
     // What `inputs` prints: each log being read and whether it works.
     void set_inputs(std::function<std::string()> inputs) { inputs_ = std::move(inputs); }
+    // The risk score across services, for `risk` and `why`.
+    void set_risk(const RiskBook* risk) { risk_ = risk; }
 
     // Call about once a second: ends an unconfirmed trial of enforce mode
     // once its time is up. Messages go to `log`.
@@ -66,6 +69,7 @@ private:
     void set_mode(bool enforce, const Reply& out);
     void mode_command(const std::string& arg, const std::string& arg2, const std::string& arg3, const Reply& out);
     void why(const std::string& addr, const Reply& out);
+    void risk(const std::string& addr, const Reply& out);
     void unblock_all(const Reply& out);
     void export_csv(const std::string& type, const std::string& prefix_arg, const Reply& out);
 
@@ -76,6 +80,7 @@ private:
     std::atomic<bool>& running_;
     std::function<int()> syn_limit_;
     std::string export_dir_;
+    const RiskBook* risk_ = nullptr;
     std::function<std::string()> reload_;
     std::function<std::string()> inputs_;
     std::mutex trial_mutex_;

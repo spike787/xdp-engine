@@ -6,6 +6,8 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include <cerrno>
 #include <cstring>
 #include <chrono>
@@ -47,7 +49,7 @@ CommandHandler::Next CommandHandler::handle(const std::string& line, const Reply
         out(reload_ ? reload_() : "reload isn't available here");
     } else if (cmd == "help") {
         out("mode [detect|enforce|enforce trial [MINUTES]|show], block ADDR [SECONDS] [force], unblock ADDR|all, "
-            "why ADDR, allow ADDR [force], unallow ADDR, list, stats, inputs, "
+            "why ADDR, risk [ADDR], allow ADDR [force], unallow ADDR, list, stats, inputs, "
             "alerts, approve ID, deny ID, export [events|alerts|all] [PREFIX], reload, shutdown");
     } else if (cmd == "mode") {
         mode_command(arg, arg2, arg3, out);
@@ -58,6 +60,9 @@ CommandHandler::Next CommandHandler::handle(const std::string& line, const Reply
     } else if (cmd == "why") {
         if (!addrpfx::parse(arg)) out("Usage: why ADDR (an address or range)");
         else why(*addrpfx::canonical(arg), out);
+    } else if (cmd == "risk") {
+        if (!arg.empty() && !addrpfx::parse(arg)) out("Usage: risk [ADDR]");
+        else risk(arg.empty() ? arg : addrpfx::source_identity(*addrpfx::canonical(arg)), out);
     } else if (cmd == "allow") {
         if (!addrpfx::parse(arg)) out("invalid address or range (e.g. 1.2.3.4, 10.0.0.0/8, 2001:db8::/48)");
         else if (too_wide("allowing")) return Next::Continue;
@@ -225,7 +230,57 @@ void CommandHandler::why(const std::string& addr, const Reply& out) {
     if (prot.empty() && !blocklist_.allowlist_overlap(addr)) {
         out("  To never block it: engine-cli allow " + addr + " (or --never-block " + addr + " in ENGINE_ARGS)");
     }
+    if (risk_) {
+        const int64_t now_ms = static_cast<int64_t>(now) * 1000;
+        if (auto r = risk_->get(addrpfx::source_identity(addr))) {
+            std::string svc;
+            for (const auto& s : RiskBook::services(*r, now_ms)) svc += (svc.empty() ? "" : ", ") + s;
+            out("  Risk: " + std::to_string(std::lround(RiskBook::decayed(*r, now_ms))) + " (" +
+                std::to_string(r->alerts) + " alerts" + (svc.empty() ? "" : "; caught by " + svc + " in the last 2 weeks") +
+                ")");
+        } else {
+            out("  Risk: 0");
+        }
+    }
     storage_.print_history(addr, 5, out);
+}
+
+void CommandHandler::risk(const std::string& addr, const Reply& out) {
+    if (!risk_) {
+        out("risk isn't available here");
+        return;
+    }
+    const int64_t now_ms = static_cast<int64_t>(std::time(nullptr)) * 1000;
+    auto line = [&](const RiskRow& r) {
+        std::string svc;
+        for (const auto& s : RiskBook::services(r, now_ms)) svc += (svc.empty() ? "" : ",") + s;
+        char buf[256];
+        std::snprintf(buf, sizeof buf, "%-40s %6ld  %-18s %6d  %s", r.ip.c_str(),
+                      std::lround(RiskBook::decayed(r, now_ms)), svc.empty() ? "-" : svc.c_str(), r.alerts,
+                      r.last_rule.c_str());
+        out(buf);
+    };
+    char head[256];
+    std::snprintf(head, sizeof head, "%-40s %6s  %-18s %6s  %s", "address", "risk", "services (2 weeks)", "alerts",
+                  "last rule");
+    if (!addr.empty()) {
+        auto r = risk_->get(addr);
+        if (!r) {
+            out(addr + ": risk 0 (no alerts remembered)");
+            return;
+        }
+        out(head);
+        line(*r);
+        return;
+    }
+    const auto top = risk_->top(20, now_ms);
+    if (top.empty()) {
+        out("No address has a risk score yet.");
+        return;
+    }
+    out(head);
+    for (const auto& r : top) line(r);
+    out("Each alert adds 5 to 50 points by severity; the score halves every week.");
 }
 
 void CommandHandler::unblock_all(const Reply& out) {

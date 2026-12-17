@@ -34,6 +34,7 @@ inline Event event_from_typed_line(const ParsedLine& p, const std::string& sourc
     while (!d.empty() && d.back() == ' ') d.pop_back();
     e.detail = d;
     e.severity = p.severity;
+    e.score = p.score;
     return e;
 }
 

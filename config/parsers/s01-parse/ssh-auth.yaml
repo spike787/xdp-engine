@@ -19,6 +19,8 @@
 #   ssh_preauth_close  the client gave up / was cut off before authenticating
 #   ssh_pam_failure    PAM's own failure record (accompanies ssh_failed)
 #   ssh_success        a successful login (needed for "success after failures")
+#   ssh_probe          probing before login: not SSH, protocol 1, no common
+#                      algorithm, login never finished (scored, see below)
 # SSH_BRUTE_FORCE counts ssh_failed only, so one attempt is counted once.
 # A failure for a user that doesn't exist carries detail "invalid user".
 name: ssh-auth
@@ -28,10 +30,35 @@ timestamp:
   field: ts
   format: auto
 patterns:
+  # A failed login. Which address is the client's: sshd writes
+  # "Failed METHOD for [invalid user ]USER from IP port N ssh2[: INFO]", and
+  # both USER and, for some methods, INFO come from the client (a key
+  # certificate's ID, a hostbased client host name). Either could hold a
+  # fake " from 192.0.2.1 port 1 ssh2". So:
+  #  - password, none and keyboard-interactive write no INFO: the line
+  #    must end at "ssh2", and the LAST " from IP port N" is the real one
+  #    (a fake can only be in USER, before it);
+  #  - methods with INFO (publickey, hostbased, gssapi-with-mic): USER must
+  #    have no spaces, so the first " from IP" is the real one. A client
+  #    that sends a user name with spaces this way isn't counted here; its
+  #    connection still is (preauth_close_account).
   - name: failed
     emit_type: ssh_failed
     severity: 3
-    pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+sshd(?:-session)?\[\d+\]:\s+Failed (?:password|publickey|keyboard-interactive/pam|none|hostbased) for (invalid user )?(.*) from ([0-9A-Fa-f.:]+) port \d+(?: ssh2(?:: .*)?)?\s*$'
+    pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+sshd(?:-session|-auth)?\[\d+\]:\s+(?:\[ID \d+ \S+\] )?Failed (?:password|none|keyboard-interactive(?:/\S+)?|unknown) for (invalid user )?(.*) from ([0-9A-Fa-f.:]+) port \d+(?: ssh2)?\s*$'
+    fields:
+      - name: ts
+        group: 1
+      - name: detail
+        group: 2
+      - name: user
+        group: 3
+      - name: ip
+        group: 4
+  - name: failed_with_info
+    emit_type: ssh_failed
+    severity: 3
+    pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+sshd(?:-session|-auth)?\[\d+\]:\s+Failed (?:publickey|hostbased|gssapi-with-mic) for (invalid user )?(\S*) from ([0-9A-Fa-f.:]+) port \d+(?: ssh2(?:: .*)?)?$'
     fields:
       - name: ts
         group: 1
@@ -63,10 +90,16 @@ patterns:
         group: 2
       - name: ip
         group: 3
-  - name: preauth_close
+  # A connection that named an account and left without logging in. On a
+  # server that takes keys only, this is what password guessing at a real
+  # account looks like: sshd logs "Failed none/publickey" for it only at
+  # VERBOSE. One line per connection (the "Received disconnect" line
+  # before it names no account).
+  - name: preauth_close_account
     emit_type: ssh_preauth_close
     severity: 2
-    pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+sshd(?:-session)?\[\d+\]:\s+(?:Connection (?:closed|reset)|Disconnected|Received disconnect) (?:by|from) (?:(?:invalid|authenticating) user (.*) )?([0-9A-Fa-f.:]+) port \d+(?::\d+: .*)? \[preauth\]\s*$'
+    detail: left without logging in
+    pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+sshd(?:-session)?\[\d+\]:\s+(?:Connection (?:closed|reset)|Disconnected) (?:by|from) (?:invalid|authenticating) user (.*) ([0-9A-Fa-f.:]+) port \d+ \[preauth\]\s*$'
     fields:
       - name: ts
         group: 1
@@ -74,6 +107,16 @@ patterns:
         group: 2
       - name: ip
         group: 3
+  # Any other close before login: banner grabs, port checks, health checks.
+  - name: preauth_close
+    emit_type: ssh_preauth_close
+    severity: 2
+    pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+sshd(?:-session)?\[\d+\]:\s+(?:Connection (?:closed|reset)|Disconnected|Received disconnect) (?:by|from) ([0-9A-Fa-f.:]+) port \d+(?::\d+: .*)? \[preauth\]\s*$'
+    fields:
+      - name: ts
+        group: 1
+      - name: ip
+        group: 2
   - name: pam_failure
     emit_type: ssh_pam_failure
     severity: 2
@@ -85,10 +128,12 @@ patterns:
         group: 2
       - name: user
         group: 3
+  # A successful login, for a real account: its name has no spaces, so the
+  # first " from IP" is the client's whatever key text follows.
   - name: accepted
     emit_type: ssh_success
     severity: 1
-    pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+sshd(?:-session)?\[\d+\]:\s+Accepted (?:password|publickey|keyboard-interactive/pam|gssapi-with-mic|hostbased) for (.*) from ([0-9A-Fa-f.:]+) port \d+(?: ssh2(?:: .*)?)?\s*$'
+    pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+sshd(?:-session|-auth)?\[\d+\]:\s+Accepted (?:password|publickey|keyboard-interactive(?:/\S+)?|gssapi-with-mic|hostbased) for (\S+) from ([0-9A-Fa-f.:]+) port \d+(?: ssh2(?:: .*)?)?$'
     fields:
       - name: ts
         group: 1
@@ -96,3 +141,112 @@ patterns:
         group: 2
       - name: ip
         group: 3
+
+  # Probing before login (ssh_probe), scored for SSH_PROBE. Only what an
+  # SSH client never does: banner grabs, port checks and load balancer
+  # health checks connect and close ("Connection closed by ..."), which
+  # none of these match. Wording from OpenSSH's kex.c, packet.c and sshd.c;
+  # the older forms are OpenSSH 7 and before.
+  # 5: not SSH at all (an HTTP or TLS request to the SSH port)
+  - name: probe_not_ssh
+    emit_type: ssh_probe
+    severity: 2
+    score: 5
+    detail: not SSH (an HTTP, TLS or other request)
+    pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+sshd(?:-session|-auth)?\[\d+\]:\s+banner exchange: Connection from ([0-9A-Fa-f.:]+) port \d+: invalid format\s*$'
+    fields:
+      - name: ts
+        group: 1
+      - name: ip
+        group: 2
+
+  - name: probe_not_ssh_old
+    emit_type: ssh_probe
+    severity: 2
+    score: 5
+    detail: not SSH (an HTTP, TLS or other request)
+    pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+sshd(?:-session|-auth)?\[\d+\]:\s+Bad protocol version identification .* from ([0-9A-Fa-f.:]+)(?: port \d+)?\s*$'
+    fields:
+      - name: ts
+        group: 1
+      - name: ip
+        group: 2
+
+  # 5: SSH protocol 1, which nothing has used since 2006
+  - name: probe_protocol_1
+    emit_type: ssh_probe
+    severity: 2
+    score: 5
+    detail: SSH protocol 1
+    pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+sshd(?:-session|-auth)?\[\d+\]:\s+banner exchange: Connection from ([0-9A-Fa-f.:]+) port \d+: could not read protocol version\s*$'
+    fields:
+      - name: ts
+        group: 1
+      - name: ip
+        group: 2
+
+  - name: probe_protocol_1_old
+    emit_type: ssh_probe
+    severity: 2
+    score: 5
+    detail: SSH protocol 1
+    pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+sshd(?:-session|-auth)?\[\d+\]:\s+(?:error: )?Protocol major versions differ for ([0-9A-Fa-f.:]+) port \d+: .*$'
+    fields:
+      - name: ts
+        group: 1
+      - name: ip
+        group: 2
+
+  # 3: offered only algorithms this server doesn't have (scanners
+  # testing for old ones, or a very old client)
+  - name: probe_no_common_algorithm
+    emit_type: ssh_probe
+    severity: 2
+    score: 3
+    detail: no algorithm in common
+    pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+sshd(?:-session|-auth)?\[\d+\]:\s+(?:fatal: )?Unable to negotiate with ([0-9A-Fa-f.:]+) port \d+: no matching [a-zA-Z ]+ found\. Their offer: .*$'
+    fields:
+      - name: ts
+        group: 1
+      - name: ip
+        group: 2
+
+  # 3: started SSH, then sent garbage (a scanner's wrong payload)
+  - name: probe_garbage
+    emit_type: ssh_probe
+    severity: 2
+    score: 3
+    detail: broken SSH before login
+    pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+sshd(?:-session|-auth)?\[\d+\]:\s+ssh_dispatch_run_fatal: Connection from ([0-9A-Fa-f.:]+) port \d+: (?:message authentication code incorrect|Connection corrupted) \[preauth\]\s*$'
+    fields:
+      - name: ts
+        group: 1
+      - name: ip
+        group: 2
+
+  # 3: held a connection open without finishing a login
+  - name: probe_login_timeout
+    emit_type: ssh_probe
+    severity: 2
+    score: 3
+    detail: connected and never logged in
+    pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+sshd(?:-session|-auth)?\[\d+\]:\s+(?:fatal: )?Timeout before authentication for (?:connection from )?([0-9A-Fa-f.:]+)(?: to \S+|, pid = \d+.*| port \d+)*\s*$'
+    fields:
+      - name: ts
+        group: 1
+      - name: ip
+        group: 2
+
+  # 10: a connection from it crashed sshd (OpenSSH 9.8+ PerSourcePenalties):
+  # an exploit attempt
+  - name: probe_crash
+    emit_type: ssh_probe
+    severity: 2
+    score: 10
+    detail: made sshd crash
+    pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+sshd(?:-session|-auth)?\[\d+\]:\s+drop connection #\d+ from \[([0-9A-Fa-f.:]+)\]:\d+ on \[\S+\]:\d+ penalty: caused crash\s*$'
+    fields:
+      - name: ts
+        group: 1
+      - name: ip
+        group: 2

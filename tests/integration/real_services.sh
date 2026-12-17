@@ -34,6 +34,8 @@ LONG_LINE=10.202.0.5
 HEADER_ATTACKER=10.202.0.6
 BODY_ATTACKER=10.202.0.7
 PLAIN_POSTER=10.202.0.8
+SSH_PROBER=10.202.0.9
+SSH_CHECKER=10.202.0.10
 WEB_PORT=8080
 SSH_PORT=2222
 API_PORT=18089
@@ -119,7 +121,7 @@ ip link set "$PEER_IF" netns "$NS"
 ip addr add "$HOST_IP/16" dev "$HOST_IF"
 ip link set "$HOST_IF" up
 ip netns exec "$NS" ip link set lo up
-for a in "$SSH_GUESSER" "$SSH_USER" "$SSH_LUCKY" "$LONG_LINE" "$HEADER_ATTACKER" "$BODY_ATTACKER" "$PLAIN_POSTER"; do ip netns exec "$NS" ip addr add "$a/16" dev "$PEER_IF"; done
+for a in "$SSH_GUESSER" "$SSH_USER" "$SSH_LUCKY" "$LONG_LINE" "$HEADER_ATTACKER" "$BODY_ATTACKER" "$PLAIN_POSTER" "$SSH_PROBER" "$SSH_CHECKER"; do ip netns exec "$NS" ip addr add "$a/16" dev "$PEER_IF"; done
 for i in $(seq 1 120); do
     ip netns exec "$NS" ip addr add "10.202.1.$i/16" dev "$PEER_IF"
     ip netns exec "$NS" ip addr add "10.202.2.$i/16" dev "$PEER_IF"
@@ -295,6 +297,31 @@ if tcp_ok "$SSH_LUCKY" "$SSH_PORT"; then
 else
     fail "the lucky guesser was blocked"
 fi
+
+# Probing: an HTTP request to the SSH port, twice, in this sshd's own wording.
+http_to_ssh() {
+    ip netns exec "$NS" python3 -c 'import socket, sys
+s = socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=3, source_address=(sys.argv[3], 0))
+s.recv(256)
+s.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+try:
+    s.recv(256)
+except OSError:
+    pass
+s.close()' "$HOST_IP" "$SSH_PORT" "$1" 2>/dev/null || true
+}
+http_to_ssh "$SSH_PROBER"
+http_to_ssh "$SSH_PROBER"
+if wait_for 10 has_alert SSH_PROBE "$SSH_PROBER"; then
+    pass "HTTP requests to the SSH port raise SSH_PROBE"
+else
+    fail "no SSH_PROBE: $(grep -a "$SSH_PROBER" "$WORK/auth.log" | tail -n 3)"
+fi
+# A port check every few seconds, as monitoring does: connect, read the
+# banner, close. Nothing.
+for _ in $(seq 1 12); do tcp_ok "$SSH_CHECKER" "$SSH_PORT" || true; done
+sleep 2
+if [[ -z $(alerts_for "$SSH_CHECKER") ]]; then pass "port checks raise nothing"; else fail "port checks raised: $(alerts_for "$SSH_CHECKER")"; fi
 
 echo "== 5. the engine's privileges"
 status=/proc/$ENGINE_PID/status

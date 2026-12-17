@@ -49,6 +49,7 @@ struct ParsedLine {
     std::string pattern_name;
     std::string emit_type;     // empty: the caller classifies (HTTP)
     int severity = 3;
+    int score = 1;             // the pattern's `score:`, for rules with `sum: score`
     int64_t event_time_ms = 0; // 0 if the line carried no parseable time
     std::unordered_map<std::string, std::string> fields;
 };
@@ -99,12 +100,14 @@ public:
             r.pattern_name = p.name;
             r.emit_type = p.emit_type;
             r.severity = p.severity;
+            r.score = p.score;
             for (const auto& f : p.fields) {
                 if (f.group > ngroups || m[static_cast<std::size_t>(f.group)].data() == nullptr) continue;
                 std::string value(m[static_cast<std::size_t>(f.group)]);
                 if (f.url_decode) value = url_decode(value);
                 r.fields[f.name] = sanitize_utf8(value, kDetectionFieldCap);
             }
+            if (!p.detail.empty() && !r.fields.count("detail")) r.fields["detail"] = p.detail;
             auto ts = r.fields.find(ts_field_);
             if (ts != r.fields.end()) r.event_time_ms = evtime::parse(ts->second, ts_format_, ref_ms);
             out = std::move(r);
@@ -138,6 +141,8 @@ private:
         std::string name;
         std::string emit_type;
         int severity = 3;
+        int score = 1;
+        std::string detail;  // `detail:` text, when no field captures one
         std::shared_ptr<RE2> re;
         std::vector<FieldCapture> fields;
     };
@@ -147,6 +152,14 @@ private:
         p.name = node["name"] ? node["name"].as<std::string>() : name_;
         if (node["emit_type"]) p.emit_type = node["emit_type"].as<std::string>();
         p.severity = node["severity"] ? node["severity"].as<int>() : severity_;
+        if (node["detail"]) p.detail = node["detail"].as<std::string>();
+        if (node["score"]) {
+            p.score = node["score"].as<int>();
+            if (p.score < 0 || p.score > 1000) {
+                throw std::runtime_error("log parser '" + name_ + "' (" + yaml_path + "): pattern '" + p.name +
+                                         "': score must be 0 to 1000");
+            }
+        }
         if (!node["pattern"]) {
             throw std::runtime_error("log parser '" + name_ + "' (" + yaml_path + "): pattern '" +
                                      p.name + "' has no 'pattern'");

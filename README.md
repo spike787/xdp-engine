@@ -32,15 +32,17 @@ program on every LTS kernel from 5.15 to 6.18 and on 7.0. (Ubuntu packages and m
 
 | Source | Detects | By default |
 |---|---|---|
-| SSH log or journald | password guessing (per address and per account), credential stuffing, a login after many failures | blocks guessing; alerts on the rest |
+| SSH log or journald | password guessing (per address, per account, slow over a day, spread over a /24, and on servers that take keys only), probing before login, credential stuffing, a login after many failures | blocks guessing and probing; alerts on the rest |
 | nginx access log (and, with the inline check, cookies, headers and bodies) | SQL injection, XSS, path traversal, command injection, template injection, XXE, NoSQL injection, PHP code, serialized objects, open redirects, CRLF and request smuggling, Log4Shell, Shellshock, cloud-metadata SSRF, secret-file grabs, known-exploit paths, scanners, recon, floods | blocks (scored, so search-box text doesn't) |
 | DNS query log | tunnelling, fast and slow | alerts |
 | XDP (packets) | port scans, ping sweeps, SYN and UDP floods | alerts (a packet's source can be forged) |
+| All of the above | one risk score per address; an address two services caught (SSH and web, say) | blocks for a day |
 
 Blocks are enforced in the network driver (XDP) or with nftables, for
 single addresses or ranges, IPv4 and IPv6. An IPv6 attacker is counted
 by its whole `/64`. Repeat offenders get longer blocks (10 minutes, then
-an hour, then a day). Connections a blocked address already had are
+an hour, then a day), remembered for 30 days, and rule counts carry over
+a restart. Connections a blocked address already had are
 reset at once, so a session it opened doesn't linger. It is careful not to lock you out: an
 address that logs in over SSH is never blocked automatically for a day,
 `engine-cli mode enforce trial` switches blocking on for a test that

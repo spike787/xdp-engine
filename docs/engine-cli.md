@@ -17,7 +17,8 @@ also type the commands there.
 | `block <ADDR> [TTL]` | Record a block decision (address or range, IPv4 or IPv6), default TTL 600 s; refused if it overlaps the allowlist. Refused for a protected address (this host, its gateway or resolvers, a logged-in session, an address that logged in over SSH in the last 24 h) unless `force` is added |
 | `unblock <ADDR>` | Record an unblock decision |
 | `unblock all` | Lift every active block at once |
-| `why <ADDR>` | Whether the address is blocked, by which rule, for how long and how to lift it; whether it is allow-listed or protected; its latest alerts and events |
+| `why <ADDR>` | Whether the address is blocked, by which rule, for how long and how to lift it; whether it is allow-listed or protected; its risk score; its latest alerts and events |
+| `risk [ADDR]` | The 20 riskiest addresses (or one): risk score, which services caught it in the last two weeks, how many alerts, the last rule. Each alert adds 5 (low) to 50 (critical); the score halves every week ([detection](detection.md#risk-across-services)) |
 | `allow <ADDR>` / `unallow <ADDR>` | Add or remove an address or range on the allowlist. A range wider than a /16 (IPv4) or /32 (IPv6) needs `force` at the end, for `allow` and `block` alike |
 | `list` | Every active decision, `[pending]` or `[enforced]` |
 | `stats` | Packet counters: dropped, passed, TCP/UDP/ICMP |

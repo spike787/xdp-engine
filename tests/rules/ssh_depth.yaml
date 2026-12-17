@@ -1,0 +1,159 @@
+# Deeper SSH rules and the cross-service rule: samples each must fire on and
+# near-misses it must not (see tests/test_rule_samples.cpp for the format).
+
+- rule: SSH_ABANDONED_LOGINS
+  parser: ssh-auth
+  fires:
+    - name: ten connections naming root, leaving without logging in (keys-only server)
+      ip: 203.0.113.20
+      repeat: 10
+      line: "{syslog} h sshd-session[1]: Connection closed by authenticating user root 203.0.113.20 port {port} [preauth]"
+    - name: invalid users, disconnected
+      ip: 203.0.113.21
+      repeat: 10
+      line: "{syslog} h sshd[1]: Disconnected from invalid user admin{i} 203.0.113.21 port {port} [preauth]"
+  quiet:
+    - name: ten banner grabs or health checks (no account named)
+      ip: 203.0.113.22
+      repeat: 10
+      line: "{syslog} h sshd[1]: Connection closed by 203.0.113.22 port {port} [preauth]"
+    - name: nine abandoned logins
+      ip: 203.0.113.23
+      repeat: 9
+      line: "{syslog} h sshd[1]: Connection closed by authenticating user root 203.0.113.23 port {port} [preauth]"
+    - name: someone whose agent offered the wrong key, then logged in
+      ip: 203.0.113.24
+      lines:
+        - "{syslog} h sshd[1]: Connection closed by authenticating user deploy 203.0.113.24 port {port} [preauth]"
+        - "{syslog} h sshd[1]: Connection closed by authenticating user deploy 203.0.113.24 port {port} [preauth]"
+        - "{syslog} h sshd[1]: Connection closed by authenticating user deploy 203.0.113.24 port {port} [preauth]"
+        - "{syslog} h sshd[1]: Connection closed by authenticating user deploy 203.0.113.24 port {port} [preauth]"
+        - "{syslog} h sshd[1]: Connection closed by authenticating user deploy 203.0.113.24 port {port} [preauth]"
+        - "{syslog} h sshd[1]: Accepted publickey for deploy from 203.0.113.24 port {port} ssh2: ED25519 SHA256:abc"
+        - "{syslog} h sshd[1]: Connection closed by authenticating user deploy 203.0.113.24 port {port} [preauth]"
+        - "{syslog} h sshd[1]: Connection closed by authenticating user deploy 203.0.113.24 port {port} [preauth]"
+        - "{syslog} h sshd[1]: Connection closed by authenticating user deploy 203.0.113.24 port {port} [preauth]"
+        - "{syslog} h sshd[1]: Connection closed by authenticating user deploy 203.0.113.24 port {port} [preauth]"
+        - "{syslog} h sshd[1]: Connection closed by authenticating user deploy 203.0.113.24 port {port} [preauth]"
+
+- rule: SSH_BRUTE_FORCE_SLOW
+  parser: ssh-auth
+  fires:
+    - name: twenty failures, one every hour
+      ip: 203.0.113.30
+      step: 3600
+      repeat: 20
+      line: "{iso} h sshd[1]: Failed password for root from 203.0.113.30 port {port} ssh2"
+  quiet:
+    - name: nineteen in a day
+      ip: 203.0.113.31
+      step: 3600
+      repeat: 19
+      line: "{iso} h sshd[1]: Failed password for root from 203.0.113.31 port {port} ssh2"
+    - name: twenty, but one every 80 minutes (more than a day)
+      ip: 203.0.113.32
+      step: 4800
+      repeat: 20
+      line: "{iso} h sshd[1]: Failed password for root from 203.0.113.32 port {port} ssh2"
+
+- rule: SSH_BRUTE_FORCE_SUBNET
+  parser: ssh-auth
+  fires:
+    - name: five addresses in one /24, one failure each (the first is blocked)
+      ip: 198.51.100.10
+      repeat: 5
+      line: "{iso} h sshd[1]: Failed password for root from 198.51.100.1{i} port {port} ssh2"
+    - name: ... and so is the fifth
+      ip: 198.51.100.14
+      repeat: 5
+      line: "{iso} h sshd[1]: Failed password for root from 198.51.100.1{i} port {port} ssh2"
+    - name: a sixth from that /24 after it is flagged
+      ip: 198.51.100.99
+      lines:
+        - "{iso} h sshd[1]: Failed password for root from 198.51.100.10 port {port} ssh2"
+        - "{iso} h sshd[1]: Failed password for root from 198.51.100.11 port {port} ssh2"
+        - "{iso} h sshd[1]: Failed password for root from 198.51.100.12 port {port} ssh2"
+        - "{iso} h sshd[1]: Failed password for root from 198.51.100.13 port {port} ssh2"
+        - "{iso} h sshd[1]: Failed password for root from 198.51.100.14 port {port} ssh2"
+        - "{iso} h sshd[1]: Failed password for root from 198.51.100.99 port {port} ssh2"
+    - name: IPv6, five /64s in one /48
+      ip: "2001:db8:7:1::/64"
+      repeat: 5
+      line: "{iso} h sshd[1]: Failed password for root from 2001:db8:7:{i}::9 port {port} ssh2"
+  quiet:
+    - name: four addresses in one /24
+      ip: any
+      repeat: 4
+      line: "{iso} h sshd[1]: Failed password for root from 198.51.100.2{i} port {port} ssh2"
+    - name: five addresses in five /24s
+      ip: any
+      repeat: 5
+      line: "{iso} h sshd[1]: Failed password for root from 198.51.10{i}.7 port {port} ssh2"
+    - name: an office where someone logs in between typos
+      ip: any
+      lines:
+        - "{iso} h sshd[1]: Failed password for alice from 192.0.2.10 port {port} ssh2"
+        - "{iso} h sshd[1]: Failed password for bob from 192.0.2.11 port {port} ssh2"
+        - "{iso} h sshd[1]: Failed password for carol from 192.0.2.12 port {port} ssh2"
+        - "{iso} h sshd[1]: Accepted password for carol from 192.0.2.12 port {port} ssh2"
+        - "{iso} h sshd[1]: Failed password for dave from 192.0.2.13 port {port} ssh2"
+        - "{iso} h sshd[1]: Failed password for erin from 192.0.2.14 port {port} ssh2"
+    - name: five in one /24, over more than an hour
+      ip: any
+      step: 1000
+      repeat: 5
+      line: "{iso} h sshd[1]: Failed password for root from 198.51.100.3{i} port {port} ssh2"
+
+- rule: SSH_PROBE
+  parser: ssh-auth
+  fires:
+    - name: two HTTP requests to the SSH port
+      ip: 203.0.113.40
+      repeat: 2
+      line: "{syslog} h sshd-session[1]: banner exchange: Connection from 203.0.113.40 port {port}: invalid format"
+    - name: SSH protocol 1, then old algorithms twice
+      ip: 203.0.113.41
+      lines:
+        - "{syslog} h sshd-session[1]: banner exchange: Connection from 203.0.113.41 port {port}: could not read protocol version"
+        - "{syslog} h sshd-session[1]: Unable to negotiate with 203.0.113.41 port {port}: no matching key exchange method found. Their offer: diffie-hellman-group1-sha1 [preauth]"
+        - "{syslog} h sshd-session[1]: Unable to negotiate with 203.0.113.41 port {port}: no matching host key type found. Their offer: ssh-dss [preauth]"
+    - name: a connection that crashed sshd
+      ip: 203.0.113.42
+      line: "{syslog} h sshd[1]: drop connection #0 from [203.0.113.42]:{port} on [192.0.2.1]:22 penalty: caused crash"
+    - name: older sshd wording
+      ip: 203.0.113.43
+      lines:
+        - "{syslog} h sshd[1]: Bad protocol version identification 'GET / HTTP/1.1' from 203.0.113.43 port {port}"
+        - "{syslog} h sshd[1]: Protocol major versions differ for 203.0.113.43 port {port}: SSH-2.0-OpenSSH_7.4 vs. SSH-1.5-Nmap-SSH1-Hostkey"
+  quiet:
+    - name: banner grabs, port checks and health checks every minute
+      ip: 203.0.113.44
+      step: 60
+      repeat: 10
+      line: "{syslog} h sshd-session[1]: Connection closed by 203.0.113.44 port {port} [preauth]"
+    - name: one HTTP request to the SSH port
+      ip: 203.0.113.45
+      line: "{syslog} h sshd-session[1]: banner exchange: Connection from 203.0.113.45 port {port}: invalid format"
+    - name: an old client that can't agree on algorithms, then logs in
+      ip: 203.0.113.46
+      lines:
+        - "{syslog} h sshd-session[1]: Unable to negotiate with 203.0.113.46 port {port}: no matching host key type found. Their offer: ssh-rsa [preauth]"
+        - "{syslog} h sshd-session[1]: Unable to negotiate with 203.0.113.46 port {port}: no matching host key type found. Their offer: ssh-rsa [preauth]"
+        - "{syslog} h sshd-session[1]: Unable to negotiate with 203.0.113.46 port {port}: no matching host key type found. Their offer: ssh-rsa [preauth]"
+        - "{syslog} h sshd[1]: Accepted publickey for ann from 203.0.113.46 port {port} ssh2: RSA SHA256:abc"
+        - "{syslog} h sshd-session[1]: Unable to negotiate with 203.0.113.46 port {port}: no matching host key type found. Their offer: ssh-rsa [preauth]"
+
+- rule: RISK_CROSS_SERVICE
+  parser: ssh-auth
+  fires:
+    - name: the risk score reports an address two services caught
+      ip: 203.0.113.50
+      events:
+        - type: risk_cross_service
+          ip: 203.0.113.50
+          detail: "ssh, web; risk 35"
+  quiet:
+    - name: SSH alone (the risk score reports nothing)
+      ip: any
+      repeat: 8
+      line: "{iso} h sshd[1]: Failed password for root from 203.0.113.51 port {port} ssh2"

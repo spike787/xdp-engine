@@ -23,6 +23,9 @@ Public data, downloaded into DIR on the first run (default
     in --review for a person to judge.
   - Real SSH traffic: loghub's OpenSSH_2k.log, 2,000 lines from a server on
     the internet. Every address with failed logins counts as an attacker.
+  - sshd log lines: fail2ban's test file for its sshd filter (GPL-2.0, only
+    read here), 159 lines from many sshd versions, each marked with whether
+    fail2ban counts it against an address and which one.
 
 Everything runs through build/replay-cli with config/rules.yaml, exactly as
 the engine would read those logs. Needs git and network access on the first
@@ -52,6 +55,7 @@ SOURCES = {
                  ["Common Data Formats/nginx_logs", "Common Data Formats/apache_logs"]),
 }
 LOGHUB_SSH = "https://raw.githubusercontent.com/logpai/loghub/master/OpenSSH/OpenSSH_2k.log"
+F2B_SSHD = "https://raw.githubusercontent.com/fail2ban/fail2ban/master/fail2ban/tests/files/logs/sshd"
 
 # Category -> (folder in PayloadsAllTheThings, request it goes into, the
 # ordinary value it is appended to, or None where appending makes no sense).
@@ -95,10 +99,11 @@ def fetch(data):
             subprocess.run(["git", "clone", "-q", "--depth", "1", "--filter=blob:none", "--sparse", url, dest],
                            check=True)
             subprocess.run(["git", "-C", dest, "sparse-checkout", "set", *paths], check=True)
-    ssh = os.path.join(data, "OpenSSH_2k.log")
-    if not os.path.exists(ssh):
-        print(f"downloading {LOGHUB_SSH} ...", file=sys.stderr)
-        subprocess.run(["curl", "-fsSL", "-o", ssh, LOGHUB_SSH], check=True)
+    for url, name in ((LOGHUB_SSH, "OpenSSH_2k.log"), (F2B_SSHD, "fail2ban-sshd.log")):
+        path = os.path.join(data, name)
+        if not os.path.exists(path):
+            print(f"downloading {url} ...", file=sys.stderr)
+            subprocess.run(["curl", "-fsSL", "-o", path, url], check=True)
 
 
 def replay(parser, path):
@@ -230,6 +235,59 @@ def real_ssh(data):
     }
 
 
+def counted(e):
+    """An event that counts against its address in a blocking SSH rule."""
+    if e["type"] == "ssh_failed":
+        return True
+    if e["type"] == "ssh_probe":
+        return e["score"] > 0
+    return e["type"] == "ssh_preauth_close" and "left without" in e["detail"]
+
+
+def fail2ban_lines(data, review):
+    """Each line fail2ban's sshd tests mark, against what the parser makes of it."""
+    path = os.path.join(data, "fail2ban-sshd.log")
+    with open(path, encoding="utf-8", errors="replace") as f:
+        lines = f.read().split("\n")
+    events = collections.defaultdict(list)
+    for e in replay(SSH, path)["events"]:
+        events[e["line"]].append(e)
+    out = {"lines": 0, "agree": 0, "only_fail2ban": [], "only_ours": [], "other_address": []}
+    for i, text in enumerate(lines):
+        if not text.startswith("# failJSON:"):
+            continue
+        try:
+            want = json.loads(text[len("# failJSON:"):])
+        except ValueError:
+            continue
+        k = i + 1
+        while k < len(lines) and lines[k].startswith("#"):
+            k += 1
+        ours = [e for e in events.get(k + 1, []) if counted(e)]
+        out["lines"] += 1
+        row = f"{want.get('desc', '')[:70]} | `{lines[k][:160]}`"
+        if want.get("match") and ours:
+            host = want.get("host")
+            if host and ours[0]["src_ip"] != host and re.match(r"[0-9a-fA-F.:]+$", host):
+                out["other_address"].append(f"ours {ours[0]['src_ip']}, fail2ban {host} | {row}")
+            else:
+                out["agree"] += 1
+        elif want.get("match"):
+            out["only_fail2ban"].append(row)
+        elif ours:
+            out["only_ours"].append(row)
+        else:
+            out["agree"] += 1
+    with open(review, "a", encoding="utf-8") as f:
+        f.write("\n## fail2ban's sshd test lines\n")
+        for key, title in (("only_fail2ban", "fail2ban counts, we don't"), ("only_ours", "we count, fail2ban doesn't"),
+                           ("other_address", "both count, different address")):
+            f.write(f"\n### {title}\n\n")
+            for r in out[key]:
+                f.write(f"- {r}\n")
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", default=os.path.expanduser("~/.cache/xdp-engine-accuracy"))
@@ -271,6 +329,15 @@ def main():
     print(f"- Addresses with 8 or more attempts: {s['heavy']}, blocked: {s['heavy_blocked']}")
     print(f"- Not blocked: the rest, each with at most {s['light_max']} attempts (under the 8-in-an-hour threshold)")
     print(f"- Successful logins: {s['logins']}, blocked: {s['logins_blocked']}")
+
+    f = fail2ban_lines(a.data, a.review)
+    print("\n## sshd log lines (fail2ban's sshd test file)\n")
+    print(f"- Lines fail2ban marks: {f['lines']}")
+    print(f"- Same verdict (counted or not, against the same address): {f['agree']}")
+    print(f"- fail2ban counts, we don't: {len(f['only_fail2ban'])}")
+    print(f"- We count, fail2ban doesn't: {len(f['only_ours'])}")
+    print(f"- Both count, against a different address: {len(f['other_address'])}")
+    print(f"Every difference: {a.review}")
 
 
 if __name__ == "__main__":

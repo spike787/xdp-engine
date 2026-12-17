@@ -35,6 +35,16 @@ claim.
   Ubuntu 22.04, 24.04, 26.04 and Debian 12, 13, each tested through
   install, upgrade and removal in CI; releases with SHA256SUMS and signed
   build provenance; `get.sh` installs with one command.
+- **Deeper SSH checks:** probing before login (non-SSH requests, SSH 1,
+  old algorithms, held connections, sshd crashes); guessing on servers
+  that take keys only; slow guessing over a day; guessing spread over a
+  /24, where each address is blocked but never the range. The SSH parser
+  can't be made to blame an address the client chose, through its user
+  name or a key certificate. Rule counts survive restarts.
+- **Risk across services:** one score per address from all its alerts,
+  halving weekly; an address caught by two services (SSH and web, say) is
+  blocked for a day. Repeat offences and scores are remembered for 30
+  days (`engine-cli risk`).
 - **Deeper web checks:** cookies, headers and request bodies checked
   inline; the OWASP Core Rule Set's lists (sensitive files, system files,
   shell commands, PHP functions, Java classes, scanners); template
@@ -49,12 +59,6 @@ claim.
 
 ## Next, in order
 
-### C. Depth: catch more of what is covered
-11. Deeper SSH: probing before login, slow attacks over days, attacks
-    spread across a subnet or provider.
-12. One risk score per address across all services; weeks-long memory for
-    repeat offenders.
-
 ### D. Range: more services
 13. Rule packs: Caddy, Traefik, Apache; WordPress; Postfix and Dovecot.
 14. More packs: Nextcloud, Gitea, Vaultwarden, Jellyfin; MySQL,
@@ -68,7 +72,9 @@ claim.
     server's user, crypto-mining pools, new SSH keys, cron jobs or
     listening ports. Kill the process and block the address that caused
     it.
-17. Offline blocklists (Spamhaus DROP, FireHOL) in the kernel table.
+17. Offline blocklists (Spamhaus DROP, FireHOL) in the kernel table, and
+    an offline provider (ASN) database to count attacks spread over one
+    provider.
 18. A wider benchmark: Inner Warden, reaction and fail2ban-rs in
     `tools/compare.py`.
 

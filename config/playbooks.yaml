@@ -12,6 +12,31 @@ SSH_LOGIN_AFTER_FAILURES:
   - step: enrich
   - step: notify
   - step: record
+SSH_ABANDONED_LOGINS:
+  - step: enrich
+  - step: block
+  - step: notify
+  - step: record
+SSH_BRUTE_FORCE_SLOW:
+  - step: enrich
+  - step: block
+  - step: notify
+  - step: record
+SSH_BRUTE_FORCE_SUBNET:
+  - step: enrich
+  - step: block
+  - step: notify
+  - step: record
+SSH_PROBE:
+  - step: enrich
+  - step: block
+  - step: notify
+  - step: record
+RISK_CROSS_SERVICE:
+  - step: enrich
+  - step: block
+  - step: notify
+  - step: record
 
 # One entry per rule name in rules.yaml: PlaybookRunner looks a playbook up
 # by the exact rule name, so a rule without an entry here alerts but never

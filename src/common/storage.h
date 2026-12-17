@@ -66,6 +66,20 @@ struct RetentionPolicy {
     // alerts are no longer stored (counted in skipped_rows()); decisions and
     // actions still are, so blocking keeps working.
     int64_t min_free_bytes = 256LL * 1024 * 1024;
+    // How long a block is remembered for the escalation ladder (a repeat
+    // offender gets a longer block), and how long an address's risk is kept.
+    int64_t offenders_ms = 30LL * 24 * 3600 * 1000;
+};
+
+// One address's risk across services (engine/risk.h), as stored.
+struct RiskRow {
+    std::string ip;
+    double score = 0;          // as of updated_ms; it halves every week
+    int64_t updated_ms = 0;
+    int64_t ssh_ms = 0, web_ms = 0, dns_ms = 0, net_ms = 0;  // last alert per service
+    int64_t cross_ms = 0;      // last risk_cross_service event
+    int alerts = 0;
+    std::string last_rule;
 };
 
 struct ExportPage {
@@ -75,7 +89,7 @@ struct ExportPage {
 
 class Storage {
 public:
-    static constexpr int kSchemaVersion = 4;
+    static constexpr int kSchemaVersion = 5;
     static constexpr std::size_t kDefaultQueueLimit = 100000;
 
     // Opens (creating if needed) and brings the schema up to date. Events
@@ -96,6 +110,13 @@ public:
     // disk. If the queue is full the row is dropped and counted (see
     // dropped_rows()) rather than blocking detection.
     void insert_event(const Event& e);
+    // Stored events of these types since `since_ms`, oldest first, at most
+    // `limit` (the newest kept): what the rules had seen before a restart.
+    std::vector<Event> recent_events(int64_t since_ms, const std::vector<std::string>& types, std::size_t limit);
+    // Risk rows updated since `since_ms`, highest score first, at most
+    // `limit`; and one row written (insert or replace).
+    std::vector<RiskRow> load_risk(int64_t since_ms, std::size_t limit);
+    void save_risk(const RiskRow& r);
     void insert_alert(const Alert& a);
     void insert_action(const ActionRecord& act);
 

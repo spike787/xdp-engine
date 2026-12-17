@@ -15,6 +15,7 @@
 
 #include "event.h"
 #include "playbook_runner.h"
+#include "risk.h"
 #include "rule_engine.h"
 #include "storage.h"
 
@@ -56,6 +57,9 @@ public:
 
     EventSink(RuleEngine& rules, PlaybookRunner& runner, Storage& storage)
         : rules_(rules), runner_(runner), storage_(storage) {}
+    // Every alert also adds to its address's risk score; a cross-service
+    // event it produces is handled like any other event.
+    void set_risk(RiskBook* risk) { risk_ = risk; }
 
     // Events with persist=false (one per HTTP request, say) only feed the
     // rules; the rest are logged and stored first.
@@ -75,6 +79,7 @@ private:
     RuleEngine& rules_;
     PlaybookRunner& runner_;
     Storage& storage_;
+    RiskBook* risk_ = nullptr;
     MinuteBudget event_budget_{"events", kSpoofableEventsPerMinute};
     MinuteBudget alert_budget_{"alerts", kSpoofableAlertsPerMinute};
 };

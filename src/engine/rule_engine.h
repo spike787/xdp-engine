@@ -10,6 +10,7 @@
 #include <atomic>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 #include <yaml-cpp/yaml.h>
 #include <nlohmann/json.hpp>
 #include "event.h"
@@ -35,6 +36,9 @@ struct Alert {
     // rules.yaml `simulate: true`: the block step only records what it
     // would have blocked.
     bool simulate = false;
+    // Which service the rule watches (ssh, web, dns, network; empty for
+    // rules on the risk score itself): for the risk score across services.
+    std::string service;
     
     nlohmann::json to_json() const {
         return nlohmann::json{
@@ -71,7 +75,8 @@ struct RuleDef {
     
     // Threshold-rule options:
     //   group_by   what a window is kept per: src_ip (default), user,
-    //              target (request path) or global (one window for all)
+    //              target (request path), src_net (the /24 or /48) or
+    //              global (one window for all)
     //   distinct   count different values of src_ip / user / target in the
     //              window instead of events
     //   detail_contains / status   only events whose detail contains the
@@ -79,6 +84,11 @@ struct RuleDef {
     //   cooldown   after an alert, none for the same key for this long
     std::string group_by = "src_ip";
     std::string distinct;
+    //   alert_each (with distinct: src_ip)   once a group is over the
+    //              threshold, alert on every source counted, one alert
+    //              each, and on each new one until the window passes:
+    //              each address is blocked, never the whole range
+    bool alert_each = false;
     std::string detail_contains;
     std::vector<int> status;
     int64_t cooldown_ms = 0;
@@ -109,7 +119,15 @@ struct RuleDef {
     
     // For signatures
     std::vector<std::string> patterns;
+
+    // ssh, web, dns or network, from the event types it consumes; empty for
+    // rules on the risk score itself (risk_*).
+    std::string service;
 };
+
+// The service an event type comes from: ssh_* ssh, http_* web, dns_* dns,
+// risk_* none (""), anything else (kernel events) network.
+std::string service_of_event_type(const std::string& type);
 
 // Event types produced from a single packet with no handshake, so the
 // source address is whatever the sender put in the IP header. Everything
@@ -148,6 +166,17 @@ public:
     // cooldowns), as if freshly loaded. The rules themselves stay.
     void reset_state();
 
+    // After a restart: feeds stored events through the rules whose windows
+    // are long enough to matter (an hour or more; not ratio or forgeable
+    // rules), so their counts carry on where they were. Alerts are
+    // discarded: they fired, or not, before the restart. Returns how many
+    // events were used.
+    std::size_t warm_up(const std::vector<Event>& events);
+    // The event types and how far back warm_up() wants (0: nothing).
+    std::vector<std::string> warm_types() const;
+    int64_t warm_window_ms() const;
+    static bool warmable(const RuleDef& r);
+
     // Takes the rules of `fresh` (a newly loaded rules.yaml). A rule that
     // keeps its name and what it counts (type, match_type, group_by,
     // distinct, sum, steps and the event filters) keeps its windows and
@@ -179,6 +208,13 @@ private:
     std::unordered_map<std::string, std::unordered_map<std::string, std::vector<int64_t>>> totals_;
     // rule -> key -> no alerts before this time
     std::unordered_map<std::string, std::unordered_map<std::string, int64_t>> cooldowns_;
+    // alert_each rules: rule -> group over the threshold -> until when, and
+    // the sources already alerted on
+    struct Flagged {
+        int64_t until = 0;
+        std::unordered_set<std::string> alerted;
+    };
+    std::unordered_map<std::string, std::unordered_map<std::string, Flagged>> flagged_;
 
     struct SeqState {
         std::size_t next_step_idx = 0;
@@ -187,6 +223,7 @@ private:
     // rule_name -> (ip -> SeqState); an entry exists only once step 0 matched
     std::unordered_map<std::string, std::unordered_map<std::string, SeqState>> seq_states_;
 
+    bool warming_ = false;         // inside warm_up(): only warmable rules run
     int64_t watermark_ms_ = 0;     // latest event time seen
     int64_t last_sweep_ms_ = 0;
     uint64_t since_sweep_ = 0;
