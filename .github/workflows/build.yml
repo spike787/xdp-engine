@@ -76,7 +76,10 @@ jobs:
       run: |
         expect=ok
         [[ ${{ matrix.kernel }} == v5.10 ]] && expect=refused
-        vng -r ${{ matrix.kernel }} --user root -- tools/kernel_check.sh "$expect"
+        vng -r ${{ matrix.kernel }} --user root -- tools/kernel_check.sh "$expect" && exit 0
+        echo "failed; again with the VM's boot messages:"
+        vng --verbose -r ${{ matrix.kernel }} --user root -- tools/kernel_check.sh "$expect" || true
+        exit 1
 
   # Unit tests under ASan+UBSan and under TSan.
   sanitizers:
