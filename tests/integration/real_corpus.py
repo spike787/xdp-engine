@@ -12,6 +12,11 @@
       Counts the attack addresses that got an alert (recall) and the benign
       addresses that got an alert or a block. Fails if recall is under
       MIN_RECALL or anything benign was flagged.
+
+  real_corpus.py inline ATTACK_MAP BENIGN_MAP MIN_REFUSED
+      From the statuses nginx answered: the share of attacks refused (403)
+      before reaching the app, and benign requests refused. Fails if the
+      share is under MIN_REFUSED or anything benign was refused.
 """
 import socket
 import sqlite3
@@ -82,10 +87,27 @@ def score(attack_map, benign_map, db_path, min_recall):
     return 0 if recall >= float(min_recall) and not flagged else 1
 
 
+def inline(attack_map, benign_map, min_refused):
+    attacks, benign = read_map(attack_map), read_map(benign_map)
+    refused = [t for _, status, t in attacks if status == "403"]
+    passed = [f"{t} (nginx {status})" for _, status, t in attacks if status != "403"]
+    wrongly = [t for _, status, t in benign if status == "403"]
+    share = len(refused) / len(attacks)
+    print(f"inline: {len(refused)}/{len(attacks)} attacks refused before reaching the app ({share:.0%}; "
+          f"the bar is {float(min_refused):.0%}); benign refused: {len(wrongly)}/{len(benign)}")
+    for p in passed:
+        print(f"  passed on (left to the log): {p}")
+    for w in wrongly:
+        print(f"  benign refused: {w}")
+    return 0 if share >= float(min_refused) and not wrongly else 1
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 6 and sys.argv[1] == "send":
         send(*sys.argv[2:])
     elif len(sys.argv) == 6 and sys.argv[1] == "score":
         sys.exit(score(*sys.argv[2:]))
+    elif len(sys.argv) == 5 and sys.argv[1] == "inline":
+        sys.exit(inline(*sys.argv[2:]))
     else:
         sys.exit(__doc__)

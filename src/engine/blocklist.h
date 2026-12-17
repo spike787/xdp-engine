@@ -61,6 +61,10 @@ public:
     // one: the engine ends the address's open connections (conn_reset.h).
     void set_on_block(std::function<void(const lpm_key&)> f) { on_block_ = std::move(f); }
 
+    // Whether the kernel block list drops `addr` now: an entry covering it
+    // that hasn't expired. False without a kernel block list.
+    bool blocked_in_kernel(const std::string& addr) const;
+
     // Every active decision, with whether bouncer-xdp has applied it yet.
     void print_blocked(const std::function<void(const std::string&)>& out);
 

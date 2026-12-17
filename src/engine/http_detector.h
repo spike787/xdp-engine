@@ -26,6 +26,12 @@ public:
 
     void process_line(const std::string& line);
 
+    // The classifier in use now (the inline check shares it).
+    std::shared_ptr<const HttpClassifier> classifier() {
+        std::lock_guard<std::mutex> lock(classifier_mutex_);
+        return classifier_;
+    }
+
     // Uses `classifier` from the next line on (a config reload).
     void set_classifier(std::shared_ptr<const HttpClassifier> classifier) {
         std::lock_guard<std::mutex> lock(classifier_mutex_);

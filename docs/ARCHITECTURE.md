@@ -20,6 +20,7 @@ flowchart TD
     XDP -->|drop or pass| Net["Linux network stack & services<br>(SSH, nginx, DNS)"]
     XDP -.->|ring buffer: scans, floods, sweeps<br>maps: counters| Engine
     Net -->|auth, access & DNS logs| Engine["engine<br>parsers → rules → playbooks"]
+    Net <-.->|"nginx auth_request: pass or refuse<br>(inline check)"| Engine
     Engine -->|block/unblock decisions| DB[("SQLite<br>/var/lib/xdp-engine/engine.db")]
     Engine -->|"each block, at once"| XDP
     CLI["engine-cli"] <-->|"/run/xdp_engine.sock<br>root + group xdp-engine"| Engine

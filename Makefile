@@ -56,7 +56,8 @@ ENGINE_LIB_SRC := src/engine/rule_engine.cpp src/engine/playbook_runner.cpp \
                   src/engine/options.cpp src/engine/preflight.cpp src/engine/host_info.cpp \
                   src/engine/xdp_maps.cpp src/engine/blocklist.cpp src/engine/event_sink.cpp \
                   src/engine/kernel_events.cpp src/engine/commands.cpp src/engine/control.cpp \
-                  src/engine/check_config.cpp src/engine/conn_reset.cpp
+                  src/engine/check_config.cpp src/engine/conn_reset.cpp \
+                  src/engine/inline_check.cpp
 ENGINE_LIBS := -lbpf -lelf -lz -lyaml-cpp -lsqlite3 -lcurl -lcrypto $(DETECT_LIBS)
 
 TEST_SRC := $(wildcard tests/test_*.cpp)

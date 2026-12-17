@@ -159,6 +159,16 @@ bool BlockList::unblock(const std::string& text) {
     return true;
 }
 
+bool BlockList::blocked_in_kernel(const std::string& addr) const {
+    if (blocked_fd_ < 0) return false;
+    auto key = addrpfx::parse(addr);
+    if (!key) return false;
+    key->prefixlen = 128;  // the address itself; the trie finds the entry covering it
+    block_record rec{};
+    if (bpf_map_lookup_elem(blocked_fd_, &*key, &rec) != 0) return false;
+    return rec.expires_at_ns == 0 || rec.expires_at_ns > ktime::mono_now_ns();
+}
+
 void BlockList::print_blocked(const std::function<void(const std::string&)>& out) {
     if (!storage_) {
         out("Active Blocks: <storage unavailable>");

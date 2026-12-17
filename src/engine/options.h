@@ -22,6 +22,9 @@ struct Options {
     std::string auth_log;  // file, or "journald"; default picked by parse_options
     std::string access_log = "/var/log/nginx/access.log";
     std::string dns_log;   // optional: --dns-log
+    // --inline-check: the socket nginx asks before passing a request on
+    // (inline_check.h). "auto": next to the control socket; "off": none.
+    std::string inline_check = "auto";
     std::string state_dir = "state";  // where log read positions survive restarts
     std::string db_path = "engine.db";
     std::string config_dir;  // --config-dir; empty: see paths.h

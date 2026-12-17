@@ -44,6 +44,7 @@
 #include "event_sink.h"
 #include "host_info.h"
 #include "http_detector.h"
+#include "inline_check.h"
 #include "kernel_events.h"
 #include "log_detectors.h"
 #include "logger.h"
@@ -278,6 +279,15 @@ int run_engine(const Options& o) {
         const int control_fd = open_control_socket(control_gid, control_note);
         if (control_fd < 0) log_warn("control socket unavailable, engine-cli won't work: " + control_note);
         else diag << "Control:   " << control_note << "\n";
+        int inline_fd = -1;
+        if (o.inline_check != "off") {
+            const std::string path =
+                o.inline_check == "auto" ? inlinecheck::default_path(control_socket_path()) : o.inline_check;
+            std::string err;
+            inline_fd = inlinecheck::open_socket(path, err);
+            if (inline_fd < 0) log_warn("inline check unavailable, nginx can't ask before passing requests on: " + err);
+            else diag << "Inline:    " << path << " (nginx auth_request; see deploy/nginx/)\n";
+        }
 
         if (!drop_privileges(o, pre)) return 1;
         if (auto e = syscall_filter::install(); !e.empty()) log_warn("system call filter not installed: " + e);
@@ -318,6 +328,12 @@ int run_engine(const Options& o) {
         TrustedProxies trusted_proxies;
         for (const auto& p : o.trusted_proxies) trusted_proxies.add(p);
         HttpDetector http{o.access_log, rules, on_event, o.state_dir, trusted_proxies};  // starts its own thread
+        std::unique_ptr<inlinecheck::Server> inline_check;
+        if (inline_fd >= 0) {
+            inline_check = std::make_unique<inlinecheck::Server>(
+                inline_fd, std::make_shared<const inlinecheck::Rules>(inlinecheck::rules_for(rules, runner.playbooks())),
+                [&http] { return http.classifier(); }, blocklist, enforce_mode);
+        }
         std::unique_ptr<DnsDetector> dns;
         std::jthread dns_thread;
         if (!o.dns_log.empty()) {
@@ -346,6 +362,10 @@ int run_engine(const Options& o) {
                 {"http_lines_oversized", http.oversized_dropped()},
                 {"http_lines_unparsed", http.unparsed_lines()},
                 {"http_lines_proxy_unattributed", http.proxy_unattributed()},
+                {"inline_allowed", inline_check ? inline_check->allowed() : 0},
+                {"inline_refused", inline_check ? inline_check->denied() : 0},
+                {"inline_would_refuse", inline_check ? inline_check->would_deny() : 0},
+                {"inline_decide_microseconds", inline_check ? inline_check->decide_nanoseconds() / 1000 : 0},
                 {"webhooks_sent", notifier.sent()},
                 {"webhooks_failed", notifier.failed()},
                 {"webhooks_dropped", notifier.dropped()},
@@ -379,6 +399,10 @@ int run_engine(const Options& o) {
                 http.set_classifier(std::make_shared<const HttpClassifier>(fresh_rules));
                 const std::size_t fresh = rules.adopt_rules(fresh_rules);
                 runner.adopt_config(fresh_runner);
+                if (inline_check) {
+                    inline_check->set_rules(std::make_shared<const inlinecheck::Rules>(
+                        inlinecheck::rules_for(fresh_rules, fresh_runner.playbooks())));
+                }
                 const std::size_t n = fresh_rules.get_rules().size();
                 std::string msg = "reloaded " + std::to_string(n) + " rules and " +
                                   std::to_string(fresh_runner.playbooks().size()) + " playbooks; " +
