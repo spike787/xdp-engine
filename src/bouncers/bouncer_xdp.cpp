@@ -42,6 +42,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "bpf_program.h"
+#include "bpf_support.h"
 #include "bouncer_diff.h"
 #include "capdrop.h"
 #include "privdrop.h"
@@ -205,7 +207,8 @@ int run_cleanup(const std::string& iface) {
     } else {
         __u32 prog_id = 0;
         if (link_fd < 0 && bpf_xdp_query_id(ifindex, 0, &prog_id) == 0 && prog_id > 0) {
-            DECLARE_LIBBPF_OPTS(bpf_xdp_attach_opts, attach_opts);
+            struct bpf_xdp_attach_opts attach_opts{};  // LIBBPF_OPTS warns in C++
+            attach_opts.sz = sizeof attach_opts;
             if (bpf_xdp_detach(ifindex, 0, &attach_opts) == 0) {
                 std::cout << "Detached XDP program (ID: " << prog_id << ") from " << iface << "\n";
             } else {
@@ -234,10 +237,33 @@ int main(int argc, char** argv) {
                      "[--lapi-client-key FILE] [--lapi-insecure-skip-verify] [--user NAME]\n"
                      "       [--state-entries N] [--min-prefix4 N] [--min-prefix6 N] [--udp-count-below PORT]\n";
         std::cerr << "       sudo " << argv[0] << " cleanup <iface>\n";
+        std::cerr << "       sudo " << argv[0] << " check    (can this kernel run the XDP program?)\n";
         return 1;
     }
 
     std::string first_arg = argv[1];
+    if (first_arg == "check") {
+        // Loads nothing that stays: tries each BPF feature the program
+        // uses, then the program itself (verifier included), and unloads.
+        const auto missing = bpfsupport::missing();
+        if (!missing.empty()) {
+            std::cerr << "[bouncer-xdp] " << bpfsupport::explain(missing) << "\n";
+            return 1;
+        }
+        std::string from;
+        struct bpf_object* probe = bpfprog::open(from);
+        const int err = probe ? bpf_object__load(probe) : -errno;
+        bpf_object__close(probe);
+        if (err) {
+            std::cerr << "[bouncer-xdp] Linux " << bpfsupport::kernel_release()
+                      << " has every BPF feature the program uses, but refused the program (" << from
+                      << "): " << std::strerror(-err) << ". Please report this with the kernel version.\n";
+            return 1;
+        }
+        std::cout << "[bouncer-xdp] Linux " << bpfsupport::kernel_release()
+                  << " can run the XDP program (" << from << ", " << bpfprog::embedded_size() << " bytes)\n";
+        return 0;
+    }
     if (first_arg == "cleanup") {
         if (argc < 3) {
             std::cerr << "Usage: sudo " << argv[0] << " cleanup <iface>\n";
@@ -376,24 +402,18 @@ int main(int argc, char** argv) {
         }
     }
     {
-        std::string bpf_obj_path = "xdp_prog.bpf.o";
-        char proc_exe[256];
-        ssize_t len = readlink("/proc/self/exe", proc_exe, sizeof(proc_exe) - 1);
-        if (len != -1) {
-            proc_exe[len] = '\0';
-            std::string exe_path(proc_exe);
-            size_t last_slash = exe_path.find_last_of('/');
-            if (last_slash != std::string::npos) {
-                std::string candidate = exe_path.substr(0, last_slash) + "/xdp_prog.bpf.o";
-                if (access(candidate.c_str(), R_OK) == 0) bpf_obj_path = candidate;
-            }
-        }
-
-        obj = bpf_object__open_file(bpf_obj_path.c_str(), nullptr);
-        if (!obj) {
-            std::cerr << "open failed: " << std::strerror(errno) << "\n";
+        if (const auto missing = bpfsupport::missing(); !missing.empty()) {
+            std::cerr << "[bouncer-xdp] " << bpfsupport::explain(missing) << "\n";
             return 1;
         }
+        std::string bpf_from;
+        obj = bpfprog::open(bpf_from);
+        if (!obj) {
+            std::cerr << "[bouncer-xdp] cannot open the XDP program (" << bpf_from << "): " << std::strerror(errno)
+                      << "\n";
+            return 1;
+        }
+        if (bpf_from != "built in") std::cout << "[bouncer-xdp] using the XDP program in " << bpf_from << "\n";
         if (state_entries == 0) state_entries = map_sizes::entries_for_ram(map_sizes::total_ram());
         for (const char* name : {"rate_state", "udp_rate_state", "probe_state", "icmp_sweep_state"}) {
             struct bpf_map* m = bpf_object__find_map_by_name(obj, name);
@@ -422,7 +442,8 @@ int main(int argc, char** argv) {
             }
         }
         if (int err = bpf_object__load(obj)) {
-            std::cerr << "load failed: " << std::strerror(-err) << "\n";
+            std::cerr << "[bouncer-xdp] the kernel refused the XDP program: " << std::strerror(-err)
+                      << " (Linux " << bpfsupport::kernel_release() << "; the lines above are the verifier's)\n";
             return 1;
         }
         std::size_t copied = 0;

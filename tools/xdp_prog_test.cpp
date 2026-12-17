@@ -42,6 +42,8 @@
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
 
+#include "bpf_program.h"
+#include "bpf_support.h"
 #include "common.h" // block_record, drop_event, REASON_*
 #include "addr_prefix.h"
 #include "paths.h"
@@ -373,12 +375,16 @@ std::uint64_t sum_percpu(int map_fd, std::uint32_t key, int ncpus) {
 
 int main(int argc, char** argv) {
     const bool bench = argc > 1 && std::string(argv[1]) == "--bench";
-    // build/xdp_prog.bpf.o sits next to this program (build/xdp-prog-test).
-    const std::string obj_path = paths::program_dir() + "/xdp_prog.bpf.o";
-    struct bpf_object* obj = bpf_object__open_file(obj_path.c_str(), nullptr);
+    // The same program bouncer-xdp carries (bpf_program.h).
+    std::string from;
+    struct bpf_object* obj = bpfprog::open(from);
     if (!obj) {
-        std::fprintf(stderr, "bpf_object__open_file failed - run this from the repo root, "
-                              "after 'make xdp_prog.bpf.o'\n");
+        std::fprintf(stderr, "cannot open the XDP program (%s): %s\n", from.c_str(), std::strerror(errno));
+        return 1;
+    }
+    std::printf("Linux %s\n", bpfsupport::kernel_release().c_str());
+    if (const auto missing = bpfsupport::missing(); !missing.empty()) {
+        std::fprintf(stderr, "%s\n", bpfsupport::explain(missing).c_str());
         return 1;
     }
     if (bpf_object__load(obj)) {
@@ -386,7 +392,7 @@ int main(int argc, char** argv) {
                               "XDP-type BPF program at all - see ADR-0006)\n", std::strerror(errno));
         return 1;
     }
-    std::printf("verifier accepted xdp_prog.bpf.o\n\n");
+    std::printf("verifier accepted the XDP program (%s)\n\n", from.c_str());
 
     struct bpf_program* prog = bpf_object__find_program_by_name(obj, "xdp_firewall");
     int prog_fd = bpf_program__fd(prog);

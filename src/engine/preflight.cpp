@@ -161,7 +161,8 @@ PreflightResult run_preflight(const Options& o, std::ostream& diag) {
 std::string xdp_attach_mode(const std::string& iface) {
     const unsigned ifindex = if_nametoindex(iface.c_str());
     if (ifindex == 0) return "unknown (no interface " + iface + ")";
-    LIBBPF_OPTS(bpf_xdp_query_opts, q);
+    struct bpf_xdp_query_opts q{};  // LIBBPF_OPTS warns in C++
+    q.sz = sizeof q;
     if (bpf_xdp_query(static_cast<int>(ifindex), 0, &q) != 0) return "unknown (cannot query " + iface + ")";
     switch (q.attach_mode) {
         case XDP_ATTACHED_DRV: return "native (in the driver)";

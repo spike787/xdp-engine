@@ -46,7 +46,7 @@ if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != root ]]; then
     echo "Building as $SUDO_USER..."
     runuser -u "$SUDO_USER" -- make all
 else
-    for b in "${BINARIES[@]}" xdp_prog.bpf.o; do
+    for b in "${BINARIES[@]}"; do
         if [[ ! -e build/$b ]]; then
             echo "$b is missing. Build first as a normal user (make all), then run sudo ./install.sh." >&2
             exit 1
@@ -81,7 +81,8 @@ done
 echo "Installing programs to $PREFIX..."
 install -d -m 0755 -o root -g root "$PREFIX"
 install -m 0755 -o root -g root "${BINARIES[@]/#/build/}" "$PREFIX/"
-install -m 0644 -o root -g root build/xdp_prog.bpf.o "$PREFIX/"
+# bouncer-xdp carries the XDP program inside it now.
+rm -f "$PREFIX/xdp_prog.bpf.o"
 # The nginx snippet for the inline check (deploy/nginx/xdp-engine.conf).
 install -d -m 0755 -o root -g root "$PREFIX/nginx"
 install -m 0644 -o root -g root deploy/nginx/xdp-engine.conf "$PREFIX/nginx/"
@@ -212,6 +213,14 @@ Start:    sudo systemctl enable --now xdp-engine-api xdp-engine-bouncer xdp-engi
 Status:   systemctl status xdp-engine     Logs: journalctl -u xdp-engine -f
 Dashboard: http://127.0.0.1:8088/ui/ (your LOCAL_API_PORT; sign in with LOCAL_API_TOKEN from $CONF/xdp-engine.env)
 EOF
+# Can this kernel run the XDP program? (bouncer-xdp check tries each BPF
+# feature and the program itself, then unloads them.)
+KERNEL_OK=1
+CHECK=$("$PREFIX/bouncer-xdp" check 2>&1) || KERNEL_OK=0
+echo "Kernel:   ${CHECK#\[bouncer-xdp\] }"
+if [[ $KERNEL_OK == 0 ]]; then
+    echo "          xdp-engine-bouncer won't start here: start xdp-engine-nft instead of it."
+fi
 if command -v nginx >/dev/null 2>&1 || [[ -x /usr/sbin/nginx ]]; then
     if grep -rqs "$PREFIX/nginx/xdp-engine.conf" /etc/nginx; then
         echo "nginx:    asks the engine before passing requests on (include found in /etc/nginx)"

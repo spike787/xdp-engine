@@ -39,7 +39,44 @@ jobs:
     - name: XDP program tests (BPF_PROG_TEST_RUN)
       run: |
         make xdp-prog-test
+        sudo ./build/bouncer-xdp check
         sudo ./build/xdp-prog-test
+
+  # The same bouncer-xdp, built once with the pinned libbpf, on kernels from
+  # 5.10 to the newest: each boots in a VM (virtme-ng, Ubuntu's builds of
+  # the upstream kernels). From 5.12 on, the verifier must accept the
+  # program and every packet test must pass; 5.10 lacks BPF atomics and
+  # must be refused with an explanation.
+  kernels:
+    name: kernel ${{ matrix.kernel }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel: [ v5.10, v5.15, v6.1, v6.6, v6.12, v6.18, v7.0 ]
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        submodules: true
+    - name: Install dependencies
+      run: |
+        sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+        sudo apt-get update
+        sudo apt-get install -y $DEPS qemu-system-x86 qemu-utils busybox-static udev kmod zstd
+        pipx install virtme-ng
+    - name: Build (pinned libbpf)
+      run: make -j"$(nproc)" LIBBPF=bundled build/bouncer-xdp build/xdp-prog-test
+    - name: Allow KVM
+      run: |
+        echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+          sudo tee /etc/udev/rules.d/99-kvm4all.rules
+        sudo udevadm control --reload-rules
+        sudo udevadm trigger --name-match=kvm
+    - name: Run on ${{ matrix.kernel }}
+      run: |
+        expect=ok
+        [[ ${{ matrix.kernel }} == v5.10 ]] && expect=refused
+        vng -r ${{ matrix.kernel }} --user root -- tools/kernel_check.sh "$expect"
 
   # Unit tests under ASan+UBSan and under TSan.
   sanitizers:
