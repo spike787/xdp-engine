@@ -515,7 +515,7 @@ TEST(StorageLimits, TrimsOldestHistoryToTheSizeLimit) {
         }
         storage.flush();
         RetentionPolicy r;
-        r.max_bytes = 512 * 1024;
+        r.max_bytes = 1024 * 1024;  // about half of the 6,000 rows, with room for a long host name in each
         storage.set_retention(r);
         EXPECT_GT(storage.prune(evtime::now_ms()), 0);
         auto events = nlohmann::json::parse(storage.export_events("json", "", ""));
