@@ -34,5 +34,6 @@ xdp-engine ($full) unstable; urgency=medium
  -- spike787 <spike787@users.noreply.github.com>  $(LC_ALL=C date -R)
 CHANGELOG
 (cd "$src" && dpkg-buildpackage -b -us -uc)
-cp build/deb/*.deb build/packages/
+# Not the -dbgsym package Debian 13 builds beside it.
+cp build/deb/xdp-engine_*.deb build/packages/
 command ls -1 build/packages/*.deb

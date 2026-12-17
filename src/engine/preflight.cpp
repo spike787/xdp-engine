@@ -51,7 +51,7 @@ std::string wait_for_bouncer(const std::string& iface, std::ostream& diag) {
     if (int fd = bpf_obj_get(link_pin.c_str()); fd >= 0) {
         struct bpf_link_info info{};
         __u32 len = sizeof info;
-        if (bpf_link_get_info_by_fd(fd, &info, &len) == 0 && info.type == BPF_LINK_TYPE_XDP) {
+        if (bpf_obj_get_info_by_fd(fd, &info, &len) == 0 && info.type == BPF_LINK_TYPE_XDP) {
             pinned_if = info.xdp.ifindex;
         }
         close(fd);
