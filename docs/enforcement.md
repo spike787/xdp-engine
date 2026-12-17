@@ -142,6 +142,25 @@ of TLS.
 If Local API is unreachable, both bouncers keep the current blocks ("fail
 static"): they neither drop them all nor block everyone.
 
+## Open connections
+
+A block stops new packets, but connections the address already had would
+only stall until they time out, and resume if the block lapsed. So when
+the engine blocks an address or range, it also resets every TCP
+connection this host has with it, the way `ss -K` does: the local program
+(sshd, nginx) gets ECONNABORTED and the peer a reset. Listening sockets
+and TIME_WAIT are left alone. The engine log says how many:
+
+```
+[BLOCK] reset 1 open connection(s) with 203.0.113.9
+```
+
+It needs a kernel built with `CONFIG_INET_DIAG_DESTROY`, as most
+distribution kernels are (`grep DIAG_DESTROY /boot/config-$(uname -r)`). Without it the engine says so once; blocks work
+as before. It covers blocks the engine makes on this host; a block that
+reaches a host only through Local API (an engine elsewhere) doesn't reset
+connections there.
+
 ## Privileges
 
 Installed with `install.sh`, each program runs as its own user
@@ -159,6 +178,7 @@ it never needs (mount, ptrace, namespaces, modules, the clock and others;
 | `bouncer-xdp` | loading and attaching XDP, pinning | nothing |
 | `bouncer-nft` | nothing beyond switching user | `CAP_NET_ADMIN`, passed to the `nft` it runs |
 | `engine` | opening the pinned maps, creating the control socket, handing its database to the user | nothing, or `CAP_DAC_READ_SEARCH` if a log is root-only |
+| `engine-reset` (the engine's helper) | forked by the engine before it switches user | `CAP_NET_ADMIN`, to reset blocked addresses' open connections |
 | `cleanup` subcommands | detaching, unpinning, removing the table | run as root, once |
 
 Without `--user` (running from a source checkout with `sudo`, as the demo

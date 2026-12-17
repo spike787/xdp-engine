@@ -120,6 +120,7 @@ bool BlockList::block(const std::string& text, std::string_view reason, std::chr
     }
     const auto key = addrpfx::parse(*canon);
     const bool in_kernel = blocked_fd_ >= 0 && key && write_kernel(*key, duration);
+    if (key && on_block_) on_block_(*key);
     const char* how = in_kernel             ? " (dropped in the kernel now)"
                       : blocked_fd_ >= 0    ? " (decision recorded, bouncer-xdp will enforce on its next poll)"
                                             : " (decision recorded, the bouncer will enforce)";
