@@ -53,6 +53,7 @@
 #include "preflight.h"
 #include "privdrop.h"
 #include "rule_engine.h"
+#include "sd_notify.h"
 #include "storage.h"
 #include "syscall_filter.h"
 #include "xdp_maps.h"
@@ -222,6 +223,8 @@ int run_engine(const Options& o) {
     // Startup checks and the banner are for a person at a terminal; with
     // JSON logs they go to stderr so stdout stays one JSON object per line.
     std::ostream& diag = o.log_json ? std::cerr : std::cout;
+    // Opened now, as root; "ready" goes once engine-cli can connect.
+    const sdnotify::Notifier systemd;
 
     // Before anything that can take a while (the preflight waits for the
     // bouncer): SIGHUP's default action would end the engine. A reload asked
@@ -404,7 +407,9 @@ int run_engine(const Options& o) {
             }
         }};
         ControlServer control{control_fd, control_gid, commands};
+        systemd.send("READY=1");
         run_until_stopped(commands, g_running);
+        systemd.send("STOPPING=1");
 
         log_info(maps.present() ? "shutting down (the XDP program and its blocks stay: bouncer-xdp owns them)"
                                 : "shutting down (blocks stay: the bouncer owns them)");

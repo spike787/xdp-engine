@@ -113,30 +113,37 @@ How to read it:
 The test writes 8 failed SSH logins to the log the engine reads, then
 times two things:
 
-- when the block decision appears in the database;
-- when the attacker's next TCP connection fails. The attacker tries
-  every millisecond, so this is timed to about 1 ms.
+- when the attacker's next TCP connection fails. The attacker does
+  nothing but try to connect, about every 0.3 ms, so this is timed to
+  about 0.3 ms;
+- when the block decision was recorded, from its timestamp in the
+  database (whole milliseconds).
 
 It uses the engine, local-api and `bouncer-xdp`, over 20 runs, each
-starting at a random moment. The engine writes each block into the
-kernel block list itself, right after recording it
-([ADR-0017](adr/0017-engine-writes-blocks.md)):
+starting at a random moment. `sudo tools/bench.sh 0 20` runs only this.
 
 | From the 8th failed login to | Machine | Min | Median | Max |
 |---|---|---|---|---|
-| the block decision (engine) | virtual machine | 14 ms | 82 ms | 185 ms |
-| packets dropped | virtual machine | 14 ms | 82 ms | 185 ms |
+| the block decision (engine) | virtual machine | under 1 ms | under 1 ms | under 1 ms |
+| packets dropped | virtual machine | 0.1 ms | 0.7 ms | 1.1 ms |
 
-Packets drop within the same millisecond as the decision. The time to
-the decision is almost all the engine's log poll (every 200 ms).
+Two things make it this fast:
 
-Before, the engine only recorded the decision and `bouncer-xdp` applied it
-on its next poll (every 2 s), which added about a second:
+- **The engine is woken by the kernel when the log changes** (inotify), so
+  it reads a line as soon as it is written. It also re-reads every
+  second in case a change was missed. The journal (`--auth-log
+  journald`) was already read as entries arrive.
+- **The engine writes the block into the kernel block list itself**,
+  right after recording it ([ADR-0017](adr/0017-engine-writes-blocks.md)).
+  `bouncer-xdp`'s poll is the fallback.
 
-| From the 8th failed login to | Machine | Min | Median | Max |
+Before, each step waited for a timer:
+
+| From the 8th failed login to packets dropped | Machine | Min | Median | Max |
 |---|---|---|---|---|
-| packets dropped (bouncer poll only) | laptop | 0.34 s | 1.65 s | 2.28 s |
-| packets dropped (bouncer poll only) | virtual machine | 0.43 s | 1.00 s | 2.18 s |
+| engine checks the log every 200 ms, writes the block itself | virtual machine | 14 ms | 82 ms | 185 ms |
+| as above, and the bouncer applies blocks on its 2 s poll | laptop | 0.34 s | 1.65 s | 2.28 s |
+| as above, and the bouncer applies blocks on its 2 s poll | virtual machine | 0.43 s | 1.00 s | 2.18 s |
 
 ## Related behaviour
 

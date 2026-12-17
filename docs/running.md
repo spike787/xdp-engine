@@ -1,6 +1,9 @@
 # Running by hand
 
 As services, `install.sh` does all of this (see the [README](../README.md#install-as-a-service)).
+The engine and `bouncer-xdp` tell systemd when they are ready, so
+`systemctl start` or `restart` returns only once the bouncer is attached
+and `engine-cli` can reach the engine.
 To run from the source folder instead, start enforcement, then the Local
 API (which also serves the dashboard), then the engine, each in its own
 terminal.

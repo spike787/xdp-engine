@@ -53,10 +53,10 @@ core of an Intel Core i7-13650HX laptop:
 
 - **The XDP program itself:** 27–35 ns per dropped packet, whether 1 or
   10,000 addresses are blocked.
-- **Block latency, from the 8th failed SSH login:** packets drop the
-  moment the engine decides, 82 ms after the login (median of 20 runs on
-  a virtual machine; 185 ms at most). Almost all of that is the engine
-  checking the log every 200 ms.
+- **Block latency, from the 8th failed SSH login written to the log to
+  the attacker's packets being dropped:** 0.7 ms (median of 20 runs on a
+  virtual machine; 1.1 ms at most). The engine is woken by the kernel
+  when the log changes and writes the block into the kernel itself.
 
 Measured on a virtual link, where every packet has to be converted before
 XDP sees it; not yet on a physical card with native XDP. Full tables,

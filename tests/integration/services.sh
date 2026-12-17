@@ -5,10 +5,14 @@
 # on a veth pair, then uninstall.sh --purge. The other end-to-end tests run
 # the programs directly, so they can't catch a unit file that sandboxes a
 # service out of something it needs.
-#   1. all three start, each as its own user;
+#   1. all three start, each as its own user, and the engine takes
+#      commands as soon as `systemctl start` returns (it says when it is
+#      ready);
 #   2. local-api refuses a request for another Host;
-#   3. an SSH brute force (log lines) is blocked in the kernel;
-#   4. systemctl reload re-reads the rules;
+#   3. an SSH brute force (log lines) is blocked in the kernel, by the
+#      engine itself;
+#   4. systemctl reload re-reads the rules; after systemctl restart the
+#      engine takes commands at once;
 #   5. the bouncer starts again after its pins were removed (it has to
 #      create them under its sandbox) and the block comes back from
 #      local-api;
@@ -93,6 +97,11 @@ TOKEN=$(sed -n 's/^LOCAL_API_TOKEN=//p' "$ENV")
 
 echo "== 1. the services start"
 systemctl start xdp-engine-api xdp-engine-bouncer xdp-engine
+if /opt/xdp-engine/engine-cli list >/dev/null 2>&1; then
+    pass "engine-cli works as soon as systemctl start returns"
+else
+    fail "engine-cli could not reach the engine right after systemctl start"
+fi
 if wait_for 40 all_active; then pass "all three are active"; else die "not all active: $(systemctl is-active xdp-engine-api xdp-engine-bouncer xdp-engine | tr '\n' ' ')"; fi
 sleep 3
 users=$(ps -o user= -C engine,local-api,bouncer-xdp | sort -u | tr '\n' ' ')
@@ -110,6 +119,11 @@ for i in 1 2 3 4 5 6 7 8; do
     echo "$(date '+%b %e %H:%M:%S') svc sshd[4242]: Failed password for root from $ATTACKER port 5000$i ssh2" >>"$AUTH_LOG"
 done
 if wait_for 15 blocked; then pass "blocked in the kernel"; else fail "the attacker still connects"; logs; fi
+if journalctl -u xdp-engine --no-pager | grep -q "$ATTACKER .*dropped in the kernel now"; then
+    pass "the engine wrote the block into the kernel itself"
+else
+    fail "the block waited for the bouncer's poll"
+fi
 if tcp_ok "$CLIENT"; then pass "an ordinary client still connects"; else fail "the client was blocked"; fi
 
 echo "== 4. systemctl reload"
@@ -121,6 +135,12 @@ else
     fail "no reload in the journal"
 fi
 if systemctl is-active --quiet xdp-engine; then pass "the engine still runs"; else fail "the engine stopped"; fi
+systemctl restart xdp-engine
+if /opt/xdp-engine/engine-cli list >/dev/null 2>&1; then
+    pass "after systemctl restart, engine-cli works at once"
+else
+    fail "engine-cli could not reach the engine right after systemctl restart"
+fi
 
 echo "== 5. the bouncer recreates its pins"
 systemctl stop xdp-engine-bouncer

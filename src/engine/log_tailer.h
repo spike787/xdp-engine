@@ -10,25 +10,42 @@
 //    state (first run) it starts at the end, so it doesn't replay old logs.
 //  * Rotation: when the path starts pointing at a new file, the old file is
 //    read to its end FIRST (it is still open), then the new one is read from
-//    the start. If the engine was down across a rotation, the rotated file
+//    the start. The old file stays open and is read too until it has been
+//    quiet for a minute: a writer such as nginx keeps writing to it until
+//    logrotate tells it to reopen. If the engine was down across a rotation, the rotated file
 //    (path.1 or path-YYYYMMDD) is found by its inode and its tail is drained.
 //  * Truncation (copytruncate): the file shrinking below the offset means
 //    it was truncated; reading restarts at 0.
 //  * Only complete lines are delivered; a line still being written is held
 //    until its newline arrives.
+//  * Waking: run() sleeps on inotify, so a line is read the moment it is
+//    written (within a millisecond), not on the next check. It watches the
+//    file for writes and its folder for rotation, re-reads every second
+//    anyway in case an event was missed, and falls back to checking every
+//    200 ms where inotify can't watch (some network file systems).
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <sys/eventfd.h>
+#include <sys/inotify.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cctype>
+#include <cerrno>
+#include <cstdint>
+#include <cstring>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <functional>
+#include <map>
+#include <vector>
 #include <iostream>
 #include <string>
+#include <stop_token>
 #include <thread>
 #include "logger.h"
 
@@ -45,25 +62,31 @@ public:
         }
     }
 
-    ~LogTailer() { close_fd(); }
+    ~LogTailer() {
+        close_fd();
+        for (auto& r : retired_) ::close(r.fd);
+    }
 
-    // One polling pass: open/rotate/read. run() loops over this; tests call
-    // it directly.
-    void poll_once() {
+    // One pass: open/rotate/read, then save the position. run() loops over
+    // this; tests call it directly. `save_now` false saves at most once a
+    // second (a busy log would otherwise rewrite the state file per line).
+    void poll_once(bool save_now = true) {
         struct stat st{};
         bool exists = ::stat(path_.c_str(), &st) == 0;
 
         if (fd_ < 0) {
-            if (!exists) return;
+            if (!exists) {
+                drain_retired();
+                return;
+            }
             open_current(st);
         } else if (!exists) {
-            drain();  // deleted: read what's left; reopen when it reappears
-            close_fd();
+            retire();  // deleted: keep reading it; reopen the path when it reappears
+            drain_retired();
             return;
         } else if (st.st_ino != ino_ || st.st_dev != dev_) {
-            drain();  // rotated: finish the old file before switching
             xlog::info("TAIL", "rotation detected on " + path_, {{"path", path_}});
-            close_fd();
+            retire();  // rotated: finish the old file before switching, and keep reading it
             fd_ = ::open(path_.c_str(), O_RDONLY | O_CLOEXEC);
             if (fd_ < 0) return;
             dev_ = st.st_dev;
@@ -76,21 +99,152 @@ public:
             carry_.clear();
         }
         drain();
-        save_state();
+        drain_retired();
+        const auto now = std::chrono::steady_clock::now();
+        if (save_now || now - last_save_ >= std::chrono::seconds(1)) {
+            save_state();
+            last_save_ = now;
+        }
     }
 
     void run(std::stop_token st) {
+        Watcher w{path_};
+        std::stop_callback wake_on_stop(st, [&w] { w.wake(); });
+        if (!w.ok()) {
+            xlog::warn("TAIL", "cannot watch " + path_ + " for changes (" + w.error() + "); checking it every 200 ms",
+                       {{"path", path_}});
+        }
+        bool check = true;
         while (!st.stop_requested()) {
-            poll_once();
-            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            if (check) {
+                poll_once(false);
+                if (w.ok()) w.follow_files(fd_ >= 0 ? ino_ : 0, open_inodes());
+            }
+            check = w.wait(w.ok() ? 1000 : 200);
         }
         save_state();
+    }
+
+    // The files being read: the current one first, then rotated ones still
+    // being written to.
+    std::vector<ino_t> open_inodes() const {
+        std::vector<ino_t> v;
+        if (fd_ >= 0) v.push_back(ino_);
+        for (const auto& r : retired_) v.push_back(r.ino);
+        return v;
     }
 
     // Offset of the last complete line delivered (what the registry stores).
     off_t committed_offset() const { return offset_ - static_cast<off_t>(carry_.size()); }
 
 private:
+    // inotify on the file (writes) and on its folder (the file being
+    // created, renamed or deleted: rotation), plus an eventfd to wake it
+    // for stopping.
+    class Watcher {
+    public:
+        explicit Watcher(const std::string& path) {
+            const auto slash = path.rfind('/');
+            dir_ = slash == std::string::npos ? "." : (slash == 0 ? "/" : path.substr(0, slash));
+            base_ = slash == std::string::npos ? path : path.substr(slash + 1);
+            path_ = path;
+            wake_fd_ = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+            in_fd_ = ::inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+            if (in_fd_ < 0) {
+                error_ = std::strerror(errno);
+                return;
+            }
+            watch_dir();
+        }
+        ~Watcher() {
+            if (in_fd_ >= 0) ::close(in_fd_);
+            if (wake_fd_ >= 0) ::close(wake_fd_);
+        }
+        Watcher(const Watcher&) = delete;
+        Watcher& operator=(const Watcher&) = delete;
+
+        bool ok() const { return dir_wd_ >= 0; }
+        const std::string& error() const { return error_; }
+
+        void wake() {
+            const std::uint64_t one = 1;
+            if (wake_fd_ >= 0) [[maybe_unused]] const ssize_t n = ::write(wake_fd_, &one, sizeof one);
+        }
+
+        // Watches the files the tailer has open: the one the path names now
+        // (added when it is new) and rotated ones it still reads (kept from
+        // before). Watches of files it has closed are removed.
+        void follow_files(ino_t current, const std::vector<ino_t>& open) {
+            for (auto it = file_wds_.begin(); it != file_wds_.end();) {
+                if (std::find(open.begin(), open.end(), it->first) == open.end()) {
+                    ::inotify_rm_watch(in_fd_, it->second);
+                    it = file_wds_.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            if (current == 0 || file_wds_.count(current)) return;
+            struct stat st{};
+            const int wd = ::inotify_add_watch(in_fd_, path_.c_str(), IN_MODIFY | IN_DELETE_SELF | IN_MOVE_SELF);
+            if (wd >= 0 && ::stat(path_.c_str(), &st) == 0 && st.st_ino == current) file_wds_[current] = wd;
+            else if (wd >= 0) ::inotify_rm_watch(in_fd_, wd);  // replaced again meanwhile: next pass
+        }
+
+        // Waits up to `timeout_ms`. True when the file may have changed (an
+        // event for it, or the timeout: the periodic check); false when
+        // woken for something else (another file in the folder, stopping).
+        bool wait(int timeout_ms) {
+            struct pollfd fds[2] = {{in_fd_, POLLIN, 0}, {wake_fd_, POLLIN, 0}};
+            const int r = ::poll(fds, 2, timeout_ms);
+            if (r == 0) {
+                if (dir_wd_ < 0 && in_fd_ >= 0) watch_dir();  // the folder may exist again
+                return true;
+            }
+            if (r < 0) return errno != EINTR;
+            bool relevant = false;
+            if (fds[1].revents & POLLIN) {
+                std::uint64_t v;
+                [[maybe_unused]] const ssize_t got = ::read(wake_fd_, &v, sizeof v);
+            }
+            if (fds[0].revents & POLLIN) {
+                alignas(struct inotify_event) char buf[16384];
+                ssize_t n;
+                while ((n = ::read(in_fd_, buf, sizeof buf)) > 0) {
+                    for (char* p = buf; p < buf + n;) {
+                        const auto* e = reinterpret_cast<const struct inotify_event*>(p);
+                        if (e->mask & IN_Q_OVERFLOW) relevant = true;
+                        else if (auto f = std::find_if(file_wds_.begin(), file_wds_.end(),
+                                                       [e](const auto& kv) { return kv.second == e->wd; });
+                                 f != file_wds_.end()) {
+                            relevant = true;
+                            if (e->mask & IN_IGNORED) file_wds_.erase(f);
+                        } else if (e->wd == dir_wd_) {
+                            if (e->mask & IN_IGNORED) {
+                                dir_wd_ = -1;  // folder gone: checks every 200 ms until it is back
+                                relevant = true;
+                            } else if (e->len > 0 && base_ == e->name) {
+                                relevant = true;
+                            }
+                        }
+                        p += sizeof(struct inotify_event) + e->len;
+                    }
+                }
+            }
+            return relevant;
+        }
+
+    private:
+        void watch_dir() {
+            dir_wd_ = ::inotify_add_watch(in_fd_, dir_.c_str(),
+                                          IN_CREATE | IN_MOVED_TO | IN_MOVED_FROM | IN_DELETE | IN_ONLYDIR);
+            if (dir_wd_ < 0) error_ = dir_ + ": " + std::strerror(errno);
+        }
+
+        std::string dir_, base_, path_, error_;
+        int in_fd_ = -1, wake_fd_ = -1, dir_wd_ = -1;
+        std::map<ino_t, int> file_wds_;  // inode -> watch
+    };
+
     static constexpr std::size_t kMaxCarryBytes = 1 << 20; // never buffer an unbounded partial line
 
     struct Saved { bool ok = false; dev_t dev = 0; ino_t ino = 0; off_t off = 0; };
@@ -201,28 +355,69 @@ private:
         offset_ = 0;  // reappeared after deletion: it's a new file
     }
 
-    void drain() {
-        if (fd_ < 0) return;
+    void drain() { drain(fd_, offset_, carry_); }
+
+    void drain(int fd, off_t& offset, std::string& carry) {
+        if (fd < 0) return;
         char buf[65536];
         while (true) {
-            ssize_t n = ::pread(fd_, buf, sizeof(buf), offset_);
+            ssize_t n = ::pread(fd, buf, sizeof(buf), offset);
             if (n <= 0) break;
-            offset_ += n;
+            offset += n;
             std::size_t start = 0;
             for (std::size_t i = 0; i < static_cast<std::size_t>(n); i++) {
                 if (buf[i] != '\n') continue;
                 std::string line;
-                line.reserve(carry_.size() + (i - start));
-                line.append(carry_);
+                line.reserve(carry.size() + (i - start));
+                line.append(carry);
                 line.append(buf + start, i - start);
-                carry_.clear();
+                carry.clear();
                 if (!line.empty() && line.back() == '\r') line.pop_back();
                 cb_(line);
                 start = i + 1;
             }
             if (start < static_cast<std::size_t>(n)) {
-                if (carry_.size() + (n - start) <= kMaxCarryBytes) carry_.append(buf + start, n - start);
-                else carry_.clear();
+                if (carry.size() + (n - start) <= kMaxCarryBytes) carry.append(buf + start, n - start);
+                else carry.clear();
+            }
+        }
+    }
+
+    // A file the path no longer names, still read until it goes quiet.
+    struct Retired {
+        int fd;
+        ino_t ino;
+        off_t offset;
+        std::string carry;
+        std::chrono::steady_clock::time_point last_growth;
+    };
+    static constexpr auto kRetiredQuiet = std::chrono::seconds(60);
+    static constexpr std::size_t kMaxRetired = 4;
+
+    // Reads the current file to its end and moves it to the retired list.
+    void retire() {
+        drain();
+        if (fd_ < 0) return;
+        if (retired_.size() >= kMaxRetired) {
+            ::close(retired_.front().fd);
+            retired_.erase(retired_.begin());
+        }
+        retired_.push_back({fd_, ino_, offset_, std::move(carry_), std::chrono::steady_clock::now()});
+        fd_ = -1;
+        carry_.clear();
+    }
+
+    void drain_retired() {
+        const auto now = std::chrono::steady_clock::now();
+        for (auto it = retired_.begin(); it != retired_.end();) {
+            const off_t before = it->offset;
+            drain(it->fd, it->offset, it->carry);
+            if (it->offset != before) it->last_growth = now;
+            if (now - it->last_growth > kRetiredQuiet) {
+                ::close(it->fd);
+                it = retired_.erase(it);
+            } else {
+                ++it;
             }
         }
     }
@@ -243,7 +438,9 @@ private:
     bool started_ = false;
     off_t saved_off_ = -1;
     ino_t saved_ino_ = 0;
+    std::chrono::steady_clock::time_point last_save_{};
     std::string carry_; // incomplete trailing line from the previous read
+    std::vector<Retired> retired_;
 };
 
 #endif // LOG_TAILER_H
