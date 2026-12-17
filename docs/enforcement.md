@@ -43,6 +43,14 @@ sudo ./build/bouncer-xdp wlp8s0 --lapi-url http://127.0.0.1:8088 --lapi-token yo
 sudo ./build/bouncer-xdp wlp8s0 --user xdp-engine-bouncer
 ```
 
+`sudo bouncer-xdp check` says whether this kernel can run the XDP program:
+it tries each BPF feature the program uses, then loads the program and
+unloads it. On a kernel that is too old (before 5.12, unless the vendor
+backported BPF atomics), it names what is missing, and `bouncer-nft` is
+the way to go. bouncer-xdp runs the same check before loading. The
+program is built into `bouncer-xdp`; `XDP_ENGINE_BPF_OBJECT=FILE` loads a
+different build of it instead, for development.
+
 It pins every map and the XDP link under `/sys/fs/bpf/xdp_engine/`, so
 **restarting it doesn't stop enforcement**: on start it finds the pins and
 resumes. It refuses to resume an attachment on a different interface (a

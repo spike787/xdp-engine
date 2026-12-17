@@ -24,7 +24,8 @@ sudo make demo
 ```
 
 It prints what was blocked, then the dashboard address and token. Press
-Enter to remove everything. (Ubuntu packages and more:
+Enter to remove everything. Needs Linux 5.12 or newer: CI runs the XDP
+program on every LTS kernel from 5.15 to 6.18 and on 7.0. (Ubuntu packages and more:
 [development](docs/development.md).)
 
 ## What it does
