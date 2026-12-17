@@ -480,12 +480,14 @@ static int64_t used_bytes(sqlite3* db) {
 long long Storage::trim_to_size_locked() {
     sqlite3* db = db_.get();
     if (retention_.max_bytes <= 0 || used_bytes(db) <= retention_.max_bytes) return 0;
-    // Down to 90%, oldest first: events, then actions, then alerts.
+    // Down to 90%, oldest first: events, then actions, then alerts. In
+    // batches of 1,000, so it stops close to the target rather than up to
+    // a whole batch past it.
     const int64_t target = retention_.max_bytes / 10 * 9;
     long long deleted = 0;
     for (const char* table : {"events", "actions", "alerts"}) {
         const std::string sql = std::string("DELETE FROM ") + table + " WHERE id IN (SELECT id FROM " + table +
-                                " ORDER BY id LIMIT 5000)";
+                                " ORDER BY id LIMIT 1000)";
         while (used_bytes(db) > target) {
             if (sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr) != SQLITE_OK) break;
             const int n = sqlite3_changes(db);
