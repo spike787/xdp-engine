@@ -487,7 +487,7 @@ int main(int argc, char** argv) {
         int yes = 1;
         setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
     });
-    if (!svr.bind_to_port(bind_addr, port)) {
+    if (!svr.bind_to_port(bind_addr.c_str(), port)) {  // C string: cpp-httplib 0.10
         std::cerr << "[local-api] cannot listen on " << bind_addr << ":" << port
                   << " - most likely another program (an older local-api?) already uses that port. "
                      "Check with: sudo ss -ltnp 'sport = :" << port << "'\n";
