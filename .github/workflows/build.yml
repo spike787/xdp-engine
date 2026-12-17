@@ -76,10 +76,11 @@ jobs:
       run: |
         expect=ok
         [[ ${{ matrix.kernel }} == v5.10 ]] && expect=refused
-        vng -r ${{ matrix.kernel }} --user root -- tools/kernel_check.sh "$expect" && exit 0
-        echo "failed; again with the VM's boot messages:"
-        vng --verbose -r ${{ matrix.kernel }} --user root -- tools/kernel_check.sh "$expect" || true
-        exit 1
+        # --verbose shows the boot messages, and older kernels (no
+        # virtio-serial) report only through that console, so success is
+        # the script's last line rather than vng's exit code.
+        vng --verbose -r ${{ matrix.kernel }} --user root -- tools/kernel_check.sh "$expect" 2>&1 | tee vm.log || true
+        grep -q "^kernel_check: passed ($expect)" vm.log
 
   # Unit tests under ASan+UBSan and under TSan.
   sanitizers:

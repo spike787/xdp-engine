@@ -23,3 +23,4 @@ else
     grep -q "Linux 5.12" <<<"$out"
     grep -q "bouncer-nft" <<<"$out"
 fi
+echo "kernel_check: passed ($expect)"
