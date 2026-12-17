@@ -55,7 +55,7 @@ HOLD_PIDS=()
 HOLD_OUT=$(mktemp /tmp/xe-svc-hold.XXXXXX)
 cleanup() {
     [[ -n $PROBE_PID ]] && kill "$PROBE_PID" 2>/dev/null
-    for p in "${HOLD_PIDS[@]}"; do kill "$p" 2>/dev/null; done
+    for p in "${HOLD_PIDS[@]}"; do kill "$p" 2>/dev/null || true; done
     rm -f "$HOLD_OUT"
     [[ -x ./uninstall.sh && -e /opt/xdp-engine ]] && ./uninstall.sh --purge >/dev/null 2>&1
     ip link del "$HOST_IF" 2>/dev/null || true
