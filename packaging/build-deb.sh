@@ -11,7 +11,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ ${1:-} == --deps ]]; then
     # shellcheck disable=SC2046 # one word per package
-    apt-get install -y --no-install-recommends dpkg-dev debhelper git ca-certificates \
+    apt-get install -y --no-install-recommends build-essential dpkg-dev debhelper git ca-certificates \
         $(sed -n '/^Build-Depends:/,/^[A-Z]/p' packaging/debian/control | grep -v '^Standards' |
             sed 's/Build-Depends://; s/([^)]*)//g; s/,/ /g')
     exit 0

@@ -315,8 +315,9 @@ web_source() {
     fi
     local f
     for f in /var/log/apache2/access.log /var/log/httpd/access_log; do
-        [[ -e $f ]] && { printf 'apache\t%s\n' "$f"; return; }
+        [[ -e $f ]] && { printf 'apache\t%s\n' "$f"; return 0; }
     done
+    return 0  # none: not an error (set -e)
 }
 
 # dnsmasq's query log, when queries are logged to a file.

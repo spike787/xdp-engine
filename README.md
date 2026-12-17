@@ -89,35 +89,50 @@ XDP sees it; not yet on a physical card with native XDP. Full tables,
 method and caveats: [benchmarks](docs/benchmarks.md) (`sudo
 tools/bench.sh` to run them yourself).
 
-## Install as a service
+## Install
+
+From the packages (Fedora 44 and 45, Ubuntu 22.04, 24.04 and 26.04,
+Debian 12 and 13), once a release is published:
+
+```bash
+curl -fsSL https://github.com/spike787/xdp-engine/releases/latest/download/get.sh | sudo bash
+sudo xdp-engine setup
+```
+
+Or from source, anywhere with Linux 5.12 or newer:
 
 ```bash
 make
 sudo ./install.sh
-sudo nano /etc/xdp-engine/xdp-engine.env
-sudo systemctl enable --now xdp-engine-api xdp-engine-bouncer xdp-engine
+sudo xdp-engine setup
 ```
 
-`xdp-engine.env` holds the interface and options. It starts in **detect
-mode** (alerts only): watch the dashboard at `http://127.0.0.1:8088/ui/`
-(token in the same file) for a while, then add `--enforce` to
-`ENGINE_ARGS` and `sudo systemctl restart xdp-engine`.
+`setup` looks at the host and shows its plan before changing anything:
+the network interface, where sshd logs, nginx's or Apache's access log,
+dnsmasq's query log, and whether the kernel can run the XDP program. It
+then writes the settings, adds the inline check to nginx's server blocks
+(after asking; checked with `nginx -t` and undone if nginx refuses it),
+and starts the services in **detect mode**: everything is reported,
+nothing is blocked. `--dry-run` shows the plan only. Watch the dashboard
+at `http://127.0.0.1:8088/ui/` (token in `/etc/xdp-engine/xdp-engine.env`)
+for a while, then `sudo engine-cli mode enforce trial 10` blocks for ten
+minutes and undoes itself unless you confirm.
 
+- `xdp-engine status`: the services, the mode, each log being read.
 - Rules and playbooks are in `/etc/xdp-engine/`; apply edits with `sudo
   systemctl reload xdp-engine` ([configuration](docs/configuration.md)).
-- `engine-cli list`, `block`, `unblock`, `allow`, `mode`, `reload`:
+- `engine-cli list`, `block`, `unblock`, `allow`, `mode`, `why`:
   [engine-cli](docs/engine-cli.md).
-- Upgrade: `git pull`, `sudo ./install.sh`, then `sudo systemctl restart
-  xdp-engine-api xdp-engine-bouncer xdp-engine`. Settings you changed are
-  kept, and blocks stay in force through the restart.
-- Remove: `sudo ./uninstall.sh` (keeps data and settings; `--purge`
-  removes them too).
-- No XDP on this host? Add `--no-xdp` to `ENGINE_ARGS` and enable
-  `xdp-engine-nft` instead of `xdp-engine-bouncer`.
+- Upgrade: the package manager, or `git pull` and `sudo ./install.sh`.
+  Settings you changed are kept, and blocks stay in force through the
+  restart.
+- Remove: `sudo dnf remove xdp-engine`, `sudo apt purge xdp-engine` or
+  `sudo ./uninstall.sh`. Each takes the inline check out of nginx first.
 
 Each service runs as its own unprivileged user, root only for a moment
-at start ([privileges](docs/enforcement.md#privileges)). To run the
-programs by hand instead: [running by hand](docs/running.md).
+at start ([privileges](docs/enforcement.md#privileges)). Checking a
+download, building the packages yourself: [installing](docs/install.md).
+Running the programs by hand: [running by hand](docs/running.md).
 
 ## Safety
 
@@ -168,6 +183,7 @@ can also run on another host. More: [architecture](docs/ARCHITECTURE.md),
 - [Detection](docs/detection.md): parsers, rules, scores, replay and fuzzing
 - [Enforcement](docs/enforcement.md): bouncer-xdp, bouncer-nft, privileges, services
 - [Local API](docs/local-api.md): decisions, evidence export, Prometheus metrics
+- [Installing](docs/install.md): packages, `xdp-engine setup`, checking a download, building packages
 - [Benchmarks](docs/benchmarks.md): drop cost against iptables and nftables, block latency
 - [Accuracy](docs/accuracy.md): catch rates and false alarms on public data, rule samples
 - [Roadmap](ROADMAP.md): what is done and what comes next

@@ -33,8 +33,9 @@ pkg_install() {
 pkg_install "$pkg" >/tmp/xe-pkg-install.log 2>&1 || { cat /tmp/xe-pkg-install.log; exit 1; }
 check "the install says what to do next" "1" "$(grep -c 'sudo xdp-engine setup' /tmp/xe-pkg-install.log)"
 check "engine --version" "xdp-engine $(cat VERSION)" "$(/opt/xdp-engine/engine --version)"
-check "xdp-engine is on the PATH" "/usr/bin/xdp-engine" "$(command -v xdp-engine)"
-check "engine-cli is on the PATH" "/usr/bin/engine-cli" "$(command -v engine-cli)"
+# (Fedora's /usr/sbin is /usr/bin, so `command -v` may name either.)
+check "xdp-engine is on the PATH" "/opt/xdp-engine/xdp-engine" "$(readlink -f "$(command -v xdp-engine)")"
+check "engine-cli is on the PATH" "/opt/xdp-engine/engine-cli" "$(readlink -f "$(command -v engine-cli)")"
 check "the default settings pass --check-config" "config OK" \
     "$(/opt/xdp-engine/engine --check-config --config-dir /etc/xdp-engine | tail -n 1)"
 check "the settings file is private" "640 root xdp-engine" "$(stat -c '%a %U %G' /etc/xdp-engine/xdp-engine.env)"
@@ -44,7 +45,9 @@ for u in xdp-engine xdp-engine-api xdp-engine-bouncer; do
     check "user $u" "yes" "$(id "$u" >/dev/null 2>&1 && echo yes || echo no)"
 done
 check "units are installed" "4" "$(find /usr/lib/systemd/system -name 'xdp-engine*.service' | wc -l)"
+# No web server, no sshd in the container: setup must still get through.
 check "setup --dry-run reads the host" "Nothing changed (--dry-run)." "$(xdp-engine setup --dry-run --iface lo | tail -n 1)"
+check "setup --dry-run with no web server says so" "1" "$(xdp-engine setup --dry-run --iface lo | grep -c '^Web:       no nginx or Apache log found')"
 
 token=$(sed -n 's/^LOCAL_API_TOKEN=//p' /etc/xdp-engine/xdp-engine.env)
 echo "# edited" >>/etc/xdp-engine/rules.yaml
