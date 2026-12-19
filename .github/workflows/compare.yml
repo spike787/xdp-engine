@@ -66,6 +66,8 @@ jobs:
     - name: Compare
       run: |
         sudo tools/compare.py --keep --runs "${{ inputs.runs || '20' }}" --lines "${{ inputs.lines || '100000' }}" | tee compare.md
+        echo "--- reaction's own log, first and last lines"
+        sudo sh -c 'f=$(ls /tmp/xe-cmp.*/reaction/reaction.out 2>/dev/null | head -1); [ -n "$f" ] && { head -n 40 "$f"; echo ...; tail -n 40 "$f"; }' || true
         mkdir -p outputs && sudo sh -c 'cp /tmp/xe-cmp.*/*/*.out outputs/ 2>/dev/null; for d in /tmp/xe-cmp.*/*/; do for f in "$d"*.out; do [ -f "$f" ] && cp "$f" "outputs/$(basename "$d")-$(basename "$f")"; done; done' && sudo chmod -R a+r outputs
         cat compare.md >> "$GITHUB_STEP_SUMMARY"
     - uses: actions/upload-artifact@v4
