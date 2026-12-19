@@ -75,7 +75,6 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
 
     std::vector<std::string> errors;
     std::unordered_set<std::string> names;
-    int index = 0;
     // rules.yaml first, then each rule pack's rules; pack event types count
     // as known.
     std::unordered_set<std::string> pack_types;
@@ -95,7 +94,6 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
         for (const auto& n : list) nodes.emplace_back(origin, origin + " rule #" + std::to_string(++i), n);
     }
     for (const auto& [origin, origin_where, node] : nodes) {
-        index++;
         std::string where = origin_where;
         auto err = [&](const std::string& m) { errors.push_back(where + ": " + m); };
         if (!node.IsMap()) { err("expected a map"); continue; }
