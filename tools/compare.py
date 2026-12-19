@@ -142,15 +142,22 @@ def net_down():
 # then connects from `src` until refused. Prints the seconds to the first
 # refused connection from the last line's write and from the first's.
 PROBE = r"""
-import socket, sys, time
+import errno, socket, sys, time
 host, port, src, log, path = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
 lines = open(path, encoding="utf-8").read().splitlines(True)
 def connects():
-    try:
-        socket.create_connection((host, port), timeout=0.2, source_address=(src, 0)).close()
-        return True
-    except OSError:
-        return False
+    # Only a refused or unanswered connection is a block. Hundreds of
+    # connections a second use up the source's ports after a while
+    # (EADDRNOTAVAIL): that is waiting for one, not being blocked.
+    while True:
+        try:
+            socket.create_connection((host, port), timeout=0.2, source_address=(src, 0)).close()
+            return True
+        except OSError as e:
+            if e.errno in (errno.EADDRNOTAVAIL, errno.EADDRINUSE):
+                time.sleep(0.05)
+                continue
+            return False
 if not connects():
     print("unreachable"); sys.exit()
 with open(log, "a") as f:
@@ -453,7 +460,9 @@ class Reaction(Tool):
 }}
 """)
         # The SSH filter from reaction's README (3 tries in 6 hours, unban
-        # after 48 hours), banning into an nftables set.
+        # after 48 hours), banning into an nftables set. Programs by their
+        # full path: reaction runs actions without searching PATH.
+        nftb, tailb = shutil.which("nft"), shutil.which("tail")
         # Its database and lock file (since 2.7: /var/lib/reaction and
         # /run/reaction) in our folder.
         for d in ("state", "run"):
@@ -469,12 +478,12 @@ patterns:
       - 127.0.0.1
       - ::1
 start:
-  - ['nft', '-f', '{nft}']
+  - ['{nftb}', '-f', '{nft}']
 stop:
-  - ['nft', 'delete', 'table', 'inet', '{self.table}']
+  - ['{nftb}', 'delete', 'table', 'inet', '{self.table}']
 streams:
   ssh:
-    cmd: ['tail', '-Fn0', '{self.log}']
+    cmd: ['{tailb}', '-Fn0', '{self.log}']
     filters:
       failedlogin:
         regex:
@@ -485,10 +494,10 @@ streams:
         retryperiod: '6h'
         actions:
           ban:
-            cmd: ['nft', 'add', 'element', 'inet', '{self.table}', 'ban4', '{{ <ip> }}']
+            cmd: ['{nftb}', 'add', 'element', 'inet', '{self.table}', 'ban4', '{{ <ip> }}']
             ipv4only: true
           unban:
-            cmd: ['nft', 'delete', 'element', 'inet', '{self.table}', 'ban4', '{{ <ip> }}']
+            cmd: ['{nftb}', 'delete', 'element', 'inet', '{self.table}', 'ban4', '{{ <ip> }}']
             after: '48h'
             ipv4only: true
 """)
