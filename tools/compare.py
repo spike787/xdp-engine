@@ -487,6 +487,9 @@ streams:
             ipv4only: true
 """)
         os.chmod(conf, 0o600)
+        # reaction 2 keeps its lock file (and socket) in /run/reaction.
+        self.made_run = not os.path.isdir("/run/reaction")
+        os.makedirs("/run/reaction", mode=0o755, exist_ok=True)
         b = find_bin("reaction")
         args = [b, "start", "-c", conf]
         # Its control socket in our folder, where its version takes one.
@@ -499,6 +502,8 @@ streams:
 
     def cleanup(self):
         run("nft", "delete", "table", "inet", self.table, check=False, quiet=True)
+        if getattr(self, "made_run", False):
+            shutil.rmtree("/run/reaction", ignore_errors=True)
 
 
 def ollama_models():
