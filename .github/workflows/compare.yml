@@ -65,9 +65,12 @@ jobs:
         done
     - name: Compare
       run: |
-        sudo tools/compare.py --runs "${{ inputs.runs || '20' }}" --lines "${{ inputs.lines || '100000' }}" | tee compare.md
+        sudo tools/compare.py --keep --runs "${{ inputs.runs || '20' }}" --lines "${{ inputs.lines || '100000' }}" | tee compare.md
+        mkdir -p outputs && sudo sh -c 'cp /tmp/xe-cmp.*/*/*.out outputs/ 2>/dev/null; for d in /tmp/xe-cmp.*/*/; do for f in "$d"*.out; do [ -f "$f" ] && cp "$f" "outputs/$(basename "$d")-$(basename "$f")"; done; done' && sudo chmod -R a+r outputs
         cat compare.md >> "$GITHUB_STEP_SUMMARY"
     - uses: actions/upload-artifact@v4
       with:
         name: compare
-        path: compare.md
+        path: |
+          compare.md
+          outputs/

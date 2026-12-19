@@ -494,7 +494,7 @@ streams:
 """)
         os.chmod(conf, 0o600)
         b = find_bin("reaction")
-        args = [b, "start", "-c", conf]
+        args = [b, "start", "-c", conf, "-l", "INFO"]
         self.spawn(args, "reaction", cwd=self.work)
         wait_for(lambda: run("nft", "list", "table", "inet", self.table, check=False, quiet=True).returncode == 0,
                  30, "reaction's table")
@@ -829,6 +829,7 @@ def main():
     ap.add_argument("--tools", default="engine,fail2ban,fail2ban-rs,reaction,crowdsec,crowdsec-1s,innerwarden",
                     help="crowdsec runs its firewall bouncer with the default update_frequency (10s), "
                          "crowdsec-1s with 1s")
+    ap.add_argument("--keep", action="store_true", help="keep the work folder (each tool's settings and output)")
     ap.add_argument("--ollama-model", default="", help="the model Inner Warden asks (default: Ollama's first)")
     a = ap.parse_args()
     if os.geteuid() != 0:
@@ -886,7 +887,9 @@ def main():
         for tool in tools:
             tool.cleanup()
         net_down()
-        if os.path.basename(work).startswith("xe-cmp."):
+        if a.keep:
+            print(f"kept {work}", file=sys.stderr)
+        elif os.path.basename(work).startswith("xe-cmp."):
             shutil.rmtree(work, ignore_errors=True)
     if failed:
         sys.exit(1)
