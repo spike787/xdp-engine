@@ -146,8 +146,28 @@ inline int64_t parse_nginx(std::string_view s) {
     return (utc_seconds(y, m0, d, h, mi, se) - off) * 1000;
 }
 
+// "1693840791.7564995": Unix seconds with an optional fraction (Caddy).
+inline int64_t parse_unix(std::string_view s) {
+    int64_t secs = 0, frac_ms = 0;
+    std::size_t i = 0;
+    for (; i < s.size() && std::isdigit(static_cast<unsigned char>(s[i])); i++) {
+        if (secs > 100000000000LL) return 0;
+        secs = secs * 10 + (s[i] - '0');
+    }
+    if (i == 0) return 0;
+    if (i < s.size() && s[i] == '.') {
+        int scale = 100;
+        for (i++; i < s.size() && std::isdigit(static_cast<unsigned char>(s[i])); i++) {
+            frac_ms += (s[i] - '0') * scale;
+            scale /= 10;
+        }
+    }
+    return i == s.size() ? secs * 1000 + frac_ms : 0;
+}
+
 // "auto": ISO 8601 if it starts with a year, else syslog, else nginx.
 inline int64_t parse(std::string_view s, std::string_view format = "auto", int64_t ref_ms = 0) {
+    if (format == "unix") return parse_unix(s);
     if (format == "syslog") return parse_syslog(s, ref_ms);
     if (format == "iso8601") return parse_iso8601(s);
     if (format == "nginx") return parse_nginx(s);

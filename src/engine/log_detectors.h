@@ -5,6 +5,8 @@
 // web access log has its own reader, HttpDetector (http_detector.h).
 #pragma once
 
+#include <pwd.h>
+
 #include <functional>
 #include <memory>
 #include <stop_token>
@@ -19,6 +21,7 @@
 #include "journal_tailer.h"
 #include "log_parser.h"
 #include "log_tailer.h"
+#include "packs.h"
 #include "paths.h"
 
 using EventCallback = std::function<void(const Event&)>;
@@ -92,4 +95,59 @@ private:
     LogParser parser_;
     InputStatus status_;  // before tailer_, which points at it
     LogTailer tailer_;
+};
+
+// A rule pack's log (packs.h): a file, or "journald" for the programs the
+// pack names, written by root or the pack's own accounts.
+class PackDetector {
+public:
+    PackDetector(const packs::Pack& pack, EventCallback cb, std::string state_dir)
+        : cb_(std::move(cb)), parser_(pack.parser, pack.file), local_(pack.service == "local"), name_(pack.name) {
+        auto on_line = [this](const std::string& line) { handle_line(line); };
+        if (pack.log == "journald") {
+            std::vector<std::string> uids{"0"};
+            for (const auto& u : pack.journal_users) {
+                if (const passwd* pw = getpwnam(u.c_str())) uids.push_back(std::to_string(pw->pw_uid));
+            }
+            journal_ = std::make_unique<JournalTailer>(on_line, state_dir, pack.journal_programs, "journalctl", uids,
+                                                       pack.name);
+            journal_->set_status(&status_);
+        } else {
+            tailer_ = std::make_unique<LogTailer>(pack.log, on_line, std::move(state_dir), "pack_" + pack.name);
+            tailer_->set_status(&status_);
+        }
+    }
+    void run(std::stop_token st) {
+        if (journal_) journal_->run(st);
+        else tailer_->run(st);
+    }
+    const InputStatus& status() const { return status_; }
+    const std::string& name() const { return name_; }
+
+    // One line, as run() would hand it over (tests, replay).
+    void handle_line(const std::string& line) {
+        ParsedLine p;
+        const bool understood = parser_.parse_line(line, p);
+        status_.line(understood);  // a service logs much more than these
+        if (!understood) return;
+        auto ip_it = p.fields.find("ip");
+        const bool has_ip = ip_it != p.fields.end() && addrpfx::canonical_addr(ip_it->second);
+        // A local account's event (sudo) has no address; every other needs one.
+        if (local_) {
+            if (has_ip || field_or(p, "user").empty()) return;
+        } else if (!has_ip) {
+            return;
+        }
+        Event e = event_from_typed_line(p, parser_.source(), evtime::now_ms());
+        if (cb_) cb_(e);
+    }
+
+private:
+    EventCallback cb_;
+    LogParser parser_;
+    bool local_;
+    std::string name_;
+    InputStatus status_;
+    std::unique_ptr<LogTailer> tailer_;
+    std::unique_ptr<JournalTailer> journal_;
 };

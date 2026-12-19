@@ -52,6 +52,8 @@
 #include "logger.h"
 #include "notifier.h"
 #include "options.h"
+#include "packs.h"
+#include "tuning.h"
 #include "paths.h"
 #include "playbook_runner.h"
 #include "preflight.h"
@@ -167,7 +169,7 @@ std::vector<std::string> build_never_block(const Options& o, const std::vector<s
 // --user switches to that user keeping only CAP_DAC_READ_SEARCH (auth and
 // web logs are usually root-only; it can read them without being able to
 // change anything). Files a root run left behind go to that user first.
-bool drop_privileges(const Options& o, const PreflightResult& pre) {
+bool drop_privileges(const Options& o, const PreflightResult& pre, const std::vector<packs::Pack>& enabled_packs) {
     if (!pre.drop_target) {
         capdrop::drop_bounding_except({});
         capdrop::drop_all_capabilities("[engine]");
@@ -186,7 +188,9 @@ bool drop_privileges(const Options& o, const PreflightResult& pre) {
     // listed to follow rotation).
     std::vector<std::string> unreadable;
     const bool dropped = capdrop::drop_if_not_needed(CAP_DAC_READ_SEARCH, [&] {
-        for (const std::string& p : {o.auth_log, o.access_log, o.dns_log}) {
+        std::vector<std::string> logs{o.auth_log, o.access_log, o.dns_log};
+        for (const auto& pk : enabled_packs) logs.push_back(pk.log);
+        for (const std::string& p : logs) {
             if (p.empty() || p == "journald") continue;
             const auto slash = p.rfind('/');
             const std::string dir = slash == std::string::npos ? "." : p.substr(0, slash == 0 ? 1 : slash);
@@ -207,7 +211,10 @@ bool drop_privileges(const Options& o, const PreflightResult& pre) {
         log_warn("keeping CAP_DAC_READ_SEARCH (read any file) to read " + list + "; give user " + o.run_as +
                  " read access (group adm, or an ACL) and it is dropped at the next start");
     }
-    if (o.auth_log == "journald" && !privdrop::in_any_group({"systemd-journal", "adm", "wheel"})) {
+    const bool journal = o.auth_log == "journald" ||
+                         std::any_of(enabled_packs.begin(), enabled_packs.end(),
+                                     [](const packs::Pack& pk) { return pk.log == "journald"; });
+    if (journal && !privdrop::in_any_group({"systemd-journal", "adm", "wheel"})) {
         log_warn("user " + o.run_as + " is in none of systemd-journal, adm, wheel: journalctl will not show sshd's "
                  "entries (sudo usermod -aG systemd-journal " + o.run_as + ")");
     }
@@ -280,7 +287,18 @@ int run_engine(const Options& o) {
         clock_gettime(CLOCK_REALTIME, &init_ts);
         storage.insert_metrics(init_ts.tv_sec, 0, 0, 0, 0, 0, 0, 200, mode_str);
 
-        RuleEngine rules{paths::config("rules.yaml")};
+        // Rule packs (packs.h): their rules join rules.yaml's, their logs are
+        // read below.
+        const std::vector<packs::Pack> enabled_packs = packs::enabled();
+        RuleEngine rules{paths::config("rules.yaml"), 0, packs::rule_sources(enabled_packs)};
+        if (!enabled_packs.empty()) {
+            diag << "Packs:     ";
+            for (std::size_t i = 0; i < enabled_packs.size(); i++) {
+                const auto& pk = enabled_packs[i];
+                diag << (i ? ", " : "") << pk.name << (pk.reads == "none" ? "" : " (" + pk.log + ")");
+            }
+            diag << "\n";
+        }
         rules.set_ipv6_prefix(static_cast<unsigned>(o.ipv6_prefix));
         XdpMaps maps = o.no_xdp ? XdpMaps::none(o.iface) : XdpMaps{o.iface};
 
@@ -303,7 +321,7 @@ int run_engine(const Options& o) {
             }
         }
 
-        if (!drop_privileges(o, pre)) return 1;
+        if (!drop_privileges(o, pre, enabled_packs)) return 1;
         if (auto e = syscall_filter::install(); !e.empty()) log_warn("system call filter not installed: " + e);
 
         // --- Detection and response ----------------------------------------
@@ -320,7 +338,8 @@ int run_engine(const Options& o) {
             [&storage](const ActionRecord& act) { storage.insert_action(act); },
             [&notifier](const Alert& a) { notifier.notify(a); },
             [&storage](const std::string& ip) { return storage.get_offense_count(ip); },
-            [&storage](const std::string& ip) { storage.record_offense(ip); }};
+            [&storage](const std::string& ip) { storage.record_offense(ip); },
+            packs::playbook_sources(enabled_packs)};
         {
             auto report = cross_check_config(rules, runner);
             for (const auto& w : report.warnings) xlog::warn("CONFIG", w);
@@ -386,6 +405,28 @@ int run_engine(const Options& o) {
         // default path on a host with no web server).
         inputs.add("web", o.access_log, true, http.status(), ::access(o.access_log.c_str(), F_OK) == 0);
         if (dns) inputs.add("dns", o.dns_log, false, dns->status());
+        // Each rule pack's log: lines through the pack's parser, or (web
+        // packs) through the web checks like nginx's access log.
+        std::vector<std::unique_ptr<PackDetector>> pack_logs;
+        std::vector<std::jthread> pack_threads;
+        std::vector<std::unique_ptr<HttpDetector>> pack_webs;
+        for (const auto& pk : enabled_packs) {
+            if (pk.reads == "log") {
+                pack_logs.push_back(std::make_unique<PackDetector>(pk, on_event, o.state_dir));
+                PackDetector* d = pack_logs.back().get();
+                pack_threads.emplace_back([d](std::stop_token st) { d->run(st); });
+                inputs.add(pk.name, pk.log, false, d->status());
+            } else if (pk.reads == "web") {
+                if (pk.log == o.access_log) {
+                    log_warn("pack " + pk.name + ": " + pk.log + " is already read as the web log (--access-log)");
+                    continue;
+                }
+                auto parser = pk.parser ? std::make_shared<const LogParser>(pk.parser, pk.file) : nullptr;
+                pack_webs.push_back(
+                    std::make_unique<HttpDetector>(pk.log, rules, on_event, o.state_dir, trusted_proxies, parser));
+                inputs.add(pk.name, pk.log, false, pack_webs.back()->status());
+            }
+        }
         inputs.set_on_change([&notifier](const std::string& input, InputState state, const std::string& text) {
             notifier.notify_text("input", text, {{"input", input}, {"state", input_state_name(state)}});
         });
@@ -433,15 +474,36 @@ int run_engine(const Options& o) {
         CommandHandler commands{storage, blocklist, runner, enforce_mode, g_running,
                                 [&maps] { return maps.syn_limit(); }, export_dir_for(o.db_path)};
         commands.set_risk(&risk);
+        // engine-cli's changes to the rules (rule disable, ignore, ...),
+        // kept in the state folder.
+        const std::string tuning_file = o.state_dir.empty() ? "" : o.state_dir + "/tuning.yaml";
+        commands.set_tuning(&rules, tuning_file);
+        if (!tuning_file.empty()) {
+            try {
+                auto t = std::make_shared<const Tuning>(Tuning::load(tuning_file));
+                if (!t->disabled.empty() || !t->simulate.empty() || !t->ignores.empty()) {
+                    xlog::info("TUNING", std::to_string(t->disabled.size()) + " rule(s) off, " +
+                                             std::to_string(t->simulate.size()) + " simulated, " +
+                                             std::to_string(t->ignores.size()) + " ignore(s) (engine-cli rules)");
+                }
+                rules.set_tuning(std::move(t));
+            } catch (const std::exception& e) {
+                log_warn(std::string("rule changes not applied, the file is broken: ") + e.what());
+            }
+        }
         // Re-read rules.yaml, playbooks.yaml and the label lists (engine-cli
         // reload, or SIGHUP). All checked first; nothing changes on an error.
         std::mutex reload_mutex;
         auto reload = [&]() -> std::string {
             std::lock_guard<std::mutex> lock(reload_mutex);
             try {
-                RuleEngine fresh_rules{paths::config("rules.yaml")};
+                // Pack rules are read again; a pack turned on or off, or a
+                // different log, takes a restart (the readers start then).
+                const auto fresh_packs = packs::enabled();
+                RuleEngine fresh_rules{paths::config("rules.yaml"), 0, packs::rule_sources(fresh_packs)};
                 PlaybookRunner fresh_runner{paths::config("playbooks.yaml"), paths::config("known_ips.txt"),
-                                            paths::config("blocklist.txt"), nullptr, nullptr, nullptr, nullptr, nullptr};
+                                            paths::config("blocklist.txt"), nullptr, nullptr, nullptr, nullptr, nullptr,
+                                            packs::playbook_sources(fresh_packs)};
                 auto report = cross_check_config(fresh_rules, fresh_runner);
                 if (!report.errors.empty()) {
                     std::string msg = "reload refused, nothing changed:";
@@ -449,7 +511,9 @@ int run_engine(const Options& o) {
                     return msg;
                 }
                 for (const auto& w : report.warnings) xlog::warn("CONFIG", w);
-                http.set_classifier(std::make_shared<const HttpClassifier>(fresh_rules));
+                auto classifier = std::make_shared<const HttpClassifier>(fresh_rules);
+                http.set_classifier(classifier);
+                for (auto& w : pack_webs) w->set_classifier(classifier);
                 const std::size_t fresh = rules.adopt_rules(fresh_rules);
                 runner.adopt_config(fresh_runner);
                 if (inline_check) {
@@ -461,6 +525,14 @@ int run_engine(const Options& o) {
                                   std::to_string(fresh_runner.playbooks().size()) + " playbooks; " +
                                   (fresh == 0 ? std::string("every rule kept its counts")
                                               : std::to_string(fresh) + " new or changed rule(s) start counting afresh");
+                auto pack_set = [](const std::vector<packs::Pack>& ps) {
+                    std::string s;
+                    for (const auto& pk : ps) s += pk.name + "=" + pk.log + ";";
+                    return s;
+                };
+                if (pack_set(fresh_packs) != pack_set(enabled_packs)) {
+                    msg += "; packs.yaml changed: restart the engine to read the logs of packs turned on or moved";
+                }
                 xlog::info("CONFIG", msg);
                 return msg;
             } catch (const std::exception& e) {

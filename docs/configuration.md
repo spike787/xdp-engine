@@ -9,6 +9,8 @@
 | `known_ips.txt` | Optional. `ADDR_OR_RANGE label` per line: the label is attached to alerts from those sources (enrich step). It doesn't allow or block anything |
 | `blocklist.txt` | Optional. One address or range per line (from a threat feed, say): alerts from them are labelled `in_public_blocklist`. It doesn't block by itself |
 | `parsers/s01-parse/*.yaml` | Per-log-source parsers ([detection](detection.md)) |
+| `packs/*.yaml` | Rule packs: more services, each with its log, parser and rules ([packs](packs.md)) |
+| `packs.yaml` | The packs in use; written by `sudo xdp-engine pack on\|off NAME`. Not shipped, so an upgrade never touches it |
 | `xdp-engine.env` | Services only: interface, Local API tokens, engine and bouncer options. `install.sh` writes it once and never overwrites it |
 
 ## Where they live

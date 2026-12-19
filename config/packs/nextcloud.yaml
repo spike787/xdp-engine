@@ -1,0 +1,61 @@
+# Nextcloud's log (JSON, one entry per line). The address is the entry's
+# remoteAddr: the client's, when Nextcloud's trusted_proxies names the
+# proxy in front of it.
+name: nextcloud
+description: >-
+  Nextcloud: password guessing on its login (web, WebDAV and app logins),
+  and the addresses Nextcloud's own brute-force protection reports.
+service: app
+reads: log
+logs:
+  - /var/www/nextcloud/data/nextcloud.log
+  - /var/www/html/data/nextcloud.log
+  - /var/www/html/nextcloud/data/nextcloud.log
+  - /var/snap/nextcloud/current/logs/nextcloud.log
+  - /var/log/nextcloud/nextcloud.log
+installed: [/var/www/nextcloud/occ, /var/www/html/occ, /var/www/html/nextcloud/occ, /snap/bin/nextcloud.occ]
+parser:
+  name: nextcloud
+  source: app_log
+  format: json
+  severity: 3
+  timestamp: {field: ts, format: iso8601}
+  patterns:
+    - name: login_failed
+      emit_type: app_nextcloud_auth_failed
+      match: message
+      pattern: '^Login failed: (.*) \(Remote IP: '
+      fields:
+        - {name: ip, path: remoteAddr}
+        - {name: ts, path: time}
+        - {name: user, group: 1}
+    - name: throttled
+      emit_type: app_nextcloud_throttled
+      detail: Nextcloud's brute-force protection
+      match: message
+      pattern: '^Bruteforce attempt from '
+      fields:
+        - {name: ip, path: remoteAddr}
+        - {name: ts, path: time}
+rules:
+  # A sync client still holding an old password fails this way too.
+  - name: NEXTCLOUD_LOGIN_GUESSING
+    type: threshold
+    match_type: app_nextcloud_auth_failed
+    threshold: 5
+    window_seconds: 600
+    cooldown_seconds: 600
+    severity: high
+    mitre: T1110
+    action: block
+    block_seconds: 3600
+  - name: NEXTCLOUD_THROTTLED
+    type: threshold
+    match_type: app_nextcloud_throttled
+    threshold: 1
+    window_seconds: 60
+    cooldown_seconds: 600
+    severity: high
+    mitre: T1110
+    action: block
+    block_seconds: 3600

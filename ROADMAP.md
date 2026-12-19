@@ -35,6 +35,13 @@ claim.
   Ubuntu 22.04, 24.04, 26.04 and Debian 12, 13, each tested through
   install, upgrade and removal in CI; releases with SHA256SUMS and signed
   build provenance; `get.sh` installs with one command.
+- **Rule packs:** Caddy, Traefik, Apache; WordPress; Postfix, Dovecot;
+  Nextcloud, Gitea, Vaultwarden, Jellyfin; MySQL, PostgreSQL; sudo and su.
+  One file each (log, parser, rules), off until `xdp-engine pack on`;
+  setup offers the ones for what's installed. Checked against CrowdSec's
+  test logs for the same services ([packs](docs/packs.md)).
+- **Tuning from engine-cli:** `rules`, `rule disable|simulate`, `ignore`
+  for an address, path or user, kept across restarts ([tuning](docs/tuning.md)).
 - **Deeper SSH checks:** probing before login (non-SSH requests, SSH 1,
   old algorithms, held connections, sshd crashes); guessing on servers
   that take keys only; slow guessing over a day; guessing spread over a
@@ -60,10 +67,6 @@ claim.
 ## Next, in order
 
 ### D. Range: more services
-13. Rule packs: Caddy, Traefik, Apache; WordPress; Postfix and Dovecot.
-14. More packs: Nextcloud, Gitea, Vaultwarden, Jellyfin; MySQL,
-    PostgreSQL; `sudo`/`su`. Tuning commands: `ignore`, `rule simulate`,
-    `rule disable`.
 15. Optional: Sigma community rules.
 
 ### E. Stand out

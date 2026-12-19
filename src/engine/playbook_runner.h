@@ -4,6 +4,8 @@
 
 #include <string>
 #include <vector>
+
+#include <yaml-cpp/yaml.h>
 #include <unordered_map>
 #include <functional>
 #include <mutex>
@@ -24,7 +26,9 @@ public:
     PlaybookRunner(const std::string& yaml_path, const std::string& known_ips_path,
                    const std::string& blocklist_path,
                    BlockCallback block_cb, RecordCallback record_cb, NotifyCallback notify_cb,
-                   OffenseCallback off_cb, RecordOffenseCallback rec_off_cb);
+                   OffenseCallback off_cb, RecordOffenseCallback rec_off_cb,
+                   // More playbooks (rule packs): where from, and the map.
+                   const std::vector<std::pair<std::string, YAML::Node>>& more = {});
 
     void execute(Alert& alert);
     void approve(int id);

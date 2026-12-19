@@ -156,6 +156,29 @@ LOCAL_API_PORT=8088
 ENV
 env_set "$XE_CONF/xdp-engine.env" IFACE ens3
 env_set "$XE_CONF/xdp-engine.env" NEW_KEY "a b"
+# --- rule packs ------------------------------------------------------------
+mkdir -p "$XE_PREFIX/config/packs" "$XE_CONF/packs"
+cp config/packs/*.yaml "$XE_PREFIX/config/packs/"
+check "pack files: every shipped pack" "$(find config/packs -name '*.yaml' | wc -l)" "$(pack_files | wc -l)"
+printf 'name: sudo\nservice: local\n' >"$XE_CONF/packs/sudo.yaml"
+check "a pack in the settings folder wins" "$XE_CONF/packs/sudo.yaml" "$(pack_file sudo)"
+rm "$XE_CONF/packs/sudo.yaml"
+check "pack description: its first sentence" "Gitea and Forgejo: password guessing on the web login." \
+    "$(pack_description "$XE_PREFIX/config/packs/gitea.yaml")"
+printf 'installed: [%s/nope, %s/here]\n' "$T" "$T" >"$T/p.yaml"
+touch "$T/here"
+check "pack installed: any path there" "yes" "$(pack_installed "$T/p.yaml" && echo yes || echo no)"
+printf 'installed: [%s/nope]\n' "$T" >"$T/p.yaml"
+check "pack installed: none there" "no" "$(pack_installed "$T/p.yaml" && echo yes || echo no)"
+packs_write postfix on
+packs_write caddy on /var/log/caddy/site.log
+packs_write sudo on
+packs_write postfix off
+check "packs.yaml: on, with a log, off" $'caddy /var/log/caddy/site.log\nsudo' "$(packs_on)"
+packs_write caddy on
+check "packs.yaml: turning one on again replaces it" $'sudo\ncaddy' "$(packs_on)"
+rm -f "$PACKS_FILE"
+
 check "env_set replaces a line and adds a missing one" \
     "$(printf '# comment\nIFACE=ens3\nENGINE_ARGS=--enforce --auth-log /var/log/secure --allow 10.0.0.0/8 --no-xdp\nLOCAL_API_PORT=8088\nNEW_KEY=a b')" \
     "$(cat "$XE_CONF/xdp-engine.env")"

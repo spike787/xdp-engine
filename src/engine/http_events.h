@@ -113,6 +113,8 @@ inline std::vector<Event> http_events_from_line(const ParsedLine& p, const HttpC
         e.severity = p.severity;
         e.target = req.path;
         e.status = status;
+        e.method = req.method;
+        e.query = req.query;
         return e;
     };
     for (const auto& f : classifier.classify(req)) {

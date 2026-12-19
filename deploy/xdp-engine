@@ -16,6 +16,12 @@
 #   sudo xdp-engine nginx on|off
 #       Adds or removes the inline check in every nginx server { } block.
 #       uninstall.sh and package removal run `nginx off`.
+#   xdp-engine pack list
+#   sudo xdp-engine pack on NAME [LOG] | off NAME
+#       Rule packs: detection for more services (Postfix, Dovecot, Caddy,
+#       WordPress, Nextcloud, MySQL, sudo, ...). `on` writes
+#       /etc/xdp-engine/packs.yaml, checks the settings and restarts the
+#       engine; LOG is the pack's log if not where it usually is.
 #
 # The functions are plain bash so tests/setup_test.sh can load them
 # (XE_SETUP_LIB=1) and run them on sample files.
@@ -330,6 +336,117 @@ dns_source() {
     sed -n 's/^[[:space:]]*log-facility=\(\/.*\)[[:space:]]*$/\1/p' <<<"$conf" | tail -n 1
 }
 
+# --------------------------------------------------------------- packs
+
+PACKS_FILE=$XE_CONF/packs.yaml
+
+# Every pack file: the settings folder's first, then the installed ones
+# (a file of the same name in the first wins, as in the engine).
+pack_files() {
+    local dir f
+    declare -A seen=()
+    for dir in "$XE_CONF/packs" "$XE_PREFIX/config/packs"; do
+        for f in "$dir"/*.yaml; do
+            [[ -f $f ]] || continue
+            [[ -n ${seen[$(basename "$f")]:-} ]] && continue
+            seen[$(basename "$f")]=1
+            printf '%s\n' "$f"
+        done
+    done
+}
+
+pack_file() { pack_files | grep -m 1 "/$1\.yaml$" || true; }
+
+# The first sentence of a pack's description (a folded >- block).
+pack_description() {
+    awk '/^description:/ { on = 1; sub(/^description:[ >-]*/, ""); if ($0 != "") printf "%s ", $0; next }
+         on && /^[^ ]/ { exit }
+         on { sub(/^ +/, ""); printf "%s ", $0 }' "$1" | sed 's/\. .*/./; s/ *$//' |
+        awk '{ if (length($0) > 90) { s = substr($0, 1, 87); sub(/ [^ ]*$/, "", s); print s "..." } else print }'
+}
+
+# Whether the service a pack is for is installed (any `installed:` path).
+pack_installed() {
+    local list p
+    list=$(sed -n 's/^installed: *\[\(.*\)\] *$/\1/p' "$1")
+    [[ -z $list ]] && return 1
+    while IFS= read -r p; do
+        p=${p#"${p%%[![:space:]]*}"}
+        p=${p%"${p##*[![:space:]]}"}
+        [[ -n $p && -e $p ]] && return 0
+    done < <(tr ',' '\n' <<<"$list")
+    return 1
+}
+
+# The packs turned on, one "NAME" or "NAME LOG" per line.
+packs_on() {
+    [[ -f $PACKS_FILE ]] || return 0
+    sed -n 's/^  - \([A-Za-z0-9_-]*\)\(: *\(.*\)\)\{0,1\}$/\1 \3/p' "$PACKS_FILE" | sed 's/ *$//'
+}
+
+# Writes packs.yaml with NAME on (LOG optional) or, with "off", without it.
+packs_write() {
+    local name=$1 state=$2 log=${3:-} entry tmp
+    tmp=$(mktemp "$PACKS_FILE.XXXXXX")
+    {
+        echo "# Rule packs in use (sudo xdp-engine pack on|off NAME). One per line:"
+        echo "# NAME, or NAME: LOG when its log isn't where the pack looks first."
+        echo "packs:"
+        while read -r entry; do
+            [[ -z $entry || ${entry%% *} == "$name" ]] && continue
+            if [[ $entry == *" "* ]]; then echo "  - ${entry%% *}: ${entry#* }"; else echo "  - $entry"; fi
+        done < <(packs_on)
+        if [[ $state == on ]]; then
+            if [[ -n $log ]]; then echo "  - $name: $log"; else echo "  - $name"; fi
+        fi
+    } >"$tmp"
+    chmod 0644 "$tmp"
+    mv "$tmp" "$PACKS_FILE"
+}
+
+pack_list() {
+    local f name state here on
+    on=$(packs_on | cut -d' ' -f1)
+    printf '%-12s %-4s %-10s %s\n' pack on installed "what it watches"
+    while IFS= read -r f; do
+        name=$(basename "$f" .yaml)
+        state=-
+        grep -qxF "$name" <<<"$on" && state=on
+        here=-
+        pack_installed "$f" && here=yes
+        printf '%-12s %-4s %-10s %s\n' "$name" "$state" "$here" "$(pack_description "$f")"
+    done < <(pack_files)
+    say "Turn one on: sudo xdp-engine pack on NAME [LOG]   (docs/packs.md)"
+}
+
+pack_cmd() {
+    local verb=${1:-list} name=${2:-} log=${3:-}
+    case $verb in
+        list) pack_list; return ;;
+        on | off) ;;
+        *) die "usage: xdp-engine pack list | sudo xdp-engine pack on NAME [LOG] | sudo xdp-engine pack off NAME" ;;
+    esac
+    [[ $EUID -eq 0 ]] || die "run with sudo"
+    [[ -n $name ]] || die "which pack? (xdp-engine pack list)"
+    [[ -n $(pack_file "$name") ]] || die "no rule pack named $name (xdp-engine pack list)"
+    [[ -z $log || $log == journald || $log == /* ]] || die "LOG must be a full path, or journald"
+    local backup=""
+    if [[ -f $PACKS_FILE ]]; then
+        backup=$(mktemp)
+        cp -p "$PACKS_FILE" "$backup"
+    fi
+    packs_write "$name" "$verb" "$log"
+    if ! "$XE_PREFIX/engine" --check-config --config-dir "$XE_CONF" >/dev/null 2>&1; then
+        if [[ -n $backup ]]; then mv "$backup" "$PACKS_FILE"; else rm -f "$PACKS_FILE"; fi
+        die "the settings didn't check out with $name $verb, so nothing changed: $XE_PREFIX/engine --check-config --config-dir $XE_CONF"
+    fi
+    [[ -n $backup ]] && rm -f "$backup"
+    say "$name: $verb"
+    if systemctl is-active --quiet xdp-engine 2>/dev/null; then
+        systemctl restart xdp-engine && say "restarted xdp-engine" || warn "xdp-engine didn't restart: journalctl -u xdp-engine -n 30"
+    fi
+}
+
 # --------------------------------------------------------------- setup
 
 ask() {
@@ -425,6 +542,18 @@ setup() {
         ((n_hand > 0)) && awk -F'|' '$3 == "hand" { print "           add it by hand: " $1 ", line " $2 }' <<<"$blocks"
     fi
     say "DNS:       ${dns:-no dnsmasq query log}"
+    # Rule packs for services installed here and not on yet (the web server
+    # setup already reads isn't offered again).
+    local -a suggest=()
+    local f name on_now
+    on_now=$(packs_on | cut -d' ' -f1)
+    while IFS= read -r f; do
+        name=$(basename "$f" .yaml)
+        [[ $name == "$web_kind" ]] && continue
+        grep -qxF "$name" <<<"$on_now" && continue
+        pack_installed "$f" && suggest+=("$name")
+    done < <(pack_files)
+    if ((${#suggest[@]})); then say "Packs:     for what's installed here: ${suggest[*]}"; fi
     say "Bouncer:   $([[ $bouncer == xdp ]] && echo "xdp-engine-bouncer (XDP)" || echo "xdp-engine-nft (nftables)")"
     say "Mode:      $mode"
     if [[ $old_args != "$new_args" ]]; then
@@ -438,6 +567,10 @@ setup() {
     fi
     ask "Apply this and start xdp-engine?" y || { say "Nothing changed."; return 0; }
 
+    if ((${#suggest[@]})) && ask "Turn on the rule packs for ${suggest[*]}?" y; then
+        for name in "${suggest[@]}"; do packs_write "$name" on; done
+        say "Wrote $PACKS_FILE"
+    fi
     cp -p "$ENV_FILE" "$ENV_FILE.before-setup"
     env_set "$ENV_FILE" IFACE "$iface"
     env_set "$ENV_FILE" ENGINE_ARGS "$new_args"
@@ -504,6 +637,7 @@ main() {
     case $cmd in
         setup) setup "$@" ;;
         status) status ;;
+        pack) pack_cmd "$@" ;;
         nginx)
             [[ $EUID -eq 0 ]] || die "run with sudo"
             case ${1:-} in
@@ -513,7 +647,7 @@ main() {
             esac
             ;;
         help | -h | --help)
-            sed -n '4,20p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '4,26p' "$0" | sed 's/^# \{0,1\}//'
             ;;
         *) die "unknown command $cmd (xdp-engine help)" ;;
     esac

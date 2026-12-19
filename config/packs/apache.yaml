@@ -1,0 +1,39 @@
+# Apache's access log, "combined" or "vhost_combined", through the same web
+# checks as nginx's.
+name: apache
+description: >-
+  Apache web server: its access log ("combined", or "vhost_combined" with the
+  site name first) gets every web check nginx's does.
+service: web
+reads: web
+logs:
+  - /var/log/apache2/access.log
+  - /var/log/httpd/access_log
+  - /var/log/apache2/other_vhosts_access.log
+installed: [/usr/sbin/apache2, /usr/sbin/httpd]
+parser:
+  name: apache-access
+  source: http_log
+  timestamp: {field: ts, format: nginx}
+  patterns:
+    # vhost_combined: "%v:%p %h %l %u %t ..." (the site, then the client)
+    - name: vhost_combined
+      pattern: '^[A-Za-z0-9.-]+(?::\d+)?\s+([0-9A-Fa-f.:]+)\s+\S+\s+\S+\s+\[([^\]]*)\]\s+"(?:([A-Z]+)\s+)?(\S*)(?:\s+[^"]*)?"\s+(\d{3})\s+\S+(?:\s+"((?:[^"\\]|\\.)*)"\s+"((?:[^"\\]|\\.)*)")?'
+      fields:
+        - {name: ip, group: 1}
+        - {name: ts, group: 2}
+        - {name: method, group: 3}
+        - {name: target, group: 4}
+        - {name: status, group: 5}
+        - {name: referer, group: 6}
+        - {name: user_agent, group: 7}
+    - name: combined
+      pattern: '^(\S+)\s+\S+\s+\S+\s+\[([^\]]*)\]\s+"(?:([A-Z]+)\s+)?(\S*)(?:\s+[^"]*)?"\s+(\d{3})\s+\S+(?:\s+"((?:[^"\\]|\\.)*)"\s+"((?:[^"\\]|\\.)*)")?'
+      fields:
+        - {name: ip, group: 1}
+        - {name: ts, group: 2}
+        - {name: method, group: 3}
+        - {name: target, group: 4}
+        - {name: status, group: 5}
+        - {name: referer, group: 6}
+        - {name: user_agent, group: 7}

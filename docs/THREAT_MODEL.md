@@ -149,6 +149,14 @@ who is a member of the `xdp-engine` group (the admin group for people).
   /24, so carrier NAT neighbours who don't fail logins are untouched.
 - **Risk across services** ignores alerts built on forgeable packets, so a
   forged scan can't add to an innocent address's score.
+- **Rule packs** read other services' logs. Each pack's parser takes the
+  address from a place the client can't write to (before the client's
+  text, at a fixed end of line, a structured field, or after a one-word
+  user name), and tests forge it in each ([packs](packs.md#who-the-parser-blames)).
+  A pack reading the journal takes entries only from the service's own
+  programs and accounts (journald's `_COMM` and `_UID`). A pack reading a
+  syslog file has the same limit as auth.log below: a local user can write
+  lines to it. `sudo` pack alerts can't block anyone.
 
 ## Known limitations
 - **Distributed spoofed floods.** Per-source limits don't stop a flood

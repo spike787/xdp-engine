@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include <unordered_set>
 #include "rule_engine.h"
+#include "tuning.h"
 #include <arpa/inet.h>
 #include <algorithm>
+#include <tuple>
 #include <cctype>
 #include <iostream>
 #include <re2/re2.h>
@@ -47,7 +49,8 @@ bool is_known_event_type(const std::string& t) {
 }
 }  // namespace
 
-RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per_rule)
+RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per_rule,
+                       const std::vector<RuleSource>& more)
     : source_(yaml_path), max_tracked_(max_tracked_per_rule ? max_tracked_per_rule : kDefaultMaxTrackedPerRule) {
     // Every problem in the file is collected and reported together, so one
     // run of `engine --check-config` shows all of them.
@@ -63,15 +66,34 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
         "name", "type", "match_type", "threshold", "window_seconds", "steps", "within_seconds", "severity",
         "mitre", "action", "block_seconds", "approval", "patterns", "spoofable", "group_by", "distinct",
         "detail_contains", "status", "cooldown_seconds", "reset_on", "sum", "max_blocks_per_minute",
-        "skip_static", "ratio_of", "min_ratio", "simulate", "ignore_domains", "alert_each"};
+        "skip_static", "ratio_of", "min_ratio", "simulate", "ignore_domains", "alert_each", "method", "path",
+        "query"};
     static const std::unordered_set<std::string> severities = {"low", "medium", "high", "critical"};
 
     std::vector<std::string> errors;
     std::unordered_set<std::string> names;
     int index = 0;
-    for (const auto& node : config) {
+    // rules.yaml first, then each rule pack's rules; pack event types count
+    // as known.
+    std::unordered_set<std::string> pack_types;
+    std::vector<std::pair<std::string, YAML::Node>> lists{{yaml_path, config}};
+    for (const auto& m : more) {
+        pack_types.insert(m.event_types.begin(), m.event_types.end());
+        if (m.rules && !m.rules.IsSequence()) {
+            errors.push_back(m.origin + ": expected a list of rules");
+            continue;
+        }
+        if (m.rules) lists.emplace_back(m.origin, m.rules);
+    }
+    auto known = [&](const std::string& t) { return is_known_event_type(t) || pack_types.count(t) > 0; };
+    std::vector<std::tuple<std::string, std::string, YAML::Node>> nodes;
+    for (const auto& [origin, list] : lists) {
+        int i = 0;
+        for (const auto& n : list) nodes.emplace_back(origin, origin + " rule #" + std::to_string(++i), n);
+    }
+    for (const auto& [origin, origin_where, node] : nodes) {
         index++;
-        std::string where = yaml_path + " rule #" + std::to_string(index);
+        std::string where = origin_where;
         auto err = [&](const std::string& m) { errors.push_back(where + ": " + m); };
         if (!node.IsMap()) { err("expected a map"); continue; }
         try {
@@ -90,7 +112,7 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
                 if (!node["match_type"]) err("threshold rule needs match_type");
                 else {
                     r.match_type = node["match_type"].as<std::string>();
-                    if (!is_known_event_type(r.match_type)) err("unknown match_type '" + r.match_type + "'");
+                    if (!known(r.match_type)) err("unknown match_type '" + r.match_type + "'");
                 }
                 if (!node["threshold"]) err("threshold rule needs threshold");
                 else {
@@ -124,6 +146,32 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
                     if (r.alert_each && node["cooldown_seconds"]) err("alert_each can't be combined with cooldown_seconds");
                 }
                 if (node["detail_contains"]) r.detail_contains = node["detail_contains"].as<std::string>();
+                if (node["method"]) {
+                    r.methods = node["method"].IsSequence() ? node["method"].as<std::vector<std::string>>()
+                                                            : std::vector<std::string>{node["method"].as<std::string>()};
+                    for (auto& m : r.methods) {
+                        for (char& c : m) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                    }
+                }
+                for (const char* key : {"path", "query"}) {
+                    if (!node[key]) continue;
+                    RE2::Options o;
+                    o.set_case_sensitive(false);
+                    o.set_log_errors(false);
+                    const std::string text = node[key].as<std::string>();
+                    auto re = std::make_shared<const RE2>(text, o);
+                    if (!re->ok()) {
+                        err(std::string(key) + " is not a valid RE2 pattern: " + re->error());
+                        continue;
+                    }
+                    if (std::string(key) == "path") {
+                        r.path_regex = text;
+                        r.path_re = re;
+                    } else {
+                        r.query_regex = text;
+                        r.query_re = re;
+                    }
+                }
                 if (node["status"]) {
                     r.status = node["status"].IsSequence() ? node["status"].as<std::vector<int>>()
                                                            : std::vector<int>{node["status"].as<int>()};
@@ -145,7 +193,7 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
                     r.reset_on = node["reset_on"].IsSequence() ? node["reset_on"].as<std::vector<std::string>>()
                                                                : std::vector<std::string>{node["reset_on"].as<std::string>()};
                     for (const auto& x : r.reset_on) {
-                        if (!is_known_event_type(x)) err("reset_on: unknown event type '" + x + "'");
+                        if (!known(x)) err("reset_on: unknown event type '" + x + "'");
                     }
                 }
                 if (node["skip_static"]) r.skip_static = node["skip_static"].as<bool>();
@@ -161,7 +209,7 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
                     if (!node["ratio_of"] || !node["min_ratio"]) err("ratio_of and min_ratio go together");
                     else {
                         r.ratio_of = node["ratio_of"].as<std::string>();
-                        if (!is_known_event_type(r.ratio_of)) err("ratio_of: unknown event type '" + r.ratio_of + "'");
+                        if (!known(r.ratio_of)) err("ratio_of: unknown event type '" + r.ratio_of + "'");
                         r.min_ratio = node["min_ratio"].as<double>();
                         if (!(r.min_ratio > 0 && r.min_ratio <= 1)) err("min_ratio must be above 0 and at most 1");
                         if (r.sum_score) err("ratio_of can't be combined with sum");
@@ -176,7 +224,7 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
                     r.steps = node["steps"].as<std::vector<std::string>>();
                     if (r.steps.size() < 2) err("sequence rule needs at least 2 steps");
                     for (const auto& step : r.steps) {
-                        if (!is_known_event_type(step)) err("Unknown step: " + step);
+                        if (!known(step)) err("Unknown step: " + step);
                     }
                 }
                 if (!node["within_seconds"]) err("sequence rule needs within_seconds");
@@ -240,6 +288,7 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
             }
 
             // A sequence is about where it ends (a scan, then an SSH login).
+            r.origin = origin;
             r.service = service_of_event_type(r.type == "sequence" && !r.steps.empty() ? r.steps.back() : r.match_type);
             rules_.push_back(r);
         } catch (const YAML::Exception& ex) {
@@ -285,7 +334,12 @@ std::string service_of_event_type(const std::string& type) {
     if (type.rfind("ssh_", 0) == 0) return "ssh";
     if (type.rfind("http_", 0) == 0) return "web";
     if (type.rfind("dns_", 0) == 0) return "dns";
-    if (type.rfind("risk_", 0) == 0) return "";
+    // Rule packs (packs.h): mail servers, web applications' own logs,
+    // databases; local accounts have no address to score.
+    if (type.rfind("mail_", 0) == 0) return "mail";
+    if (type.rfind("app_", 0) == 0) return "app";
+    if (type.rfind("db_", 0) == 0) return "db";
+    if (type.rfind("risk_", 0) == 0 || type.rfind("local_", 0) == 0) return "";
     return "network";
 }
 
@@ -330,6 +384,7 @@ Alert RuleEngine::make_alert(const RuleDef& rule, const Event& e, int64_t t) con
     a.spoofable = rule.spoofable;
     a.simulate = rule.simulate;
     a.service = rule.service;
+    if (rule.group_by == "user" || rule.group_by == "src_ip+user") a.user = e.user;
     return a;
 }
 
@@ -362,8 +417,10 @@ std::vector<Alert> RuleEngine::process(const Event& in) {
 
     // Strict IP validation
     // An address of either family, or a range (kernel events for IPv6 name
-    // the /64 they came from). Anything else is not acted on.
-    if (!addrpfx::parse(e.src_ip)) return generated_alerts;
+    // the /64 they came from). Anything else is not acted on, except a
+    // local account's event (rule packs: sudo), which has a user instead.
+    const bool local = e.src_ip.empty() && !e.user.empty() && e.type.rfind("local_", 0) == 0;
+    if (!local && !addrpfx::parse(e.src_ip)) return generated_alerts;
 
     // Event time: when the log line / kernel says it happened.
     const int64_t t = e.event_time_ms > 0 ? e.event_time_ms : evtime::now_ms();
@@ -375,6 +432,9 @@ std::vector<Alert> RuleEngine::process(const Event& in) {
 
     for (const auto& rule : rules_) {
         if (warming_ && !warmable(rule)) continue;
+        // engine-cli rule disable / ignore (tuning.h): the event doesn't
+        // count for this rule.
+        if (tuning_ && (tuning_->disabled.count(rule.name) || tuning_->ignored(rule.name, e, t))) continue;
         const int64_t win = std::chrono::duration_cast<std::chrono::milliseconds>(rule.window).count();
         if (rule.type == "threshold") {
             if (!rule.reset_on.empty() &&
@@ -413,6 +473,11 @@ std::vector<Alert> RuleEngine::process(const Event& in) {
             if (!rule.status.empty() && std::find(rule.status.begin(), rule.status.end(), e.status) == rule.status.end()) {
                 continue;
             }
+            if (!rule.methods.empty() && std::find(rule.methods.begin(), rule.methods.end(), e.method) == rule.methods.end()) {
+                continue;
+            }
+            if (rule.path_re && !RE2::PartialMatch(e.target, *rule.path_re)) continue;
+            if (rule.query_re && !RE2::PartialMatch(e.query, *rule.query_re)) continue;
             const std::string key = field_of(e, rule.group_by);
             if (rule.cooldown_ms > 0) {
                 auto& cd = cooldowns_[rule.name];
@@ -563,7 +628,23 @@ std::vector<Alert> RuleEngine::process(const Event& in) {
             }
         }
     }
+    // engine-cli rule simulate: it alerts, its block step only records.
+    if (tuning_) {
+        for (auto& a : generated_alerts) {
+            if (tuning_->simulate.count(a.rule)) a.simulate = true;
+        }
+    }
     return generated_alerts;
+}
+
+void RuleEngine::set_tuning(std::shared_ptr<const Tuning> tuning) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    tuning_ = std::move(tuning);
+}
+
+std::shared_ptr<const Tuning> RuleEngine::tuning() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return tuning_;
 }
 
 void RuleEngine::sweep(int64_t now_ms) {
@@ -649,6 +730,8 @@ std::string state_shape(const RuleDef& r) {
                     (r.sum_score ? "sum" : "") + "|" + r.detail_contains + "|" + r.ratio_of + "|" +
                     (r.skip_static ? "static" : "") + "|" + (r.alert_each ? "each" : "") + "|";
     for (int st : r.status) s += std::to_string(st) + ",";
+    s += "|" + r.path_regex + "|" + r.query_regex + "|";
+    for (const auto& m : r.methods) s += m + ",";
     s += "|";
     for (const auto& x : r.steps) s += x + ",";
     s += "|";

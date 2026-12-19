@@ -21,6 +21,8 @@
 #include "blocklist.h"
 #include "playbook_runner.h"
 #include "risk.h"
+#include "rule_engine.h"
+#include "tuning.h"
 #include "storage.h"
 
 class CommandHandler {
@@ -56,6 +58,12 @@ public:
     void set_inputs(std::function<std::string()> inputs) { inputs_ = std::move(inputs); }
     // The risk score across services, for `risk` and `why`.
     void set_risk(const RiskBook* risk) { risk_ = risk; }
+    // The rules `rules`, `rule`, `ignore` act on, and where their changes
+    // are kept (tuning.h; empty: not kept, so refused).
+    void set_tuning(RuleEngine* rules, std::string file) {
+        rules_ = rules;
+        tuning_file_ = std::move(file);
+    }
 
     // Call about once a second: ends an unconfirmed trial of enforce mode
     // once its time is up. Messages go to `log`.
@@ -70,6 +78,14 @@ private:
     void mode_command(const std::string& arg, const std::string& arg2, const std::string& arg3, const Reply& out);
     void why(const std::string& addr, const Reply& out);
     void risk(const std::string& addr, const Reply& out);
+    void list_rules(const Reply& out);
+    void rule_command(const std::string& verb, const std::string& name, const Reply& out);
+    void ignore_command(const std::string& line, const Reply& out);
+    void list_ignores(const Reply& out);
+    void unignore(const std::string& id, const Reply& out);
+    // Applies a change to a copy of the tuning, saves it and puts it in use;
+    // false (with the reason sent to `out`) if it couldn't be saved.
+    bool change_tuning(const std::function<void(Tuning&)>& change, const Reply& out);
     void unblock_all(const Reply& out);
     void export_csv(const std::string& type, const std::string& prefix_arg, const Reply& out);
 
@@ -81,6 +97,9 @@ private:
     std::function<int()> syn_limit_;
     std::string export_dir_;
     const RiskBook* risk_ = nullptr;
+    RuleEngine* rules_ = nullptr;
+    std::string tuning_file_;
+    std::mutex tuning_mutex_;
     std::function<std::string()> reload_;
     std::function<std::string()> inputs_;
     std::mutex trial_mutex_;

@@ -1,0 +1,11 @@
+# Traefik's access log, in its default format (combined plus Traefik's own
+# fields) or JSON, through the same web checks as nginx's.
+name: traefik
+description: >-
+  Traefik proxy: its access log gets every web check nginx's does. Turn the
+  log on with `accessLog: {filePath: /var/log/traefik/access.log}`; for JSON,
+  keep the User-Agent with `fields.headers.names.User-Agent: keep`.
+service: web
+reads: web
+logs: [/var/log/traefik/access.log, /var/log/traefik/*.log]
+installed: [/usr/local/bin/traefik, /usr/bin/traefik, /etc/traefik]

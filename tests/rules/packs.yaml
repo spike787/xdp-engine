@@ -1,0 +1,397 @@
+# Rule packs (config/packs/): samples each pack's rules must fire on and
+# near-misses they must not, read through the pack's own parser. Lines are
+# written after the real formats (the services' source and documentation,
+# and CrowdSec's hub test files).
+
+# --- Web servers: their logs reach the same web checks as nginx's ---------
+
+- rule: HTTP_SQLI
+  pack: caddy
+  fires:
+    - name: SQL injection in Caddy's JSON log
+      ip: 203.0.113.60
+      repeat: 2
+      line: '{"level":"info","ts":{unix},"logger":"http.log.access.log0","msg":"handled request","request":{"remote_ip":"203.0.113.60","remote_port":"{port}","client_ip":"203.0.113.60","proto":"HTTP/1.1","method":"GET","host":"example.com","uri":"/item?id=1%27%20OR%20%271%27=%271","headers":{"User-Agent":["curl/8.5.0"]}},"bytes_read":0,"user_id":"","duration":0.0004,"size":12,"status":200,"resp_headers":{}}'
+  quiet:
+    - name: an ordinary page
+      ip: 203.0.113.61
+      repeat: 3
+      line: '{"level":"info","ts":{unix},"logger":"http.log.access.log0","msg":"handled request","request":{"remote_ip":"203.0.113.61","remote_port":"{port}","client_ip":"203.0.113.61","proto":"HTTP/2.0","method":"GET","host":"example.com","uri":"/blog/select-the-best-option","headers":{"User-Agent":["Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"]}},"status":200}'
+
+- rule: HTTP_TRAVERSAL
+  pack: traefik
+  fires:
+    - name: traversal in Traefik's default format
+      ip: 203.0.113.62
+      repeat: 2
+      line: '203.0.113.62 - - [{nginx}] "GET /download?file=../../../../etc/passwd HTTP/1.1" 200 414 "-" "curl/8.5.0" {i} "files@docker" "http://172.17.0.3:80" 1ms'
+    - name: traversal in Traefik's JSON
+      ip: 203.0.113.63
+      repeat: 2
+      line: '{"ClientAddr":"203.0.113.63:{port}","ClientHost":"203.0.113.63","DownstreamStatus":200,"RequestMethod":"GET","RequestPath":"/download?file=../../../../etc/passwd","RequestProtocol":"HTTP/1.1","StartUTC":"{iso}","request_User-Agent":"curl/8.5.0"}'
+  quiet:
+    - name: an ordinary download
+      ip: 203.0.113.64
+      repeat: 3
+      line: '203.0.113.64 - - [{nginx}] "GET /download?file=report-2026.pdf HTTP/1.1" 200 414 "-" "Mozilla/5.0" {i} "files@docker" "http://172.17.0.3:80" 1ms'
+
+- rule: HTTP_SQLI
+  pack: apache
+  fires:
+    - name: SQL injection in vhost_combined
+      ip: 203.0.113.65
+      repeat: 2
+      line: 'example.com:443 203.0.113.65 - - [{nginx}] "GET /item?id=1%27%20UNION%20SELECT%20password%20FROM%20users--%20 HTTP/1.1" 200 512 "-" "sqlmap/1.8"'
+    - name: SQL injection in combined
+      ip: 203.0.113.66
+      repeat: 2
+      line: '203.0.113.66 - - [{nginx}] "GET /item?id=1%27%20UNION%20SELECT%20password%20FROM%20users--%20 HTTP/1.1" 200 512 "-" "sqlmap/1.8"'
+  quiet:
+    - name: ordinary pages, both formats
+      ip: 203.0.113.67
+      lines:
+        - 'example.com:443 203.0.113.67 - - [{nginx}] "GET /products?sort=price HTTP/1.1" 200 512 "https://example.com/" "Mozilla/5.0"'
+        - '203.0.113.67 - - [{nginx}] "GET /products?sort=name HTTP/1.1" 200 512 "https://example.com/" "Mozilla/5.0"'
+
+# --- WordPress -----------------------------------------------------------
+
+- rule: WP_LOGIN_GUESSING
+  pack: wordpress
+  parser: nginx-access
+  fires:
+    - name: eight failed logins (the form comes back, 200)
+      ip: 203.0.113.70
+      repeat: 8
+      line: '203.0.113.70 - - [{nginx}] "POST /wp-login.php HTTP/1.1" 200 4520 "https://example.com/wp-login.php" "Mozilla/5.0"'
+  quiet:
+    - name: two mistakes, then in (302)
+      ip: 203.0.113.71
+      lines:
+        - '203.0.113.71 - - [{nginx}] "POST /wp-login.php HTTP/1.1" 200 4520 "-" "Mozilla/5.0"'
+        - '203.0.113.71 - - [{nginx}] "POST /wp-login.php HTTP/1.1" 200 4520 "-" "Mozilla/5.0"'
+        - '203.0.113.71 - - [{nginx}] "POST /wp-login.php HTTP/1.1" 302 0 "-" "Mozilla/5.0"'
+    - name: the login page fetched often
+      ip: 203.0.113.72
+      repeat: 12
+      line: '203.0.113.72 - - [{nginx}] "GET /wp-login.php HTTP/1.1" 200 4520 "-" "Mozilla/5.0"'
+
+- rule: WP_XMLRPC_ABUSE
+  pack: wordpress
+  parser: nginx-access
+  fires:
+    - name: twenty xmlrpc posts
+      ip: 203.0.113.73
+      repeat: 20
+      line: '203.0.113.73 - - [{nginx}] "POST /xmlrpc.php HTTP/1.1" 200 403 "-" "Mozilla/5.0"'
+  quiet:
+    - name: the WordPress app, a few times
+      ip: 203.0.113.74
+      step: 60
+      repeat: 8
+      line: '203.0.113.74 - - [{nginx}] "POST /xmlrpc.php HTTP/1.1" 200 1200 "-" "wp-android/24.1"'
+
+- rule: WP_AUTHOR_SCAN
+  pack: wordpress
+  parser: nginx-access
+  fires:
+    - name: ?author=1, 2, 3
+      ip: 203.0.113.75
+      repeat: 3
+      line: '203.0.113.75 - - [{nginx}] "GET /?author={i} HTTP/1.1" 301 0 "-" "Mozilla/5.0"'
+  quiet:
+    - name: reading author pages by name
+      ip: 203.0.113.76
+      repeat: 5
+      line: '203.0.113.76 - - [{nginx}] "GET /author/alice/page/{i}/ HTTP/1.1" 200 9000 "-" "Mozilla/5.0"'
+    - name: a query that merely contains author
+      ip: 203.0.113.77
+      repeat: 5
+      line: '203.0.113.77 - - [{nginx}] "GET /books?coauthor=1 HTTP/1.1" 200 9000 "-" "Mozilla/5.0"'
+
+- rule: WP_USERS_API
+  pack: wordpress
+  parser: nginx-access
+  fires:
+    - name: the users list, again and again
+      ip: 203.0.113.78
+      repeat: 3
+      line: '203.0.113.78 - - [{nginx}] "GET /wp-json/wp/v2/users?page={i} HTTP/1.1" 200 800 "-" "python-requests/2.32"'
+  quiet:
+    - name: posts through the API
+      ip: 203.0.113.79
+      repeat: 5
+      line: '203.0.113.79 - - [{nginx}] "GET /wp-json/wp/v2/posts?page={i} HTTP/1.1" 200 8000 "-" "Mozilla/5.0"'
+
+- rule: WP_PLUGIN_SCAN
+  pack: wordpress
+  parser: nginx-access
+  fires:
+    - name: ten plugins that aren't there
+      ip: 203.0.113.80
+      repeat: 10
+      line: '203.0.113.80 - - [{nginx}] "GET /wp-content/plugins/plugin-{i}/readme.txt HTTP/1.1" 404 150 "-" "WPScan v3.8"'
+  quiet:
+    - name: a page loading its theme and plugin files
+      ip: 203.0.113.81
+      repeat: 15
+      line: '203.0.113.81 - - [{nginx}] "GET /wp-content/themes/site/assets/part-{i}.css HTTP/1.1" 200 900 "-" "Mozilla/5.0"'
+    - name: one missing plugin file, asked for again
+      ip: 203.0.113.82
+      repeat: 12
+      line: '203.0.113.82 - - [{nginx}] "GET /wp-content/plugins/gone/style.css HTTP/1.1" 404 150 "-" "Mozilla/5.0"'
+
+# --- Mail ------------------------------------------------------------------
+
+- rule: POSTFIX_AUTH_GUESSING
+  pack: postfix
+  fires:
+    - name: five failed SMTP logins
+      ip: 203.0.113.90
+      repeat: 5
+      line: '{syslog} mail postfix/submission/smtpd[2{i}]: warning: unknown[203.0.113.90]: SASL LOGIN authentication failed: UGFzc3dvcmQ6, sasl_username=admin@example.org'
+    - name: from the journal (no postfix/ prefix), with ISO times
+      ip: "2001:db8::/64"
+      repeat: 5
+      line: '{iso} mail smtpd[2{i}]: warning: unknown[2001:db8::90]: SASL PLAIN authentication failed: authentication failure'
+  quiet:
+    - name: four, then a good login
+      ip: 203.0.113.91
+      lines:
+        - '{syslog} mail postfix/smtpd[21]: warning: host.example[203.0.113.91]: SASL LOGIN authentication failed: authentication failure'
+        - '{syslog} mail postfix/smtpd[21]: warning: host.example[203.0.113.91]: SASL LOGIN authentication failed: authentication failure'
+        - '{syslog} mail postfix/smtpd[21]: warning: host.example[203.0.113.91]: SASL LOGIN authentication failed: authentication failure'
+        - '{syslog} mail postfix/smtpd[21]: warning: host.example[203.0.113.91]: SASL LOGIN authentication failed: authentication failure'
+        - '{syslog} mail postfix/smtpd[21]: 4X2fqd1zR2z9t: client=host.example[203.0.113.91], sasl_method=LOGIN, sasl_username=ann@example.org'
+        - '{syslog} mail postfix/smtpd[21]: warning: host.example[203.0.113.91]: SASL LOGIN authentication failed: authentication failure'
+
+- rule: POSTFIX_RELAY_PROBE
+  pack: postfix
+  fires:
+    - name: five relay attempts
+      ip: 203.0.113.92
+      repeat: 5
+      line: '{iso} mail postfix/smtpd[3{i}]: NOQUEUE: reject: RCPT from unknown[203.0.113.92]: 454 4.7.1 <victim{i}@elsewhere.example>: Relay access denied; from=<a@b.example> to=<victim{i}@elsewhere.example> proto=ESMTP helo=<WIN-9QL4SDRB93L>'
+  quiet:
+    - name: a mail client that forgot to log in, then did
+      ip: 203.0.113.93
+      lines:
+        - '{syslog} mail postfix/smtpd[31]: NOQUEUE: reject: RCPT from c.example[203.0.113.93]: 454 4.7.1 <x@elsewhere.example>: Relay access denied; from=<ann@example.org> to=<x@elsewhere.example> proto=ESMTP helo=<laptop>'
+        - '{syslog} mail postfix/smtpd[31]: NOQUEUE: reject: RCPT from c.example[203.0.113.93]: 454 4.7.1 <x@elsewhere.example>: Relay access denied; from=<ann@example.org> to=<x@elsewhere.example> proto=ESMTP helo=<laptop>'
+        - '{syslog} mail postfix/smtpd[31]: 4X2fqd1zR2z9u: client=c.example[203.0.113.93], sasl_method=PLAIN, sasl_username=ann@example.org'
+        - '{syslog} mail postfix/smtpd[31]: NOQUEUE: reject: RCPT from c.example[203.0.113.93]: 454 4.7.1 <x@elsewhere.example>: Relay access denied; from=<ann@example.org> to=<x@elsewhere.example> proto=ESMTP helo=<laptop>'
+
+- rule: POSTFIX_PROBE
+  pack: postfix
+  fires:
+    - name: HTTP to the mail port, then early pipelining
+      ip: 203.0.113.94
+      lines:
+        - '{syslog} mail postfix/submission/smtpd[41]: warning: non-SMTP command from unknown[203.0.113.94]: GET / HTTP/1.1'
+        - '{syslog} mail postfix/smtpd[42]: improper command pipelining after CONNECT from unknown[203.0.113.94]: EHLO x\r\nMAIL FROM:<a@b>\r\n'
+    - name: postscreen pregreets
+      ip: 203.0.113.95
+      repeat: 2
+      line: '{syslog} mail postfix/postscreen[43]: PREGREET 11 after 0.1 from [203.0.113.95]:{port}: EHLO User\r\n'
+  quiet:
+    - name: one
+      ip: 203.0.113.96
+      line: '{syslog} mail postfix/submission/smtpd[41]: warning: non-SMTP command from unknown[203.0.113.96]: GET / HTTP/1.1'
+
+- rule: DOVECOT_AUTH_GUESSING
+  pack: dovecot
+  fires:
+    - name: five failed IMAP and POP3 logins
+      ip: 203.0.113.100
+      repeat: 5
+      line: '{syslog} mail dovecot: imap-login: Disconnected (auth failed, 1 attempts in 2 secs): user=<admin{i}@example.org>, method=PLAIN, rip=203.0.113.100, lip=192.0.2.1, TLS, session=<abc{i}>'
+    - name: newer wording
+      ip: 203.0.113.101
+      repeat: 5
+      line: '{iso} mail dovecot[812]: pop3-login: Info: Login aborted: Connection closed (auth failed, 3 attempts in 12 secs) (auth_failed): user=<info>, method=PLAIN, rip=203.0.113.101, lip=192.0.2.1, TLS, session=<def{i}>'
+  quiet:
+    - name: four, then a good login
+      ip: 203.0.113.102
+      lines:
+        - '{syslog} mail dovecot: imap-login: Disconnected (auth failed, 1 attempts in 4 secs): user=<ann@example.org>, method=PLAIN, rip=203.0.113.102, lip=192.0.2.1, TLS, session=<a1>'
+        - '{syslog} mail dovecot: imap-login: Disconnected (auth failed, 1 attempts in 4 secs): user=<ann@example.org>, method=PLAIN, rip=203.0.113.102, lip=192.0.2.1, TLS, session=<a2>'
+        - '{syslog} mail dovecot: imap-login: Disconnected (auth failed, 1 attempts in 4 secs): user=<ann@example.org>, method=PLAIN, rip=203.0.113.102, lip=192.0.2.1, TLS, session=<a3>'
+        - '{syslog} mail dovecot: imap-login: Disconnected (auth failed, 1 attempts in 4 secs): user=<ann@example.org>, method=PLAIN, rip=203.0.113.102, lip=192.0.2.1, TLS, session=<a4>'
+        - '{syslog} mail dovecot: imap-login: Login: user=<ann@example.org>, method=PLAIN, rip=203.0.113.102, lip=192.0.2.1, mpid=4242, TLS, session=<a5>'
+        - '{syslog} mail dovecot: imap-login: Disconnected (auth failed, 1 attempts in 4 secs): user=<ann@example.org>, method=PLAIN, rip=203.0.113.102, lip=192.0.2.1, TLS, session=<a6>'
+
+# --- Web applications' own logs ------------------------------------------
+
+- rule: NEXTCLOUD_LOGIN_GUESSING
+  pack: nextcloud
+  fires:
+    - name: five failed logins
+      ip: "2001:db8::/64"
+      repeat: 5
+      line: '{"reqId":"U1rsiIxFtovEqTt77CJ{i}","level":2,"time":"{iso}","remoteAddr":"2001:db8::d71","user":"--","app":"no app in context","method":"POST","url":"/login","message":"Login failed: admin (Remote IP: 2001:db8::d71)","userAgent":"Mozilla/5.0","version":"29.0.0.19"}'
+  quiet:
+    - name: four failed logins
+      ip: "2001:db8:0:1::/64"
+      repeat: 4
+      line: '{"reqId":"y{i}","level":2,"time":"{iso}","remoteAddr":"2001:db8:0:1::d73","user":"--","app":"no app in context","method":"POST","url":"/login","message":"Login failed: ann (Remote IP: 2001:db8:0:1::d73)","userAgent":"Mozilla/5.0"}'
+
+- rule: NEXTCLOUD_THROTTLED
+  pack: nextcloud
+  fires:
+    - name: Nextcloud's own protection reports it
+      ip: 203.0.113.110
+      line: '{"reqId":"z1","level":1,"time":"{iso}","remoteAddr":"203.0.113.110","user":"--","app":"core","method":"POST","url":"/login","message":"Bruteforce attempt from \"203.0.113.110\" detected for action \"login\".","userAgent":"Mozilla/5.0"}'
+  quiet:
+    - name: failed logins alone (Nextcloud didn't report them)
+      ip: 203.0.113.111
+      repeat: 4
+      line: '{"reqId":"z2","level":2,"time":"{iso}","remoteAddr":"203.0.113.111","user":"--","app":"no app in context","method":"POST","url":"/login","message":"Login failed: ann (Remote IP: 203.0.113.111)","userAgent":"Mozilla/5.0"}'
+
+- rule: GITEA_LOGIN_GUESSING
+  pack: gitea
+  fires:
+    - name: five failed logins
+      ip: 203.0.113.120
+      repeat: 5
+      line: '2026/12/17 10:00:0{i} ...ers/web/auth/auth.go:206:SignInPost() [I] Failed authentication attempt for admin from 203.0.113.120:{port}: user does not exist [uid: 0, name: admin, keyid: 0]'
+    - name: IPv6, Forgejo through the journal
+      ip: "2001:db8::/64"
+      repeat: 5
+      line: '{iso} git forgejo[1200]: 2026/12/17 10:00:0{i} ...ers/web/auth/auth.go:206:SignInPost() [I] [645e123e] Failed authentication attempt for root from [2001:db8::120]:{port}: password mismatch [uid: 1, name: root, keyid: 0]'
+  quiet:
+    - name: four
+      ip: 203.0.113.121
+      repeat: 4
+      line: '2026/12/17 10:00:0{i} ...ers/web/auth/auth.go:206:SignInPost() [I] Failed authentication attempt for ann from 203.0.113.121:{port}: password mismatch [uid: 3, name: ann, keyid: 0]'
+
+- rule: VAULTWARDEN_LOGIN_GUESSING
+  pack: vaultwarden
+  fires:
+    - name: five wrong passwords
+      ip: 203.0.113.130
+      repeat: 5
+      line: '[2026-12-17 10:00:0{i}.219][vaultwarden::api::identity][ERROR] Username or password is incorrect. Try again. IP: 203.0.113.130. Username: test@example.com.'
+    - name: wrong two-factor codes
+      ip: 203.0.113.131
+      repeat: 5
+      line: '[2026-12-17 10:00:0{i}.219][vaultwarden::api::core::two_factor::authenticator][ERROR] Invalid TOTP code! Server time: 2026-12-17 10:00:0{i} UTC IP: 203.0.113.131'
+  quiet:
+    - name: four
+      ip: 203.0.113.132
+      repeat: 4
+      line: '[2026-12-17 10:00:0{i}.219][vaultwarden::api::identity][ERROR] Username or password is incorrect. Try again. IP: 203.0.113.132. Username: ann@example.com.'
+
+- rule: VAULTWARDEN_ADMIN_GUESSING
+  pack: vaultwarden
+  fires:
+    - name: three wrong admin tokens
+      ip: 203.0.113.133
+      repeat: 3
+      line: '[2026-12-17 10:00:0{i}.100][vaultwarden::api::admin][ERROR] Invalid admin token. IP: 203.0.113.133'
+  quiet:
+    - name: two
+      ip: 203.0.113.134
+      repeat: 2
+      line: '[2026-12-17 10:00:0{i}.100][vaultwarden::api::admin][ERROR] Invalid admin token. IP: 203.0.113.134'
+
+- rule: JELLYFIN_LOGIN_GUESSING
+  pack: jellyfin
+  fires:
+    - name: five denied logins (log file)
+      ip: 203.0.113.140
+      repeat: 5
+      line: '[2026-12-17 10:00:0{i}.729 +00:00] [INF] [79] Jellyfin.Server.Implementations.Users.UserManager: Authentication request for "admin" has been denied (IP: "203.0.113.140").'
+    - name: from the journal, older wording without quotes
+      ip: 203.0.113.141
+      repeat: 5
+      line: '{iso} media jellyfin[900]: [10:00:0{i}] [INF] [19] Jellyfin.Server.Implementations.Users.UserManager: Authentication request for admin has been denied (IP: 203.0.113.141).'
+  quiet:
+    - name: four
+      ip: 203.0.113.142
+      repeat: 4
+      line: '[2026-12-17 10:00:0{i}.729 +00:00] [INF] [79] Jellyfin.Server.Implementations.Users.UserManager: Authentication request for "ann" has been denied (IP: "203.0.113.142").'
+
+# --- Databases --------------------------------------------------------------
+
+- rule: MYSQL_LOGIN_GUESSING
+  pack: mysql
+  fires:
+    - name: MySQL 8
+      ip: 203.0.113.150
+      repeat: 5
+      line: '2026-12-17T10:00:0{i}.861934Z 34{i} [Note] [MY-010926] [Server] Access denied for user ''root''@''203.0.113.150'' (using password: YES)'
+    - name: MariaDB
+      ip: 203.0.113.151
+      repeat: 5
+      line: '2026-12-17 10:00:0{i} 8 [Warning] Access denied for user ''admin''@''203.0.113.151'' (using password: YES)'
+  quiet:
+    - name: four
+      ip: 203.0.113.152
+      repeat: 4
+      line: '2026-12-17 10:00:0{i} 8 [Warning] Access denied for user ''app''@''203.0.113.152'' (using password: YES)'
+
+- rule: POSTGRES_LOGIN_GUESSING
+  pack: postgresql
+  fires:
+    - name: five failed passwords (%h after [%p])
+      ip: 203.0.113.160
+      repeat: 5
+      line: '2026-12-17 10:00:0{i}.123 UTC [12{i}] 203.0.113.160 postgres@postgres FATAL:  password authentication failed for user "postgres"'
+    - name: with %r (address and port)
+      ip: 203.0.113.161
+      repeat: 5
+      line: '2026-12-17 10:00:0{i}.123 UTC [13{i}] 203.0.113.161(5{i}432) admin@app FATAL:  password authentication failed for user "admin"'
+  quiet:
+    - name: four
+      ip: 203.0.113.162
+      repeat: 4
+      line: '2026-12-17 10:00:0{i}.123 UTC [14{i}] 203.0.113.162 app@app FATAL:  password authentication failed for user "app"'
+
+- rule: POSTGRES_NOT_ALLOWED
+  pack: postgresql
+  fires:
+    - name: three connections pg_hba.conf refuses
+      ip: 203.0.113.163
+      repeat: 3
+      line: '2026-12-17 10:00:0{i}.123 UTC [15{i}] FATAL:  no pg_hba.conf entry for host "203.0.113.163", user "postgres", database "postgres", no encryption'
+  quiet:
+    - name: two
+      ip: 203.0.113.164
+      repeat: 2
+      line: '2026-12-17 10:00:0{i}.123 UTC [16{i}] FATAL:  no pg_hba.conf entry for host "203.0.113.164", user "postgres", database "postgres", SSL encryption'
+
+# --- Local accounts (alerts per account, no address) -----------------------
+
+- rule: SUDO_PASSWORD_GUESSING
+  pack: sudo
+  fires:
+    - name: five wrong sudo passwords
+      lines:
+        - '{syslog} host sudo: pam_unix(sudo:auth): authentication failure; logname=mallory uid=1001 euid=0 tty=/dev/pts/1 ruser=mallory rhost=  user=mallory'
+        - '{syslog} host sudo: pam_unix(sudo:auth): authentication failure; logname=mallory uid=1001 euid=0 tty=/dev/pts/1 ruser=mallory rhost=  user=mallory'
+        - '{syslog} host sudo: pam_unix(sudo:auth): authentication failure; logname=mallory uid=1001 euid=0 tty=/dev/pts/1 ruser=mallory rhost=  user=mallory'
+        - '{syslog} host sudo[2201]: pam_unix(sudo:auth): authentication failure; logname=mallory uid=1001 euid=0 tty=/dev/pts/1 ruser=mallory rhost=  user=mallory'
+        - '{syslog} host sudo[2201]: pam_sss(sudo:auth): authentication failure; logname=mallory uid=1001 euid=0 tty=/dev/pts/1 ruser=mallory rhost= user=mallory'
+  quiet:
+    - name: one typo each from five people
+      repeat: 5
+      line: '{syslog} host sudo: pam_unix(sudo:auth): authentication failure; logname=user{i} uid=100{i} euid=0 tty=/dev/pts/1 ruser=user{i} rhost=  user=user{i}'
+
+- rule: SUDO_NOT_ALLOWED
+  pack: sudo
+  fires:
+    - name: an account outside sudoers
+      line: '{syslog} host sudo:  mallory : user NOT in sudoers ; TTY=pts/1 ; PWD=/home/mallory ; USER=root ; COMMAND=/bin/bash'
+  quiet:
+    - name: a wrong password (another rule's)
+      line: '{syslog} host sudo: pam_unix(sudo:auth): authentication failure; logname=ann uid=1000 euid=0 tty=/dev/pts/0 ruser=ann rhost=  user=ann'
+
+- rule: SU_PASSWORD_GUESSING
+  pack: sudo
+  fires:
+    - name: five wrong su passwords
+      repeat: 5
+      line: '{syslog} host su[3301]: pam_unix(su-l:auth): authentication failure; logname=mallory uid=1001 euid=0 tty=pts/1 ruser=mallory rhost=  user=root'
+  quiet:
+    - name: four
+      repeat: 4
+      line: '{syslog} host su[3301]: pam_unix(su:auth): authentication failure; logname=mallory uid=1001 euid=0 tty=pts/1 ruser=mallory rhost=  user=root'

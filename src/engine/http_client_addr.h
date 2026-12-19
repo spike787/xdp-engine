@@ -112,8 +112,8 @@ inline std::optional<std::string> client_address(const std::string& remote, cons
 // `request_method` + `request_uri` may stand in for `request`. False if the
 // line isn't a flat JSON object with an address and a request.
 inline bool parse_json_access_line(const std::string& line, ParsedLine& out) {
-    // Only flat objects: nothing nested, so a hostile line can't make the
-    // parser recurse deeply.
+    // A few levels at most (older Traefik nests ServiceURL), so a hostile
+    // line can't make the parser recurse deeply; only top-level keys are read.
     int depth = 0;
     bool in_string = false, escaped = false;
     for (char c : line) {
@@ -124,7 +124,7 @@ inline bool parse_json_access_line(const std::string& line, ParsedLine& out) {
         } else if (c == '"') {
             in_string = true;
         } else if (c == '{' || c == '[') {
-            if (++depth > 1) return false;
+            if (++depth > 4) return false;
         } else if (c == '}' || c == ']') {
             --depth;
         }
@@ -144,13 +144,15 @@ inline bool parse_json_access_line(const std::string& line, ParsedLine& out) {
 
     ParsedLine p;
     p.pattern_name = "json";
-    p.fields["ip"] = text({"remote_addr", "client_ip", "client", "ip"});
-    p.fields["xff"] = text({"http_x_forwarded_for", "x_forwarded_for", "xff"});
-    p.fields["status"] = text({"status", "status_code"});
-    p.fields["user_agent"] = text({"http_user_agent", "user_agent"});
-    p.fields["referer"] = text({"http_referer", "referer"});
-    std::string method = text({"request_method", "method"});
-    std::string target = text({"request_uri", "uri"});
+    // nginx's names, then Traefik's JSON access log (ClientHost, ...; its
+    // headers only when kept, as request_User-Agent).
+    p.fields["ip"] = text({"remote_addr", "client_ip", "client", "ip", "ClientHost"});
+    p.fields["xff"] = text({"http_x_forwarded_for", "x_forwarded_for", "xff", "request_X-Forwarded-For"});
+    p.fields["status"] = text({"status", "status_code", "DownstreamStatus"});
+    p.fields["user_agent"] = text({"http_user_agent", "user_agent", "request_User-Agent"});
+    p.fields["referer"] = text({"http_referer", "referer", "request_Referer"});
+    std::string method = text({"request_method", "method", "RequestMethod"});
+    std::string target = text({"request_uri", "uri", "RequestPath"});
     if (const std::string request = text({"request"}); !request.empty() && target.empty()) {
         // "GET /path?q=1 HTTP/1.1" (or HTTP/0.9's "/path")
         const auto sp1 = request.find(' ');
@@ -164,7 +166,7 @@ inline bool parse_json_access_line(const std::string& line, ParsedLine& out) {
     }
     p.fields["method"] = method;
     p.fields["target"] = target;
-    const std::string ts = text({"time_iso8601", "time", "timestamp", "time_local", "@timestamp"});
+    const std::string ts = text({"time_iso8601", "time", "timestamp", "time_local", "@timestamp", "StartUTC"});
     p.fields["ts"] = ts;
     if (!ts.empty()) p.event_time_ms = evtime::parse(ts);
     if (p.fields["ip"].empty() || target.empty()) return false;

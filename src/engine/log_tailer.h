@@ -54,11 +54,14 @@ class LogTailer {
 public:
     using LineCallback = std::function<void(const std::string&)>;
 
-    LogTailer(std::string path, LineCallback cb, std::string state_dir = "")
+    // `reader` tells two readers of one file apart (a rule pack reading
+    // auth.log beside the SSH reader): each keeps its own position.
+    LogTailer(std::string path, LineCallback cb, std::string state_dir = "", const std::string& reader = "")
         : path_(std::move(path)), cb_(std::move(cb)), state_dir_(std::move(state_dir)) {
         if (!state_dir_.empty()) {
             std::string key;
             for (char c : path_) key += (std::isalnum(static_cast<unsigned char>(c)) ? c : '_');
+            if (!reader.empty()) key += "__" + reader;
             state_file_ = state_dir_ + "/tail" + key + ".state";
         }
     }

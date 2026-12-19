@@ -1,0 +1,33 @@
+# Gitea and Forgejo: "Failed authentication attempt for USER from IP:PORT:
+# REASON". The reason can quote the user name again, so the user name must
+# be one word: then the first " from " is Gitea's.
+name: gitea
+description: >-
+  Gitea and Forgejo: password guessing on the web login.
+service: app
+reads: log
+logs: [/var/lib/gitea/log/gitea.log, /var/log/gitea/gitea.log, /var/lib/forgejo/log/forgejo.log, journald]
+journal: {programs: [gitea, forgejo], users: [git, gitea, forgejo]}
+installed: [/usr/local/bin/gitea, /usr/bin/gitea, /usr/local/bin/forgejo, /usr/bin/forgejo]
+parser:
+  name: gitea
+  source: app_log
+  severity: 3
+  patterns:
+    - name: auth_failed
+      emit_type: app_gitea_auth_failed
+      pattern: 'Failed authentication attempt for (\S+) from \[?([0-9A-Fa-f.:]+?)\]?:\d+: '
+      fields:
+        - {name: user, group: 1}
+        - {name: ip, group: 2}
+rules:
+  - name: GITEA_LOGIN_GUESSING
+    type: threshold
+    match_type: app_gitea_auth_failed
+    threshold: 5
+    window_seconds: 600
+    cooldown_seconds: 600
+    severity: high
+    mitre: T1110
+    action: block
+    block_seconds: 3600

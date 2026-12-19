@@ -1,0 +1,56 @@
+# Vaultwarden (a Bitwarden server). Its messages put the address before
+# anything the client sent.
+name: vaultwarden
+description: >-
+  Vaultwarden: password and two-factor code guessing on the vault login,
+  and guessing the admin page's token. Needs LOG_FILE set, or the journal.
+service: app
+reads: log
+logs: [/var/log/vaultwarden/vaultwarden.log, /var/log/vaultwarden.log, /var/lib/vaultwarden/vaultwarden.log, journald]
+journal: {programs: [vaultwarden], users: [vaultwarden]}
+installed: [/usr/bin/vaultwarden, /usr/local/bin/vaultwarden, /etc/vaultwarden.env]
+parser:
+  name: vaultwarden
+  source: app_log
+  severity: 3
+  patterns:
+    - name: auth_failed
+      emit_type: app_vaultwarden_auth_failed
+      pattern: 'Username or password is incorrect\. Try again\. IP: ([0-9A-Fa-f.:]+)\. Username: (.*)\.\s*$'
+      fields:
+        - {name: ip, group: 1}
+        - {name: user, group: 2}
+    - name: totp_failed
+      emit_type: app_vaultwarden_auth_failed
+      detail: wrong two-factor code
+      pattern: '(?:Invalid TOTP code! Server time: .*|Token is invalid!) IP: ([0-9A-Fa-f.:]+)\s*$'
+      fields:
+        - {name: ip, group: 1}
+    - name: admin_failed
+      emit_type: app_vaultwarden_admin_failed
+      severity: 4
+      detail: wrong admin token
+      pattern: 'Invalid admin token\. IP: ([0-9A-Fa-f.:]+)'
+      fields:
+        - {name: ip, group: 1}
+rules:
+  - name: VAULTWARDEN_LOGIN_GUESSING
+    type: threshold
+    match_type: app_vaultwarden_auth_failed
+    threshold: 5
+    window_seconds: 600
+    cooldown_seconds: 600
+    severity: high
+    mitre: T1110
+    action: block
+    block_seconds: 3600
+  - name: VAULTWARDEN_ADMIN_GUESSING
+    type: threshold
+    match_type: app_vaultwarden_admin_failed
+    threshold: 3
+    window_seconds: 600
+    cooldown_seconds: 600
+    severity: critical
+    mitre: T1110
+    action: block
+    block_seconds: 86400

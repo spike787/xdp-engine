@@ -1,0 +1,70 @@
+# sudo and su: local accounts trying to become another (root, mostly).
+# No address, so the rules count per account and only alert.
+name: sudo
+description: >-
+  sudo and su: repeated wrong passwords from one account, and accounts not
+  allowed to use sudo trying. Alerts only (there's no address to block).
+service: local
+reads: log
+logs: [/var/log/auth.log, /var/log/secure, journald]
+journal: {programs: [sudo, su]}
+installed: [/usr/bin/sudo]
+parser:
+  name: sudo
+  source: local_log
+  severity: 3
+  patterns:
+    # logname: the account that started sudo (user= is the one asked for)
+    - name: sudo_failed
+      emit_type: local_sudo_failed
+      detail: wrong password for sudo
+      pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+sudo(?:\[\d+\])?: +pam_\w+\(sudo(?:-i)?:auth\): authentication failure; logname=(\S+) '
+      fields:
+        - {name: ts, group: 1}
+        - {name: user, group: 2}
+    - name: sudo_denied
+      emit_type: local_sudo_denied
+      pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+sudo(?:\[\d+\])?: +(\S+) : (user NOT in sudoers|user NOT authorized on host|command not allowed) ;'
+      fields:
+        - {name: ts, group: 1}
+        - {name: user, group: 2}
+        - {name: detail, group: 3}
+    - name: su_failed
+      emit_type: local_su_failed
+      detail: wrong password for su
+      pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+su(?:\[\d+\])?: +pam_\w+\(su(?:-l)?:auth\): authentication failure; logname=(\S+) '
+      fields:
+        - {name: ts, group: 1}
+        - {name: user, group: 2}
+rules:
+  # sudo allows three tries; five is two attempts gone wrong.
+  - name: SUDO_PASSWORD_GUESSING
+    type: threshold
+    match_type: local_sudo_failed
+    group_by: user
+    threshold: 5
+    window_seconds: 600
+    cooldown_seconds: 600
+    severity: high
+    mitre: T1548.003
+    action: alert
+  - name: SUDO_NOT_ALLOWED
+    type: threshold
+    match_type: local_sudo_denied
+    group_by: user
+    threshold: 1
+    window_seconds: 60
+    cooldown_seconds: 600
+    severity: medium
+    mitre: T1548.003
+    action: alert
+  - name: SU_PASSWORD_GUESSING
+    type: threshold
+    match_type: local_su_failed
+    group_by: user
+    threshold: 5
+    window_seconds: 600
+    cooldown_seconds: 600
+    severity: high
+    mitre: T1548
+    action: alert
