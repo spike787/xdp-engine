@@ -35,6 +35,11 @@ claim.
   Ubuntu 22.04, 24.04, 26.04 and Debian 12, 13, each tested through
   install, upgrade and removal in CI; releases with SHA256SUMS and signed
   build provenance; `get.sh` installs with one command.
+- **A wider benchmark:** fail2ban-rs, reaction and Inner Warden join
+  fail2ban and CrowdSec in `tools/compare.py` and its GitHub workflow.
+  xdp-engine blocks fastest (0.7 ms; reaction 3.9 ms, fail2ban-rs 153 ms,
+  Inner Warden 1.24 s); fail2ban-rs uses the least memory
+  ([benchmarks](docs/benchmarks.md)).
 - **Blocklists and providers:** Spamhaus DROP, FireHOL level 1 or your
   own lists, downloaded daily and dropped in the kernel (minus private
   ranges and anything allowlisted); an offline provider database
@@ -78,10 +83,6 @@ claim.
 
 ### D. Range: more services
 15. Optional: Sigma community rules.
-
-### E. Stand out
-18. A wider benchmark: Inner Warden, reaction and fail2ban-rs in
-    `tools/compare.py`.
 
 ### F. Responses and integrations (optional)
 19. Block only the attacked service, or slow the attacker down.
