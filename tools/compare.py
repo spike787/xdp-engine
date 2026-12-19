@@ -454,9 +454,15 @@ class Reaction(Tool):
 """)
         # The SSH filter from reaction's README (3 tries in 6 hours, unban
         # after 48 hours), banning into an nftables set.
+        # Its database and lock file (since 2.7: /var/lib/reaction and
+        # /run/reaction) in our folder.
+        for d in ("state", "run"):
+            os.makedirs(os.path.join(self.work, d), exist_ok=True)
         conf = os.path.join(self.work, "reaction.yml")
         with open(conf, "w") as f:
-            f.write(f"""patterns:
+            f.write(f"""state_directory: '{self.work}/state'
+runtime_directory: '{self.work}/run'
+patterns:
   ip:
     type: ip
     ignore:
@@ -487,14 +493,8 @@ streams:
             ipv4only: true
 """)
         os.chmod(conf, 0o600)
-        # reaction 2 keeps its lock file (and socket) in /run/reaction.
-        self.made_run = not os.path.isdir("/run/reaction")
-        os.makedirs("/run/reaction", mode=0o755, exist_ok=True)
         b = find_bin("reaction")
         args = [b, "start", "-c", conf]
-        # Its control socket in our folder, where its version takes one.
-        if "--socket" in out(b, "start", "--help"):
-            args += ["--socket", os.path.join(self.work, "reaction.sock")]
         self.spawn(args, "reaction", cwd=self.work)
         wait_for(lambda: run("nft", "list", "table", "inet", self.table, check=False, quiet=True).returncode == 0,
                  30, "reaction's table")
@@ -502,8 +502,6 @@ streams:
 
     def cleanup(self):
         run("nft", "delete", "table", "inet", self.table, check=False, quiet=True)
-        if getattr(self, "made_run", False):
-            shutil.rmtree("/run/reaction", ignore_errors=True)
 
 
 def ollama_models():
