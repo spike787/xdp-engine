@@ -62,6 +62,89 @@
   mitre: T1110.004
   action: alert
 
+# Password guessing on a server that takes keys only: sshd doesn't log
+# "Failed ..." for a real account there, only a connection that named it
+# and left. 10 of those from one source within an hour. A login from it
+# starts the count again (someone whose key the agent didn't offer).
+- name: SSH_ABANDONED_LOGINS
+  type: threshold
+  match_type: ssh_preauth_close
+  detail_contains: left without logging in
+  threshold: 10
+  window_seconds: 3600
+  reset_on: [ssh_success]
+  cooldown_seconds: 600
+  severity: high
+  mitre: T1110
+  action: block
+  block_seconds: 600
+
+# Slow guessing, under SSH_BRUTE_FORCE's 8 an hour: 20 failed logins from
+# one source within a day. Counts survive a restart (read back from the
+# database at start).
+- name: SSH_BRUTE_FORCE_SLOW
+  type: threshold
+  match_type: ssh_failed
+  threshold: 20
+  window_seconds: 86400
+  reset_on: [ssh_success]
+  cooldown_seconds: 3600
+  severity: high
+  mitre: T1110
+  action: block
+  block_seconds: 21600
+
+# Guessing spread over a subnet: 5 different addresses in one /24 (IPv6:
+# /48) failing within an hour, each perhaps only once or twice. Each of
+# them is blocked, and each new one from that /24 for the rest of the
+# hour; the /24 itself never is (carrier NAT puts unrelated people in one).
+# A login from anywhere in it starts the count again.
+- name: SSH_BRUTE_FORCE_SUBNET
+  type: threshold
+  match_type: ssh_failed
+  group_by: src_net
+  distinct: src_ip
+  alert_each: true
+  threshold: 5
+  window_seconds: 3600
+  reset_on: [ssh_success]
+  severity: high
+  mitre: T1110
+  action: block
+  block_seconds: 3600
+
+# Probing before login, scored by the SSH parser: not SSH at all (5),
+# SSH protocol 1 (5), no algorithm in common (3), connected and never
+# logged in (3), crashed sshd (10). 10 points within 10 minutes. Banner
+# grabs and health checks score nothing. A login resets it.
+- name: SSH_PROBE
+  type: threshold
+  match_type: ssh_probe
+  sum: score
+  threshold: 10
+  window_seconds: 600
+  reset_on: [ssh_success]
+  cooldown_seconds: 600
+  severity: medium
+  mitre: [T1595, T1046]
+  action: block
+  block_seconds: 3600
+
+# An address that two or more services (SSH, web, DNS, network) raised
+# alerts for within two weeks is going after the host, not one thing on
+# it: blocked for a day, more on a repeat. Its risk score (engine-cli risk)
+# is in the alert's detail. Alerts that rest on forgeable packets don't
+# count.
+- name: RISK_CROSS_SERVICE
+  type: threshold
+  match_type: risk_cross_service
+  threshold: 1
+  window_seconds: 60
+  severity: high
+  mitre: T1595
+  action: block
+  block_seconds: 86400
+
 # Web attack rules score each finding (http_classifier.h): 10 for a clear
 # attack, which blocks on its own; 5 for a weaker sign (an absolute path
 # that names no known file); 3 for anything in a free-text argument (q,

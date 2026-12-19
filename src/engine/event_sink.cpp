@@ -15,6 +15,10 @@ std::optional<std::pair<std::string, std::string>> describe_event(const Event& e
     if (e.type == "ssh_invalid_user" || e.type == "ssh_max_auth") {
         return std::make_pair("AUTH", e.type + " from " + e.src_ip + " (" + e.user + ")");
     }
+    if (e.type == "risk_cross_service") {
+        return std::make_pair("RISK", e.src_ip + " was caught by more than one service (" + e.detail + ")");
+    }
+    if (e.type == "ssh_probe") return std::make_pair("SCAN", "SSH probe from " + e.src_ip + paren(e.detail));
     if (e.type == "port_scan") return std::make_pair("SCAN", "Port scan from " + e.src_ip + paren(e.detail));
     if (e.type == "icmp_sweep") return std::make_pair("SCAN", "ICMP sweep from " + e.src_ip + " (" + e.detail + ")");
     if (e.type == "udp_flood") return std::make_pair("FLOOD", "UDP flood from " + e.src_ip + " (" + e.detail + ")");
@@ -70,6 +74,9 @@ void EventSink::run_rules(const Event& e) {
                    {"mitre", a.mitre}, {"event_ts", a.ts_iso}});
         runner_.execute(a);
         storage_.insert_alert(a);
+        if (risk_) {
+            if (auto cross = risk_->add(a, evtime::now_ms())) (*this)(*cross);
+        }
     }
 }
 

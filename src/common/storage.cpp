@@ -127,7 +127,8 @@ void Storage::prepare_statements() {
     };
 
     insert_event_stmt_.reset(prepare(
-        "INSERT INTO events(ts, source, type, src_ip, user, severity, ts_ms, detail, host) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+        "INSERT INTO events(ts, source, type, src_ip, user, severity, ts_ms, detail, host, score) "
+        "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
 
     insert_alert_stmt_.reset(prepare(
         "INSERT INTO alerts(ts, rule, src_ip, severity, mitre, action, block_seconds, label, ts_ms, host) "
@@ -278,6 +279,18 @@ void Storage::migrate() {
                 name TEXT PRIMARY KEY, value INTEGER NOT NULL, ts INTEGER NOT NULL
             );
         )");
+        // v5: an event's points for `sum: score` rules (to rebuild their
+        // counts after a restart), and each address's risk across services.
+        if (!has_column(db, "events", "score")) exec_or_throw(db, "ALTER TABLE events ADD COLUMN score INTEGER DEFAULT 1");
+        exec_or_throw(db, R"(
+            CREATE TABLE IF NOT EXISTS risk (
+                ip TEXT PRIMARY KEY, score REAL NOT NULL, updated_ms INTEGER NOT NULL,
+                ssh_ms INTEGER NOT NULL DEFAULT 0, web_ms INTEGER NOT NULL DEFAULT 0,
+                dns_ms INTEGER NOT NULL DEFAULT 0, net_ms INTEGER NOT NULL DEFAULT 0,
+                cross_ms INTEGER NOT NULL DEFAULT 0, alerts INTEGER NOT NULL DEFAULT 0, last_rule TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_risk_updated ON risk(updated_ms);
+        )");
         if (version < kSchemaVersion) {
             exec_or_throw(db, "PRAGMA user_version = " + std::to_string(kSchemaVersion));
         }
@@ -383,6 +396,7 @@ void Storage::write_row_locked(const QueuedRow& row) {
         sqlite3_bind_int64(st, 7, row_ms(e->event_time_ms, e->ts_iso));
         sqlite3_bind_text(st, 8, e->detail.c_str(), -1, SQLITE_STATIC);
         sqlite3_bind_text(st, 9, host_.c_str(), -1, SQLITE_STATIC);
+        sqlite3_bind_int(st, 10, e->score);
         sqlite3_step(st);
         sqlite3_reset(st);
     } else if (const Alert* a = std::get_if<Alert>(&row)) {
@@ -442,8 +456,9 @@ long long Storage::prune_locked(int64_t now_ms) {
         "    FROM decisions)"
         "  WHERE rn = 1 AND action = 'block' AND (expires_at_unix = 0 OR expires_at_unix > ?2))",
         now_ms - retention_.decisions_ms, now_ms / 1000, true);
-    // Offense counts reset after 7 days anyway (get_offense_count).
-    run("DELETE FROM offenders WHERE last_offense < ?", now_ms / 1000 - 7 * 24 * 3600);
+    // Offense counts reset after offenders_ms anyway (get_offense_count).
+    run("DELETE FROM offenders WHERE last_offense < ?", (now_ms - retention_.offenders_ms) / 1000);
+    run("DELETE FROM risk WHERE updated_ms < ?", now_ms - retention_.offenders_ms);
     return deleted + trim_to_size_locked();
 }
 
@@ -465,12 +480,14 @@ static int64_t used_bytes(sqlite3* db) {
 long long Storage::trim_to_size_locked() {
     sqlite3* db = db_.get();
     if (retention_.max_bytes <= 0 || used_bytes(db) <= retention_.max_bytes) return 0;
-    // Down to 90%, oldest first: events, then actions, then alerts.
+    // Down to 90%, oldest first: events, then actions, then alerts. In
+    // batches of 1,000, so it stops close to the target rather than up to
+    // a whole batch past it.
     const int64_t target = retention_.max_bytes / 10 * 9;
     long long deleted = 0;
     for (const char* table : {"events", "actions", "alerts"}) {
         const std::string sql = std::string("DELETE FROM ") + table + " WHERE id IN (SELECT id FROM " + table +
-                                " ORDER BY id LIMIT 5000)";
+                                " ORDER BY id LIMIT 1000)";
         while (used_bytes(db) > target) {
             if (sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr) != SQLITE_OK) break;
             const int n = sqlite3_changes(db);
@@ -692,7 +709,7 @@ int Storage::get_offense_count(const std::string& ip) {
         count = sqlite3_column_int(get_offense_stmt_.get(), 0);
         uint64_t last_offense = sqlite3_column_int64(get_offense_stmt_.get(), 1);
         uint64_t now = std::time(nullptr);
-        if (now > last_offense && (now - last_offense > 7 * 24 * 3600)) {
+        if (now > last_offense && (now - last_offense > static_cast<uint64_t>(retention_.offenders_ms / 1000))) {
             count = 0; // expired
             sqlite3_reset(reset_offense_stmt_.get());
             sqlite3_bind_text(reset_offense_stmt_.get(), 1, ip.c_str(), -1, SQLITE_STATIC);
@@ -1030,4 +1047,94 @@ std::string Storage::export_events(const std::string& format, const std::string&
     sql += " ORDER BY id ASC";
     if (limit > 0) { sql += " LIMIT ?"; binds.push_back(limit); }
     return run_export(sql, binds, format, page);
+}
+
+std::vector<Event> Storage::recent_events(int64_t since_ms, const std::vector<std::string>& types, std::size_t limit) {
+    std::vector<Event> out;
+    if (types.empty() || limit == 0) return out;
+    std::string sql = "SELECT * FROM (SELECT ts, source, type, src_ip, user, severity, ts_ms, detail, score "
+                      "FROM events WHERE ts_ms >= ? AND type IN (";
+    for (std::size_t i = 0; i < types.size(); i++) sql += i ? ",?" : "?";
+    sql += ") ORDER BY ts_ms DESC LIMIT ?) ORDER BY ts_ms";
+    std::lock_guard<std::mutex> lock(db_mutex_);
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(), sql.c_str(), -1, &st, nullptr) != SQLITE_OK) return out;
+    int i = 1;
+    sqlite3_bind_int64(st, i++, since_ms);
+    for (const auto& t : types) sqlite3_bind_text(st, i++, t.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(st, i, static_cast<int64_t>(limit));
+    auto text = [st](int c) {
+        const unsigned char* v = sqlite3_column_text(st, c);
+        return v ? std::string(reinterpret_cast<const char*>(v)) : std::string();
+    };
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        Event e;
+        e.ts_iso = text(0);
+        e.source = text(1);
+        e.type = text(2);
+        e.src_ip = text(3);
+        e.user = text(4);
+        e.severity = sqlite3_column_int(st, 5);
+        e.event_time_ms = sqlite3_column_int64(st, 6);
+        e.detail = text(7);
+        e.score = sqlite3_column_type(st, 8) == SQLITE_NULL ? 1 : sqlite3_column_int(st, 8);
+        out.push_back(std::move(e));
+    }
+    sqlite3_finalize(st);
+    return out;
+}
+
+std::vector<RiskRow> Storage::load_risk(int64_t since_ms, std::size_t limit) {
+    std::vector<RiskRow> out;
+    std::lock_guard<std::mutex> lock(db_mutex_);
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(),
+                           "SELECT ip, score, updated_ms, ssh_ms, web_ms, dns_ms, net_ms, cross_ms, alerts, last_rule "
+                           "FROM risk WHERE updated_ms >= ? ORDER BY score DESC LIMIT ?",
+                           -1, &st, nullptr) != SQLITE_OK) {
+        return out;
+    }
+    sqlite3_bind_int64(st, 1, since_ms);
+    sqlite3_bind_int64(st, 2, static_cast<int64_t>(limit));
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        RiskRow r;
+        const unsigned char* ip = sqlite3_column_text(st, 0);
+        r.ip = ip ? reinterpret_cast<const char*>(ip) : "";
+        r.score = sqlite3_column_double(st, 1);
+        r.updated_ms = sqlite3_column_int64(st, 2);
+        r.ssh_ms = sqlite3_column_int64(st, 3);
+        r.web_ms = sqlite3_column_int64(st, 4);
+        r.dns_ms = sqlite3_column_int64(st, 5);
+        r.net_ms = sqlite3_column_int64(st, 6);
+        r.cross_ms = sqlite3_column_int64(st, 7);
+        r.alerts = sqlite3_column_int(st, 8);
+        const unsigned char* rule = sqlite3_column_text(st, 9);
+        r.last_rule = rule ? reinterpret_cast<const char*>(rule) : "";
+        out.push_back(std::move(r));
+    }
+    sqlite3_finalize(st);
+    return out;
+}
+
+void Storage::save_risk(const RiskRow& r) {
+    std::lock_guard<std::mutex> lock(db_mutex_);
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(),
+                           "INSERT OR REPLACE INTO risk(ip, score, updated_ms, ssh_ms, web_ms, dns_ms, net_ms, cross_ms, "
+                           "alerts, last_rule) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                           -1, &st, nullptr) != SQLITE_OK) {
+        return;
+    }
+    sqlite3_bind_text(st, 1, r.ip.c_str(), -1, SQLITE_STATIC);
+    sqlite3_bind_double(st, 2, r.score);
+    sqlite3_bind_int64(st, 3, r.updated_ms);
+    sqlite3_bind_int64(st, 4, r.ssh_ms);
+    sqlite3_bind_int64(st, 5, r.web_ms);
+    sqlite3_bind_int64(st, 6, r.dns_ms);
+    sqlite3_bind_int64(st, 7, r.net_ms);
+    sqlite3_bind_int64(st, 8, r.cross_ms);
+    sqlite3_bind_int(st, 9, r.alerts);
+    sqlite3_bind_text(st, 10, r.last_rule.c_str(), -1, SQLITE_STATIC);
+    sqlite3_step(st);
+    sqlite3_finalize(st);
 }

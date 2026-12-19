@@ -139,8 +139,16 @@ who is a member of the `xdp-engine` group (the admin group for people).
   Detaching is an explicit `cleanup` or `uninstall.sh`.
 - **Self-repair.** `bouncer-nft` re-reads its table every poll and rebuilds
   anything flushed or deleted.
-- **SSH log injection.** The sshd pattern is anchored to the end of the
-  line, so a username containing `from <ip> port <n>` can't redirect a ban.
+- **SSH log injection.** The client chooses the user name, and for key
+  certificates and hostbased logins part of the text after `ssh2:`
+  (a certificate's ID, a client host name). Neither can redirect a ban:
+  for methods that write nothing after `ssh2` the line must end there and
+  the last address is taken; for the others the user name may hold no
+  spaces, so the first is ([detection](detection.md#who-the-parser-blames)).
+- **Subnet-wide guessing** blocks each address taking part, never the
+  /24, so carrier NAT neighbours who don't fail logins are untouched.
+- **Risk across services** ignores alerts built on forgeable packets, so a
+  forged scan can't add to an innocent address's score.
 
 ## Known limitations
 - **Distributed spoofed floods.** Per-source limits don't stop a flood

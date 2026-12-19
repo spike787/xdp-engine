@@ -17,6 +17,7 @@ const std::vector<std::string>& known_event_types() {
     static const std::vector<std::string> types = {
         // parsers/s01-parse/ssh-auth.yaml
         "ssh_failed", "ssh_invalid_user", "ssh_max_auth", "ssh_preauth_close", "ssh_pam_failure", "ssh_success",
+        "ssh_probe",
         // http_classifier.h
         "http_sqli", "http_xss", "http_traversal", "http_scanner", "http_jndi", "http_shellshock", "http_ssrf",
         "http_cmdi", "http_ssti", "http_xxe", "http_nosqli", "http_php", "http_deserialization", "http_redirect",
@@ -33,6 +34,8 @@ const std::vector<std::string>& known_event_types() {
         "port_scan", "icmp_seen", "icmp_sweep", "udp_flood", "rate_limit_exceeded", "xdp_drop",
         // kernel_events.cpp SurgeMonitor: total SYN/UDP rate jumped (many sources)
         "traffic_surge",
+        // risk.h: an address alerted on by two or more services
+        "risk_cross_service",
     };
     return types;
 }
@@ -60,7 +63,7 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
         "name", "type", "match_type", "threshold", "window_seconds", "steps", "within_seconds", "severity",
         "mitre", "action", "block_seconds", "approval", "patterns", "spoofable", "group_by", "distinct",
         "detail_contains", "status", "cooldown_seconds", "reset_on", "sum", "max_blocks_per_minute",
-        "skip_static", "ratio_of", "min_ratio", "simulate", "ignore_domains"};
+        "skip_static", "ratio_of", "min_ratio", "simulate", "ignore_domains", "alert_each"};
     static const std::unordered_set<std::string> severities = {"low", "medium", "high", "critical"};
 
     std::vector<std::string> errors;
@@ -104,8 +107,8 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
                 if (node["group_by"]) {
                     r.group_by = node["group_by"].as<std::string>();
                     if (r.group_by != "src_ip" && r.group_by != "user" && r.group_by != "target" && r.group_by != "global" &&
-                        r.group_by != "src_ip+user" && r.group_by != "src_ip+domain") {
-                        err("group_by must be src_ip, user, target, src_ip+user, src_ip+domain or global");
+                        r.group_by != "src_ip+user" && r.group_by != "src_ip+domain" && r.group_by != "src_net") {
+                        err("group_by must be src_ip, user, target, src_net, src_ip+user, src_ip+domain or global");
                     }
                 }
                 if (node["distinct"]) {
@@ -114,6 +117,11 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
                         err("distinct must be src_ip, user or target");
                     }
                     if (r.distinct == r.group_by) err("distinct and group_by can't be the same field");
+                }
+                if (node["alert_each"]) {
+                    r.alert_each = node["alert_each"].as<bool>();
+                    if (r.alert_each && r.distinct != "src_ip") err("alert_each needs distinct: src_ip");
+                    if (r.alert_each && node["cooldown_seconds"]) err("alert_each can't be combined with cooldown_seconds");
                 }
                 if (node["detail_contains"]) r.detail_contains = node["detail_contains"].as<std::string>();
                 if (node["status"]) {
@@ -231,6 +239,8 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
                 r.spoofable = is_spoofable_event_type(r.match_type);
             }
 
+            // A sequence is about where it ends (a scan, then an SSH login).
+            r.service = service_of_event_type(r.type == "sequence" && !r.steps.empty() ? r.steps.back() : r.match_type);
             rules_.push_back(r);
         } catch (const YAML::Exception& ex) {
             err(std::string("bad value: ") + ex.what());
@@ -271,6 +281,14 @@ bool is_static_asset_path(const std::string& path) {
     return false;
 }
 
+std::string service_of_event_type(const std::string& type) {
+    if (type.rfind("ssh_", 0) == 0) return "ssh";
+    if (type.rfind("http_", 0) == 0) return "web";
+    if (type.rfind("dns_", 0) == 0) return "dns";
+    if (type.rfind("risk_", 0) == 0) return "";
+    return "network";
+}
+
 bool is_spoofable_event_type(const std::string& type) {
     return type == "port_scan" || type == "icmp_seen" || type == "icmp_sweep" || type == "udp_flood" ||
            type == "traffic_surge" || type == "rate_limit_exceeded" || type == "xdp_drop";
@@ -284,6 +302,7 @@ std::string RuleEngine::field_of(const Event& e, const std::string& name) {
     // one account from one source; '\n' can't be in either part
     if (name == "src_ip+user") return e.src_ip + "\n" + e.user;
     if (name == "src_ip+domain") return e.src_ip + "\n" + e.domain;
+    if (name == "src_net") return addrpfx::neighbourhood(e.src_ip);
     return e.src_ip;
 }
 
@@ -294,7 +313,7 @@ Alert RuleEngine::make_alert(const RuleDef& rule, const Event& e, int64_t t) con
     // event, whose source is one of many, often an innocent client: name
     // no source rather than the wrong one.
     a.src_ip = (rule.type == "threshold" && (rule.group_by == "global" || rule.group_by == "target" ||
-                                             rule.group_by == "user"))
+                                             rule.group_by == "user" || rule.group_by == "src_net"))
                    ? ""
                    : e.src_ip;
     a.severity = rule.severity;
@@ -310,6 +329,7 @@ Alert RuleEngine::make_alert(const RuleDef& rule, const Event& e, int64_t t) con
     a.max_blocks_per_minute = rule.max_blocks_per_minute;
     a.spoofable = rule.spoofable;
     a.simulate = rule.simulate;
+    a.service = rule.service;
     return a;
 }
 
@@ -354,6 +374,7 @@ std::vector<Alert> RuleEngine::process(const Event& in) {
     if (++since_sweep_ >= 4096 || watermark_ms_ - last_sweep_ms_ >= 10000) sweep_locked(watermark_ms_);
 
     for (const auto& rule : rules_) {
+        if (warming_ && !warmable(rule)) continue;
         const int64_t win = std::chrono::duration_cast<std::chrono::milliseconds>(rule.window).count();
         if (rule.type == "threshold") {
             if (!rule.reset_on.empty() &&
@@ -363,6 +384,8 @@ std::vector<Alert> RuleEngine::process(const Event& in) {
                 if (w != windows_.end()) w->second.erase(k);
                 auto d = distinct_.find(rule.name);
                 if (d != distinct_.end()) d->second.erase(k);
+                auto fl = flagged_.find(rule.name);
+                if (fl != flagged_.end()) fl->second.erase(k);
                 auto sc = scored_.find(rule.name);
                 if (sc != scored_.end()) sc->second.erase(k);
                 continue;
@@ -447,6 +470,48 @@ std::vector<Alert> RuleEngine::process(const Event& in) {
                     fire = true;
                     ip_map.erase(it);
                 }
+            } else if (rule.alert_each) {
+                // Over the threshold already: each new source alerts at once.
+                auto& fl = flagged_[rule.name];
+                auto f = fl.find(key);
+                if (f != fl.end() && t > f->second.until) {
+                    fl.erase(f);
+                    f = fl.end();
+                }
+                if (f != fl.end()) {
+                    if (f->second.alerted.size() < 4096 && f->second.alerted.insert(e.src_ip).second) {
+                        generated_alerts.push_back(make_alert(rule, e, t));
+                        generated_alerts.back().src_ip = e.src_ip;
+                    }
+                    continue;
+                }
+                auto& key_map = distinct_[rule.name];
+                auto it = key_map.find(key);
+                if (it == key_map.end()) {
+                    if (key_map.size() >= max_tracked_) {
+                        sweep_locked(watermark_ms_);
+                        if (key_map.size() >= max_tracked_) { overflow_++; continue; }
+                    }
+                    it = key_map.emplace(key, std::unordered_map<std::string, int64_t>{}).first;
+                }
+                auto& seen = it->second;
+                int64_t& last = seen[e.src_ip];
+                last = std::max(last, t);
+                for (auto v = seen.begin(); v != seen.end();) {
+                    v = (t - v->second > win) ? seen.erase(v) : std::next(v);
+                }
+                if (seen.size() >= rule.threshold && ratio_ok(rule, key, seen.size(), t)) {
+                    Flagged now_flagged;
+                    now_flagged.until = t + win;
+                    for (const auto& [src, _] : seen) {
+                        now_flagged.alerted.insert(src);
+                        generated_alerts.push_back(make_alert(rule, e, t));
+                        generated_alerts.back().src_ip = src;
+                    }
+                    fl[key] = std::move(now_flagged);
+                    key_map.erase(it);
+                }
+                continue;
             } else {
                 auto& key_map = distinct_[rule.name];
                 auto it = key_map.find(key);
@@ -547,6 +612,12 @@ void RuleEngine::sweep_locked(int64_t now_ms) {
                     it = (now_ms >= it->second) ? c->second.erase(it) : std::next(it);
                 }
             }
+            auto fl = flagged_.find(rule.name);
+            if (fl != flagged_.end()) {
+                for (auto it = fl->second.begin(); it != fl->second.end();) {
+                    it = (now_ms > it->second.until) ? fl->second.erase(it) : std::next(it);
+                }
+            }
         } else if (rule.type == "sequence") {
             auto s = seq_states_.find(rule.name);
             if (s == seq_states_.end()) continue;
@@ -566,6 +637,7 @@ std::size_t RuleEngine::tracked_sources() {
     for (const auto& [_, m] : distinct_) n += m.size();
     for (const auto& [_, m] : scored_) n += m.size();
     for (const auto& [_, m] : totals_) n += m.size();
+    for (const auto& [_, m] : flagged_) n += m.size();
     return n;
 }
 
@@ -575,7 +647,7 @@ namespace {
 std::string state_shape(const RuleDef& r) {
     std::string s = r.type + "|" + r.match_type + "|" + r.group_by + "|" + r.distinct + "|" +
                     (r.sum_score ? "sum" : "") + "|" + r.detail_contains + "|" + r.ratio_of + "|" +
-                    (r.skip_static ? "static" : "") + "|";
+                    (r.skip_static ? "static" : "") + "|" + (r.alert_each ? "each" : "") + "|";
     for (int st : r.status) s += std::to_string(st) + ",";
     s += "|";
     for (const auto& x : r.steps) s += x + ",";
@@ -606,6 +678,7 @@ std::size_t RuleEngine::adopt_rules(const RuleEngine& fresh) {
     prune(scored_);
     prune(totals_);
     prune(cooldowns_);
+    prune(flagged_);
     prune(seq_states_);
     rules_ = fresh.rules_;
     return started_empty;
@@ -618,9 +691,48 @@ void RuleEngine::reset_state() {
     scored_.clear();
     totals_.clear();
     cooldowns_.clear();
+    flagged_.clear();
     seq_states_.clear();
     watermark_ms_ = 0;
     last_sweep_ms_ = 0;
     since_sweep_ = 0;
     overflow_ = 0;
+}
+
+bool RuleEngine::warmable(const RuleDef& r) {
+    return !r.spoofable && r.ratio_of.empty() && r.window >= std::chrono::hours(1);
+}
+
+std::vector<std::string> RuleEngine::warm_types() const {
+    std::unordered_set<std::string> types;
+    for (const auto& r : rules_) {
+        if (!warmable(r)) continue;
+        if (!r.match_type.empty()) types.insert(r.match_type);
+        for (const auto& t : r.reset_on) types.insert(t);
+        for (const auto& t : r.steps) types.insert(t);
+    }
+    std::vector<std::string> out(types.begin(), types.end());
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+int64_t RuleEngine::warm_window_ms() const {
+    int64_t w = 0;
+    for (const auto& r : rules_) {
+        if (warmable(r)) w = std::max<int64_t>(w, std::chrono::duration_cast<std::chrono::milliseconds>(r.window).count());
+    }
+    return w;
+}
+
+std::size_t RuleEngine::warm_up(const std::vector<Event>& events) {
+    // Called at start, before any reader thread: process() takes the lock
+    // itself, and warming_ is only read under it.
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        warming_ = true;
+    }
+    for (const auto& e : events) process(e);
+    std::lock_guard<std::mutex> lock(mutex_);
+    warming_ = false;
+    return events.size();
 }

@@ -166,6 +166,24 @@ inline std::string source_identity(const std::string& text, unsigned v6_prefix =
     return format(*k);
 }
 
+// The /24 (IPv4) or /48 (IPv6, one site's allocation) an address or range
+// falls in, as canonical text; a wider range is its own. Empty if `text`
+// isn't an address.
+inline std::string neighbourhood(const lpm_key& k) {
+    addr16 a{};
+    std::memcpy(a.w, k.addr, 16);
+    const unsigned bits = is_v4_mapped(a) && k.prefixlen >= 96 ? 96 + 24 : 48;
+    lpm_key n = k;
+    if (n.prefixlen > bits) n.prefixlen = bits;
+    mask(a, n.prefixlen);
+    std::memcpy(n.addr, a.w, 16);
+    return format(n);
+}
+inline std::string neighbourhood(const std::string& text) {
+    auto k = parse(text);
+    return k ? neighbourhood(*k) : std::string{};
+}
+
 }  // namespace addrpfx
 
 #endif  // ADDR_PREFIX_H

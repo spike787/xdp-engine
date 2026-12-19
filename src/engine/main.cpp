@@ -334,6 +334,21 @@ int run_engine(const Options& o) {
         for (const auto& a : never_block) runner.ban_guard().add_never_block(a);
 
         EventSink sink{rules, runner, storage};
+        // Each address's risk across services, remembered for weeks.
+        RiskBook risk{[&storage](const RiskRow& r) { storage.save_risk(r); }};
+        risk.load(storage.load_risk(evtime::now_ms() - RetentionPolicy{}.offenders_ms, RiskBook::kMaxTracked));
+        sink.set_risk(&risk);
+        // Rules with long windows (a day of slow SSH guessing) pick up the
+        // counts they had before this start, from the stored events.
+        if (const int64_t window = rules.warm_window_ms(); window > 0) {
+            const auto stored = storage.recent_events(evtime::now_ms() - window, rules.warm_types(), 500000);
+            const std::size_t used = rules.warm_up(stored);
+            if (used > 0) {
+                xlog::info("RULES", std::to_string(used) + " stored event(s) from the last " +
+                                        std::to_string(window / 3600000) + " h picked up by the rules",
+                           {{"events", std::to_string(used)}});
+            }
+        }
         // A successful SSH login protects its address from automatic
         // blocks for a day (login_trust.h), before any rule sees it.
         LoginTrust login_trust;
@@ -417,6 +432,7 @@ int run_engine(const Options& o) {
         // --- Commands, until stopped ----------------------------------------
         CommandHandler commands{storage, blocklist, runner, enforce_mode, g_running,
                                 [&maps] { return maps.syn_limit(); }, export_dir_for(o.db_path)};
+        commands.set_risk(&risk);
         // Re-read rules.yaml, playbooks.yaml and the label lists (engine-cli
         // reload, or SIGHUP). All checked first; nothing changes on an error.
         std::mutex reload_mutex;

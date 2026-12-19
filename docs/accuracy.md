@@ -150,6 +150,32 @@ From loghub's `OpenSSH_2k.log`:
 - Every address with 8 or more attempts was blocked. The rest made at
   most 7 each, under the threshold of 8 in an hour.
 - The one successful login was not blocked.
+- The new slow, subnet, probe and abandoned-login rules blocked nobody
+  else here. The slow rule fired only on addresses the hourly rule had
+  already blocked. This log is 2,000 lines from one server in 2015, so it
+  holds no probes in today's sshd wording and no subnet-wide guessing.
+  Those rules are tested with samples instead (`tests/rules/ssh_depth.yaml`).
+
+### sshd log lines, against fail2ban
+
+fail2ban's test file for its sshd filter has 159 lines from many sshd
+versions. Each is marked with whether fail2ban counts it against an
+address, and which one. The parser gives the same verdict on 81. The
+differences:
+
+| | lines | why |
+|---|---|---|
+| fail2ban counts, we don't | 20 | Other systems and old formats: macOS and Solaris PAM messages, SSH protocol 1, RFC 5424 syslog |
+| | 15 | Counted on another line: "Invalid user" and "not allowed because ..." are followed by a "Failed" line or a close, which is what's counted, so one attempt counts once |
+| | 14 | Disconnect reasons ("Received disconnect ... Auth fail", "Too many authentication failures"): the close that follows is counted, or the line has no address |
+| | 11 | fail2ban's `ddos` and `aggressive` modes: banner grabs, plain closes and resets. These are left out on purpose, because health checks and monitoring look exactly like that |
+| | 7 | The line has no address; fail2ban joins it to an earlier one |
+| | 5 | Other: a "Failed" line with no port (very old), `maximum authentication attempts` (each attempt is already counted), and three fragments with no address |
+| we count, fail2ban doesn't | 5 | "Failed publickey" lines (fail2ban only counts them if no login follows; here a login resets the count) and one abandoned login in a sequence that ended in a login |
+| both count, different address | 1 | A password failure with `from 10.10.1.2 port 55555 ssh2` after the real `ssh2`. fail2ban expects the first address. sshd writes nothing after `ssh2` for a password, so the last address is the client's and the first is text it chose as its user name |
+
+`python3 tools/accuracy.py` reruns this and lists every difference in the
+review file.
 
 ## Rule samples
 

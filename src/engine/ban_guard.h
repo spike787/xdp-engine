@@ -250,20 +250,8 @@ public:
 
     // The /24 (IPv4) or /48 (IPv6) an address or range falls in, as
     // canonical text. A wider range is its own key.
-    static std::string neighbourhood(const lpm_key& k) {
-        addr16 a{};
-        std::memcpy(a.w, k.addr, 16);
-        const __u32 bits = addrpfx::is_v4_mapped(a) && k.prefixlen >= 96 ? 96 + 24 : 48;
-        lpm_key n = k;
-        if (n.prefixlen > bits) n.prefixlen = bits;
-        addrpfx::mask(a, n.prefixlen);
-        std::memcpy(n.addr, a.w, 16);
-        return addrpfx::format(n);
-    }
-    static std::string neighbourhood(const std::string& text) {
-        auto k = addrpfx::parse(text);
-        return k ? neighbourhood(*k) : std::string{};
-    }
+    static std::string neighbourhood(const lpm_key& k) { return addrpfx::neighbourhood(k); }
+    static std::string neighbourhood(const std::string& text) { return addrpfx::neighbourhood(text); }
 
 private:
     static constexpr std::size_t kMaxTrusted = 4096;

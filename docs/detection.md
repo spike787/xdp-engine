@@ -253,8 +253,9 @@ in `BanGuardConfig`.
   counted (`xdp_engine_webhooks_dropped_total`).
 - `action: block` lets the playbook's `block` step run. `action: alert`
   records the alert and skips the block step, even if the playbook has one.
-- `block_seconds` is the first block length. A repeat offender gets 6x,
-  then 144x (600 s becomes 10 min, 1 h, 24 h). A `ladder: [..]` on the
+- `block_seconds` is the first block length. A repeat offender (blocked
+  before within 30 days) gets 6x, then 144x (600 s becomes 10 min, 1 h,
+  24 h); at most 30 days. A `ladder: [..]` on the
   playbook's block step replaces this for that rule. Approved blocks
   (`approval: true`) use the same ladder and count as an offense.
 - Spoofable rules don't use the ladder; see BanGuard above.
@@ -274,6 +275,8 @@ and fire at `threshold`. Options:
 | `detail_contains: text` | only events whose detail contains it (e.g. `invalid user`) |
 | `status: [404]` | only HTTP requests with these status codes |
 | `reset_on: [ssh_success]` | these events clear the count for that key |
+| `group_by: src_net` | one count per /24 (IPv4) or /48 (IPv6); the alert names no address unless `alert_each` |
+| `alert_each: true` | with `distinct: src_ip`: once over the threshold, one alert per address counted, and one for each new one until the window passes |
 | `cooldown_seconds: N` | after an alert, none for the same key for N seconds |
 | `max_blocks_per_minute: N` | most automatic blocks this rule may cause per minute (default 20) |
 
@@ -608,6 +611,29 @@ engine warns if the loaded program is older than itself.
 - `SSH_BRUTE_FORCE`: 8 failed logins from one source within an hour; a
   successful login from it resets the count, so a shared office address
   where people mistype passwords isn't flagged.
+- `SSH_BRUTE_FORCE_SLOW`: 20 failed logins from one source within a day,
+  for guessing kept under 8 an hour. Blocks for 6 hours.
+- `SSH_BRUTE_FORCE_SUBNET`: 5 different addresses in one /24 (IPv6: /48)
+  failing within an hour, each perhaps only once: a botnet spreading its
+  guesses over a provider's range. Each of those addresses is blocked, and
+  each new one from that /24 that fails during the rest of the hour; the
+  /24 itself never is, because carrier NAT puts unrelated people behind
+  one. A login from anywhere in it starts the count again. (Rule option
+  `group_by: src_net` with `distinct: src_ip` and `alert_each: true`.)
+- `SSH_ABANDONED_LOGINS`: 10 connections from one source within an hour
+  that named an account and left without logging in. On a server that
+  takes keys only, this is all password guessing at a real account
+  leaves: sshd writes "Failed ..." for it only at `LogLevel VERBOSE`. A
+  connection that names no account (a banner grab, a port check, a load
+  balancer's health check) doesn't count.
+- `SSH_PROBE`: probing before login, scored by the parser, 10 points
+  within 10 minutes. Not SSH at all, such as an HTTP or TLS request to
+  port 22 (5); SSH protocol 1 (5); no algorithm in common with the server
+  (3); a connection held open without finishing a login (3); garbage
+  after the handshake started (3); a connection that crashed sshd, as
+  OpenSSH 9.8+ reports it (10). Banner grabs and health checks score
+  nothing. The wording comes from OpenSSH's source, with the older forms
+  of OpenSSH 7 and before.
 - `SSH_BRUTE_FORCE_ACCOUNT`: 10 failed logins for one user from one source
   within an hour. Only a login *as that user* resets it, so an attacker
   with one valid account can't log into it between guesses at root to
@@ -617,6 +643,7 @@ engine warns if the loaded program is older than itself.
   worked).
 - `SSH_CREDENTIAL_STUFFING`: 10+ different sources failing on accounts
   that don't exist within 10 minutes (alert only).
+- `RISK_CROSS_SERVICE`: see [risk across services](#risk-across-services).
 - `DNS_TUNNEL` (needs `--dns-log`, a dnsmasq-style query log): 40+
   different names with a 20+ character label from one source under one
   registered domain per minute; `DNS_TUNNEL_SLOW`: 150+ in half an hour,
@@ -624,6 +651,48 @@ engine warns if the loaded program is older than itself.
   spam-list lookups, which encode data in names on purpose, are in the
   rules' `ignore_domains`. DNS over HTTPS or TLS never reaches the query
   log, so it isn't seen.
+
+### Who the parser blames
+
+sshd writes `Failed METHOD for USER from IP port N ssh2[: INFO]`, and the
+client chooses USER and, for key certificates and hostbased logins, part
+of INFO (a certificate's ID, a client host name). Either could contain a
+fake `from 192.0.2.1 port 1 ssh2`, so the parser takes care:
+
+- password, none and keyboard-interactive write no INFO: the line must end
+  at `ssh2`, and the last `from IP port N` is the client's;
+- for methods with INFO, the user name must have no spaces, so the first
+  `from IP` is the client's. A client that sends a spaced user name this
+  way isn't counted from that line; its connection still is, when it
+  leaves;
+- a successful login names a real account, which has no spaces.
+
+Tests feed the parser lines with forged addresses in every one of these
+places (`tests/test_ssh_depth.cpp`).
+
+### Counts across restarts
+
+Rules with a window of an hour or more (and that aren't ratios or built
+on forgeable packets) read the stored events of their window back at
+start, so a restart or an upgrade doesn't reset a day of slow guessing.
+The alerts these events would raise are not raised again. Events are kept
+for 24 hours, which covers every shipped rule.
+
+## Risk across services
+
+Every alert adds points to its address's risk score by severity: low 5,
+medium 10, high 25, critical 50. The score halves every week. The engine
+also remembers which services (SSH, web, DNS, network) raised alerts for
+the address. When two or more did within two weeks, the address is going
+after the host rather than one thing on it: `RISK_CROSS_SERVICE` blocks it
+for a day (longer on a repeat, by the ladder), at most once a day.
+
+Alerts that rest only on forgeable packets (port scans, floods) add
+nothing, so a forged scan can't push an innocent address towards a block;
+nor do rules over many sources, which name none. Scores are stored and
+kept for 30 days, as are repeat offences for the escalation ladder
+(before, 7 days). `engine-cli risk` lists the riskiest addresses, and
+`engine-cli why ADDR` shows one's score.
 
 `./build/engine --check-config` loads `rules.yaml`, `playbooks.yaml` and the
 parsers without root, lists every problem (unknown type or `match_type`,
