@@ -7,6 +7,7 @@
 
 #include "event.h"
 #include "log_parser.h"
+#include "lists.h"
 #include "packs.h"
 #include "paths.h"
 #include "playbook_runner.h"
@@ -47,6 +48,18 @@ int check_config(const std::string& rules_path, const std::string& playbooks_pat
         if (!on.empty()) {
             std::cout << "ok: packs.yaml (";
             for (std::size_t i = 0; i < on.size(); i++) std::cout << (i ? ", " : "") << on[i].name;
+            std::cout << ")\n";
+        }
+    } catch (const std::exception& e) {
+        fail(e.what());
+    }
+    // Blocklists and the provider database turned on (lists.yaml).
+    try {
+        const auto lc = lists::load_config();
+        if (!lc.lists.empty() || lc.provider) {
+            std::cout << "ok: lists.yaml (";
+            for (std::size_t i = 0; i < lc.lists.size(); i++) std::cout << (i ? ", " : "") << lc.lists[i].name;
+            if (lc.provider) std::cout << (lc.lists.empty() ? "" : "; ") << "providers: " << lc.provider->name;
             std::cout << ")\n";
         }
     } catch (const std::exception& e) {

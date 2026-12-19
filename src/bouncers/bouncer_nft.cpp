@@ -266,6 +266,7 @@ int main(int argc, char** argv) {
     std::string iface;
     std::string run_as;  // --user: switch to this user, keeping CAP_NET_ADMIN
     PrefixLimits prefix_limits;  // --min-prefix4 / --min-prefix6
+    int lists_interval_s = 60;   // --lists-interval: how often to ask for the engine's blocklists
     LapiTlsConfig tls;
     tls.ca_cert = getenv_or("LAPI_CA_CERT", "");
     tls.client_cert = getenv_or("LAPI_CLIENT_CERT", "");
@@ -290,6 +291,14 @@ int main(int argc, char** argv) {
         else if (arg == "--lapi-client-key" && i + 1 < argc) tls.client_key = argv[++i];
         else if (arg == "--lapi-insecure-skip-verify") tls.insecure_skip_verify = true;
         else if (arg == "--user" && i + 1 < argc) run_as = argv[++i];
+        else if (arg == "--lists-interval" && i + 1 < argc) {
+            const auto v = parse_lists_interval(argv[++i]);
+            if (!v) {
+                std::cerr << "[bouncer-nft] --lists-interval must be a whole number of seconds from 5 to 3600\n";
+                return 1;
+            }
+            lists_interval_s = *v;
+        }
         else if ((arg == "--min-prefix4" || arg == "--min-prefix6") && i + 1 < argc) {
             const bool v4 = arg == "--min-prefix4";
             const auto v = parse_prefix_limit(argv[++i], v4 ? 32 : 128);
@@ -305,7 +314,7 @@ int main(int argc, char** argv) {
                          "[--poll-interval SEC]\n"
                          "       [--lapi-ca-cert FILE] [--lapi-client-cert FILE] "
                          "[--lapi-client-key FILE] [--lapi-insecure-skip-verify] [--user NAME]\n"
-                         "       [--min-prefix4 N] [--min-prefix6 N]\n";
+                         "       [--min-prefix4 N] [--min-prefix6 N] [--lists-interval SEC]\n";
             std::cerr << "       sudo " << argv[0] << " cleanup\n";
             return 1;
         }
@@ -388,10 +397,13 @@ int main(int argc, char** argv) {
     }
 
     LapiClient lapi{lapi_url, lapi_token, tls};
+    // The engine's blocklists (lists.h), merged into every poll's decisions.
+    ListsPoller lists("bouncer-nft", std::chrono::seconds(lists_interval_s));
     std::mt19937 rng{std::random_device{}()};
     std::cout << "[bouncer-nft] polling " << lapi_url << "/decisions about every "
               << poll_interval_s << "s\n";
 
+    std::unordered_set<std::string> listed_before;
     while (g_running) {
         // Someone else may have flushed nftables (`nft flush ruleset`, a
         // firewall reload) or deleted our rules: put them back.
@@ -407,6 +419,11 @@ int main(int argc, char** argv) {
         std::unordered_set<std::string> desired;
         std::unordered_map<std::string, long long> seconds_left;
         if (state.complete() && fetch_decision_set(lapi, desired, seconds_left, prefix_limits)) {
+            lists.poll(lapi, prefix_limits, std::chrono::steady_clock::now());
+            for (const auto& k : lists.ranges()) {
+                desired.insert(k);
+                seconds_left[k] = 0;
+            }
             desired = drop_covered(desired);
             auto diff = diff_decisions(state.elements, desired);
             // Kept elements whose expiry changed go out and back in.
@@ -420,8 +437,15 @@ int main(int argc, char** argv) {
             }
             std::string script = build_diff_script(NFT_TABLE, NFT_SET, NFT_SET6, diff, seconds_left);
             if (run_nft_script(script)) {
-                for (const auto& ip : diff.to_remove) std::cout << "[bouncer-nft] [RELEASE] unblocking " << ip << "\n";
-                for (const auto& ip : diff.to_add) std::cout << "[bouncer-nft] [ENFORCE] blocking " << ip << "\n";
+                // List ranges come and go without a line each (ListsPoller
+                // says how many).
+                for (const auto& ip : diff.to_remove) {
+                    if (!lists.has(ip) && !listed_before.count(ip)) std::cout << "[bouncer-nft] [RELEASE] unblocking " << ip << "\n";
+                }
+                for (const auto& ip : diff.to_add) {
+                    if (!lists.has(ip)) std::cout << "[bouncer-nft] [ENFORCE] blocking " << ip << "\n";
+                }
+                listed_before = lists.ranges();
             } else {
                 // nft transactions are all-or-nothing (see
                 // nft_bouncer_core.h): nothing changed, and the next poll

@@ -44,6 +44,7 @@
 #include "event_sink.h"
 #include "host_info.h"
 #include "host_watch.h"
+#include "list_manager.h"
 #include "http_detector.h"
 #include "inline_check.h"
 #include "kernel_events.h"
@@ -84,7 +85,7 @@ std::string export_dir_for(const std::string& db_path) { return db_folder(db_pat
 #define XDP_ENGINE_VERSION "unknown"
 #endif
 
-// `engine cleanup|report|init-db|--check-config|--version`. nullopt if argv[1] isn't one
+// `engine cleanup|report|init-db|lists-catalog|--check-config|--version`. nullopt if argv[1] isn't one
 // of them (it's then the interface to run on).
 std::optional<int> run_subcommand(int argc, char** argv) {
     const std::string cmd = argv[1];
@@ -104,6 +105,17 @@ std::optional<int> run_subcommand(int argc, char** argv) {
         }
         return check_config(!rest.empty() ? rest[0] : paths::config("rules.yaml"),
                             rest.size() > 1 ? rest[1] : paths::config("playbooks.yaml"));
+    }
+    if (cmd == "lists-catalog") {
+        // The blocklists and provider databases known by name, one per
+        // line: KIND<TAB>NAME<TAB>DESCRIPTION<TAB>URL (xdp-engine list).
+        for (const auto& s : lists::catalog()) {
+            std::cout << "list\t" << s.name << "\t" << s.description << "\t" << s.url << "\n";
+        }
+        for (const auto& s : lists::provider_catalog()) {
+            std::cout << "providers\t" << s.name << "\t" << s.description << "\t" << s.url << "\n";
+        }
+        return 0;
     }
     if (cmd == "cleanup") {
         // ADR-0002: bouncer-xdp attaches the XDP program and detaches it.
@@ -387,6 +399,22 @@ int run_engine(const Options& o) {
         RiskBook risk{[&storage](const RiskRow& r) { storage.save_risk(r); }};
         risk.load(storage.load_risk(evtime::now_ms() - RetentionPolicy{}.offenders_ms, RiskBook::kMaxTracked));
         sink.set_risk(&risk);
+        // Blocklists and the provider database (lists.h): downloaded once a
+        // day by their own thread; in enforce mode the lists go to the
+        // bouncers through local-api's /lists. Never what is allowlisted
+        // or on the never-block list.
+        ListManager list_mgr{o.state_dir.empty() ? "." : o.state_dir, &storage, enforce_mode,
+                             [&blocklist, &runner](const std::string& r) -> std::optional<std::string> {
+                                 if (auto a = blocklist.allowlist_overlap(r)) return "allowlist: " + *a;
+                                 if (std::string p = runner.protection(r); !p.empty()) return p;
+                                 return std::nullopt;
+                             }};
+        list_mgr.on_providers([&rules](std::shared_ptr<const AsnDb> db) { rules.set_providers(std::move(db)); });
+        list_mgr.configure(lists::load_config());
+        list_mgr.preload_providers();
+        runner.set_listed([&list_mgr](const std::string& a) { return list_mgr.listed(a); });
+        std::jthread lists_thread{[&list_mgr](std::stop_token st) { list_mgr.run(st); }};
+
         // Rules with long windows (a day of slow SSH guessing) pick up the
         // counts they had before this start, from the stored events.
         if (const int64_t window = rules.warm_window_ms(); window > 0) {
@@ -539,6 +567,7 @@ int run_engine(const Options& o) {
         CommandHandler commands{storage, blocklist, runner, enforce_mode, g_running,
                                 [&maps] { return maps.syn_limit(); }, export_dir_for(o.db_path)};
         commands.set_risk(&risk);
+        commands.set_lists(&list_mgr);
         // engine-cli's changes to the rules (rule disable, ignore, ...),
         // kept in the state folder.
         const std::string tuning_file = o.state_dir.empty() ? "" : o.state_dir + "/tuning.yaml";
@@ -579,7 +608,9 @@ int run_engine(const Options& o) {
                 auto classifier = std::make_shared<const HttpClassifier>(fresh_rules);
                 http.set_classifier(classifier);
                 for (auto& w : pack_webs) w->set_classifier(classifier);
+                lists::Config fresh_lists = lists::load_config();
                 const std::size_t fresh = rules.adopt_rules(fresh_rules);
+                list_mgr.configure(std::move(fresh_lists));
                 runner.adopt_config(fresh_runner);
                 if (inline_check) {
                     inline_check->set_rules(std::make_shared<const inlinecheck::Rules>(

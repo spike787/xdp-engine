@@ -10,6 +10,7 @@
 | `blocklist.txt` | Optional. One address or range per line (from a threat feed, say): alerts from them are labelled `in_public_blocklist`. It doesn't block by itself |
 | `parsers/s01-parse/*.yaml` | Per-log-source parsers ([detection](detection.md)) |
 | `packs/*.yaml` | Rule packs: more services, each with its log, parser and rules ([packs](packs.md)) |
+| `lists.yaml` | Blocklists and the provider database in use; written by `sudo xdp-engine list on\|off NAME` and `providers on\|off`. Not shipped ([lists](lists.md)) |
 | `packs.yaml` | The packs in use; written by `sudo xdp-engine pack on\|off NAME`. Not shipped, so an upgrade never touches it |
 | `xdp-engine.env` | Services only: interface, Local API tokens, engine and bouncer options. `install.sh` writes it once and never overwrites it |
 

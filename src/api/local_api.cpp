@@ -283,7 +283,8 @@ int main(int argc, char** argv) {
         });
     }
 
-    // allow_bouncer: the bouncer token is good here too (only /decisions).
+    // allow_bouncer: the bouncer token is good here too (only /decisions
+    // and /lists).
     auto check_auth = [&](const httplib::Request& req, httplib::Response& res, bool allow_bouncer = false) -> bool {
         if (token.empty()) return true; // explicitly opted out above
         auto it = req.headers.find("Authorization");
@@ -324,6 +325,37 @@ int main(int argc, char** argv) {
             });
         }
         res.set_content(arr.dump(), "application/json");
+    });
+
+    // The blocklists the engine keeps (lists.h), for bouncers: version and
+    // ranges by list. ETag is the version, so a bouncer asking again with
+    // If-None-Match gets 304 until the lists change. The body for the
+    // current version is kept, not rebuilt for every bouncer.
+    struct ListsCache {
+        std::mutex m;
+        int64_t version = -1;
+        std::string body;
+    };
+    auto lists_cache = std::make_shared<ListsCache>();
+    svr.Get("/lists", [&, lists_cache](const httplib::Request& req, httplib::Response& res) {
+        if (!check_auth(req, res, true)) return;
+        Storage* storage = open_db(res);
+        if (!storage) return;
+        const int64_t version = storage->lists_version();
+        const std::string etag = "\"" + std::to_string(version) + "\"";
+        res.set_header("ETag", etag);
+        if (req.get_header_value("If-None-Match") == etag) {
+            res.status = 304;
+            return;
+        }
+        std::lock_guard<std::mutex> l(lists_cache->m);
+        if (lists_cache->version != version) {
+            nlohmann::json j{{"version", version}, {"lists", nlohmann::json::object()}};
+            for (const auto& [name, ranges] : storage->list_entries()) j["lists"][name] = ranges;
+            lists_cache->body = j.dump();
+            lists_cache->version = version;
+        }
+        res.set_content(lists_cache->body, "application/json");
     });
 
     svr.Get("/export", [&](const httplib::Request& req, httplib::Response& res) {

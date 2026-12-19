@@ -91,7 +91,7 @@ struct ExportPage {
 
 class Storage {
 public:
-    static constexpr int kSchemaVersion = 6;
+    static constexpr int kSchemaVersion = 7;
     static constexpr std::size_t kDefaultQueueLimit = 100000;
 
     // Opens (creating if needed) and brings the schema up to date. Events
@@ -119,6 +119,15 @@ public:
     // `limit`; and one row written (insert or replace).
     std::vector<RiskRow> load_risk(int64_t since_ms, std::size_t limit);
     void save_risk(const RiskRow& r);
+
+    // --- Blocklists (lists.h) ---
+    // Replaces every list entry with these (list name -> canonical ranges)
+    // in one transaction and moves the version on, so bouncers fetch them
+    // again. An empty map clears them (detect mode). False if not written.
+    bool replace_list_entries(const std::map<std::string, std::vector<std::string>>& lists);
+    // Version, and the entries by list, as bouncers get them (local-api).
+    int64_t lists_version();
+    std::map<std::string, std::vector<std::string>> list_entries();
     // Alerts per rule since `since_ms` (engine-cli rules).
     std::map<std::string, int> alert_counts(int64_t since_ms);
     void insert_alert(const Alert& a);

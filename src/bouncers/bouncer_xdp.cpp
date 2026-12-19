@@ -235,7 +235,8 @@ int main(int argc, char** argv) {
                   << " <iface> [--lapi-url URL] [--lapi-token TOKEN] [--poll-interval SEC]\n"
                      "       [--lapi-ca-cert FILE] [--lapi-client-cert FILE] "
                      "[--lapi-client-key FILE] [--lapi-insecure-skip-verify] [--user NAME]\n"
-                     "       [--state-entries N] [--min-prefix4 N] [--min-prefix6 N] [--udp-count-below PORT]\n";
+                     "       [--state-entries N] [--min-prefix4 N] [--min-prefix6 N] [--udp-count-below PORT]\n"
+                     "       [--lists-interval SEC]\n";
         std::cerr << "       sudo " << argv[0] << " cleanup <iface>\n";
         std::cerr << "       sudo " << argv[0] << " check    (can this kernel run the XDP program?)\n";
         return 1;
@@ -282,6 +283,7 @@ int main(int argc, char** argv) {
     std::uint32_t state_entries = 0;  // --state-entries; 0: from the machine's memory (map_sizes.h)
     PrefixLimits prefix_limits;       // --min-prefix4 / --min-prefix6
     unsigned udp_count_below = 0;     // --udp-count-below; 0 = the program's default
+    int lists_interval_s = 60;        // --lists-interval: how often to ask for the engine's blocklists
     LapiTlsConfig tls;
     tls.ca_cert = getenv_or("LAPI_CA_CERT", "");
     tls.client_cert = getenv_or("LAPI_CLIENT_CERT", "");
@@ -313,6 +315,14 @@ int main(int argc, char** argv) {
                 return 1;
             }
             (v4 ? prefix_limits.v4 : prefix_limits.v6) = *v;
+        }
+        else if (arg == "--lists-interval" && i + 1 < argc) {
+            const auto v = parse_lists_interval(argv[++i]);
+            if (!v) {
+                std::cerr << "[bouncer-xdp] --lists-interval must be a whole number of seconds from 5 to 3600\n";
+                return 1;
+            }
+            lists_interval_s = *v;
         }
         else if (arg == "--udp-count-below" && i + 1 < argc) {
             // UDP flood and scan detection only count ports below this
@@ -550,11 +560,15 @@ int main(int argc, char** argv) {
     const int resync_every = std::max(1, 60 / poll_interval_s);
     int polls = 0;
 
-    auto remove_entry = [&](const std::string& k, const char* why) {
+    // The engine's blocklists (lists.h), merged into every poll's
+    // decisions; their ranges come and go without a line each.
+    ListsPoller lists("bouncer-xdp", std::chrono::seconds(lists_interval_s));
+    auto remove_entry = [&](const std::string& k, const char* why, bool quiet = false) {
         if (auto key = addrpfx::parse(k)) bpf_map_delete_elem(blocked_fd, &*key);
-        std::cout << "[bouncer-xdp] [RELEASE] " << k << " (" << why << ")\n";
+        if (!quiet) std::cout << "[bouncer-xdp] [RELEASE] " << k << " (" << why << ")\n";
         enforced.erase(k);
     };
+    std::unordered_set<std::string> from_lists;  // what the lists put in the kernel
 
     while (g_running) {
         if (++polls % resync_every == 0) resync();
@@ -569,6 +583,11 @@ int main(int argc, char** argv) {
             }
         }
         if (fetched) {
+            lists.poll(lapi, prefix_limits, std::chrono::steady_clock::now());
+            for (const auto& k : lists.ranges()) {
+                if (!desired.count(k)) from_lists.insert(k);
+            }
+            lists.merge_into(desired);
             for (const auto& [k, exp] : desired) {
                 auto have = enforced.find(k);
                 if (have != enforced.end() && ktime::same_expiry(have->second, exp)) continue;   // unchanged
@@ -586,8 +605,10 @@ int main(int argc, char** argv) {
                     rec.hits = old.hits;   // keep the hit count across an extension
                 }
                 if (bpf_map_update_elem(blocked_fd, &*key, &rec, BPF_ANY) == 0) {
-                    std::cout << "[bouncer-xdp] [ENFORCE] " << (have == enforced.end() ? "blocking " : "updating ") << k
-                              << (exp ? " until " + std::to_string(exp) : std::string(" permanently")) << "\n";
+                    if (!lists.has(k)) {
+                        std::cout << "[bouncer-xdp] [ENFORCE] " << (have == enforced.end() ? "blocking " : "updating ")
+                                  << k << (exp ? " until " + std::to_string(exp) : std::string(" permanently")) << "\n";
+                    }
                     enforced[k] = exp;
                 } else {
                     std::cerr << "[bouncer-xdp] failed to block " << k << ": " << std::strerror(errno) << "\n";
@@ -597,7 +618,9 @@ int main(int argc, char** argv) {
             for (const auto& [k, exp] : enforced) {
                 if (!desired.count(k)) gone.push_back(k);
             }
-            for (const auto& k : gone) remove_entry(k, "no longer listed");
+            for (const auto& k : gone) {
+                remove_entry(k, "no longer listed", from_lists.erase(k) > 0);
+            }
         } else {
             std::cerr << "[bouncer-xdp] " << fetch_error << "\n";
         }

@@ -27,6 +27,8 @@ std::string PlaybookRunner::label_for(const std::string& src) const {
     for (const auto& [range, label] : known_ranges_) {
         if (addrpfx::contains(range, *k)) return label;
     }
+    // On one of the downloaded blocklists (lists.h).
+    if (listed_cb_ && !listed_cb_(src).empty()) return "in_public_blocklist";
     return "unknown";
 }
 

@@ -157,3 +157,52 @@
       ip: any
       repeat: 8
       line: "{iso} h sshd[1]: Failed password for root from 203.0.113.51 port {port} ssh2"
+
+# Per provider (asn_db.h): tests/data/providers.tsv puts 198.51.100.0/24
+# and 203.0.113.0/24 in AS64500, 2001:db8::/32 in AS64501, and has
+# 192.0.2.0/24 as not routed.
+- rule: SSH_BRUTE_FORCE_PROVIDER
+  parser: ssh-auth
+  providers: tests/data/providers.tsv
+  fires:
+    - name: thirty addresses of one provider, over two /24s
+      ip: 203.0.113.20
+      repeat: 15
+      lines:
+        - "{iso} h sshd[1]: Failed password for root from 198.51.100.1 port 40001 ssh2"
+        - "{iso} h sshd[1]: Failed password for root from 198.51.100.2 port 40002 ssh2"
+        - "{iso} h sshd[1]: Failed password for root from 198.51.100.3 port 40003 ssh2"
+        - "{iso} h sshd[1]: Failed password for root from 198.51.100.4 port 40004 ssh2"
+        - "{iso} h sshd[1]: Failed password for root from 198.51.100.5 port 40005 ssh2"
+        - "{iso} h sshd[1]: Failed password for root from 198.51.100.6 port 40006 ssh2"
+        - "{iso} h sshd[1]: Failed password for root from 198.51.100.7 port 40007 ssh2"
+        - "{iso} h sshd[1]: Failed password for root from 198.51.100.8 port 40008 ssh2"
+        - "{iso} h sshd[1]: Failed password for root from 198.51.100.9 port 40009 ssh2"
+        - "{iso} h sshd[1]: Failed password for root from 198.51.100.10 port 40010 ssh2"
+        - "{iso} h sshd[1]: Failed password for root from 198.51.100.11 port 40011 ssh2"
+        - "{iso} h sshd[1]: Failed password for root from 198.51.100.12 port 40012 ssh2"
+        - "{iso} h sshd[1]: Failed password for root from 198.51.100.13 port 40013 ssh2"
+        - "{iso} h sshd[1]: Failed password for root from 198.51.100.14 port 40014 ssh2"
+        - "{iso} h sshd[1]: Failed password for root from 198.51.100.15 port 40015 ssh2"
+      line: "{iso} h sshd[1]: Failed password for root from 203.0.113.{i} port {port} ssh2"
+    - name: IPv6, thirty /64s of one provider
+      ip: "2001:db8:0:29::/64"
+      repeat: 30
+      line: "{iso} h sshd[1]: Failed password for root from 2001:db8:0:{i}::9 port {port} ssh2"
+  quiet:
+    - name: twenty-nine addresses
+      ip: any
+      repeat: 29
+      line: "{iso} h sshd[1]: Failed password for root from 198.51.100.{i} port {port} ssh2"
+    - name: thirty addresses with no known provider
+      ip: any
+      repeat: 30
+      line: "{iso} h sshd[1]: Failed password for root from 192.0.2.{i} port {port} ssh2"
+
+- rule: SSH_BRUTE_FORCE_PROVIDER
+  parser: ssh-auth
+  quiet:
+    - name: thirty addresses of one provider, with the provider database off
+      ip: any
+      repeat: 30
+      line: "{iso} h sshd[1]: Failed password for root from 198.51.100.{i} port {port} ssh2"

@@ -16,7 +16,8 @@
 //       - ...
 //
 // A block may name a rule pack (`pack: postfix`, config/packs/): its rules
-// join rules.yaml's and its parser reads the lines.
+// join rules.yaml's and its parser reads the lines. `providers: FILE` loads
+// a provider database (asn_db.h) for rules that count per provider.
 // A case may instead list `lines`, and/or `events` the kernel side would
 // send (type, ip, user, detail, target, count), which come first; the
 // break-in watch's events (host_*) are given this way too. Times: lines
@@ -48,7 +49,7 @@ namespace {
 constexpr std::int64_t kBaseMs = 1797501600000;  // 2026-12-17T10:00:00Z
 
 struct Case {
-    std::string file, rule, parser, pack, name, ip;
+    std::string file, rule, parser, pack, name, ip, providers;
     bool fires = true;
     YAML::Node node;
 };
@@ -108,6 +109,7 @@ std::vector<Case> load_cases() {
                     k.parser = c["parser"] ? c["parser"].as<std::string>()
                                            : (block["parser"] ? block["parser"].as<std::string>() : "");
                     k.pack = block["pack"] ? block["pack"].as<std::string>() : "";
+                    k.providers = block["providers"] ? block["providers"].as<std::string>() : "";
                     k.name = c["name"].as<std::string>();
                     k.ip = c["ip"] ? c["ip"].as<std::string>() : "any";
                     k.fires = std::string(kind) == "fires";
@@ -143,6 +145,12 @@ std::vector<RuleEngine::RuleSource> sources_for(const std::string& pack) {
 // The alerts a case raises.
 std::vector<Alert> run(const Case& c) {
     RuleEngine engine("config/rules.yaml", 0, sources_for(c.pack));
+    if (!c.providers.empty()) {
+        auto db = std::make_shared<AsnDb>();
+        std::string err;
+        EXPECT_TRUE(db->load(c.providers, err)) << err;
+        engine.set_providers(db);
+    }
     const packs::Pack* pk = nullptr;
     if (!c.pack.empty() && all_packs().count(c.pack)) pk = &all_packs().at(c.pack);
     const bool local = pk && pk->service == "local";

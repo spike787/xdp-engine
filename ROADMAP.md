@@ -35,6 +35,11 @@ claim.
   Ubuntu 22.04, 24.04, 26.04 and Debian 12, 13, each tested through
   install, upgrade and removal in CI; releases with SHA256SUMS and signed
   build provenance; `get.sh` installs with one command.
+- **Blocklists and providers:** Spamhaus DROP, FireHOL level 1 or your
+  own lists, downloaded daily and dropped in the kernel (minus private
+  ranges and anything allowlisted); an offline provider database
+  (IPtoASN) to catch guessing spread over one provider and to show who
+  owns an address ([lists](docs/lists.md)).
 - **Break-in watch:** the web server's account starting a shell or a
   network tool, miners, webshells written under the web root (and the
   address requesting one, blocked), the web account connecting out to odd
@@ -75,9 +80,6 @@ claim.
 15. Optional: Sigma community rules.
 
 ### E. Stand out
-17. Offline blocklists (Spamhaus DROP, FireHOL) in the kernel table, and
-    an offline provider (ASN) database to count attacks spread over one
-    provider.
 18. A wider benchmark: Inner Warden, reaction and fail2ban-rs in
     `tools/compare.py`.
 
