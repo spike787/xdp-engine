@@ -38,6 +38,7 @@ program on every LTS kernel from 5.15 to 6.18 and on 7.0. (Ubuntu packages and m
 | XDP (packets) | port scans, ping sweeps, SYN and UDP floods | alerts (a packet's source can be forged) |
 | [Rule packs](docs/packs.md), off until turned on | Caddy, Traefik, Apache; WordPress; Postfix, Dovecot; Nextcloud, Gitea, Vaultwarden, Jellyfin; MySQL, PostgreSQL; sudo and su | blocks guessing and probing (sudo: alerts) |
 | [The host itself](docs/break-in.md): processes, web roots, `~/.ssh`, cron, sockets | an attack that worked: the web server's account starting a shell or network tool, miners, webshells dropped in the web root, reverse and bind shells, new SSH keys and cron jobs | kills the shell or miner (never root's), blocks the address using a webshell or a reverse shell's remote end; alerts on the rest |
+| [Blocklists and providers](docs/lists.md), off until turned on | Spamhaus DROP, FireHOL level 1 or your own lists, minus private ranges and anything allowlisted; guessing spread over one provider (IPtoASN) | drops listed networks in the kernel; blocks each guessing address |
 | All of the above | one risk score per address; an address two services caught (SSH and web, say) | blocks for a day |
 
 Blocks are enforced in the network driver (XDP) or with nftables, for
@@ -193,6 +194,7 @@ can also run on another host. More: [architecture](docs/ARCHITECTURE.md),
 - [Rule packs](docs/packs.md): more services, and writing your own
 - [Tuning](docs/tuning.md): turning rules off, simulating them, ignoring some events
 - [The break-in watch](docs/break-in.md): what it catches on the host, and what it can't
+- [Blocklists and providers](docs/lists.md): Spamhaus DROP, FireHOL, your own lists; who owns an address
 - [Enforcement](docs/enforcement.md): bouncer-xdp, bouncer-nft, privileges, services
 - [Local API](docs/local-api.md): decisions, evidence export, Prometheus metrics
 - [Installing](docs/install.md): packages, `xdp-engine setup`, checking a download, building packages

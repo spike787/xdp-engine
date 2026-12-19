@@ -279,6 +279,7 @@ and fire at `threshold`. Options:
 | `reset_on: [ssh_success]` | these events clear the count for that key |
 | `method: POST`, `path: '^/wp-login\.php$'`, `query: 'author=[0-9]'` | web requests (`http_request`) only: one of these methods; the decoded path, the query match these RE2 patterns (case-insensitive) |
 | `group_by: src_net` | one count per /24 (IPv4) or /48 (IPv6); the alert names no address unless `alert_each` |
+| `group_by: asn` | one count per provider (autonomous system), with the [provider database](lists.md#the-provider-database) on; events from addresses of no known provider count for nothing, and the alert names no address unless `alert_each` |
 | `alert_each: true` | with `distinct: src_ip`: once over the threshold, one alert per address counted, and one for each new one until the window passes |
 | `unless: [patterns]` | skip events whose detail matches one of these RE2 patterns (threshold rules) |
 | `cooldown_seconds: N` | after an alert, none for the same key for N seconds |
@@ -703,6 +704,14 @@ kernel's process events, inotify and `/proc/net/tcp`; the `HOST_*` rules
 alert, block the address when there is one, and the playbooks' `kill`
 step stops the process (enforce mode only, never root's). See
 [the break-in watch](break-in.md).
+
+## Blocklists and providers
+
+Spamhaus DROP, FireHOL level 1 or your own lists, downloaded once a day,
+are dropped in the kernel in enforce mode, minus private ranges and
+anything allowlisted. The provider database (IPtoASN) says which network
+each address belongs to; `SSH_BRUTE_FORCE_PROVIDER` catches guessing
+spread over one provider. See [lists](lists.md).
 
 ## Risk across services
 

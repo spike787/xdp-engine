@@ -179,6 +179,23 @@ packs_write caddy on
 check "packs.yaml: turning one on again replaces it" $'sudo\ncaddy' "$(packs_on)"
 rm -f "$PACKS_FILE"
 
+# --- blocklists and providers (lists.yaml) --------------------------------
+lists_write list spamhaus-drop on
+lists_write list mine on https://example.com/bad.txt
+lists_write providers iptoasn on
+lists_write list firehol-level1 on
+lists_write list spamhaus-drop off
+check "lists.yaml: on, your own, off" $'mine https://example.com/bad.txt\nfirehol-level1' "$(lists_on)"
+check "lists.yaml: providers kept while lists change" "iptoasn" "$(providers_on)"
+lists_write providers iptoasn off
+check "lists.yaml: providers off" "" "$(providers_on)"
+if [[ -x build/engine ]]; then
+    check "the engine reads what the script writes" \
+        $'ok: lists.yaml (mine, firehol-level1)' \
+        "$(build/engine --check-config --config-dir "$XE_CONF" 2>/dev/null | grep '^ok: lists.yaml' || true)"
+fi
+rm -f "$LISTS_FILE"
+
 check "env_set replaces a line and adds a missing one" \
     "$(printf '# comment\nIFACE=ens3\nENGINE_ARGS=--enforce --auth-log /var/log/secure --allow 10.0.0.0/8 --no-xdp\nLOCAL_API_PORT=8088\nNEW_KEY=a b')" \
     "$(cat "$XE_CONF/xdp-engine.env")"

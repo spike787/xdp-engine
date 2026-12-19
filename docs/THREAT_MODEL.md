@@ -159,6 +159,14 @@ who is a member of the `xdp-engine` group (the admin group for people).
   syslog file has the same limit as auth.log below: a local user can write
   lines to it. `sudo` pack alerts can't block anyone.
 
+- **Downloaded blocklists can't cut the host off.** A list (or someone
+  who controls its server) could name anything. Before a list is blocked,
+  private and reserved ranges, anything overlapping the allowlist or the
+  never-block list, and entries wider than a /8 are taken out; at most
+  150,000 ranges in all. Downloads are https only, capped at 64 MB, and
+  replace the copy only when complete. Lists are off until turned on, and
+  nothing is blocked in detect mode ([lists](lists.md)).
+
 ## Known limitations
 - **The break-in watch is a tripwire, not a sandbox.** It knows the usual
   shells, tools and miners by name; a renamed binary under the web server

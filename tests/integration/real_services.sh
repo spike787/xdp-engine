@@ -16,6 +16,8 @@
 #   4b. the break-in watch: a shell started by a (fake) PHP-FPM as www-data
 #      is killed; PHP's mail() shell is not; a webshell written to the web
 #      root is reported and the address requesting it blocked;
+#   4c. blocklists: a list's address is dropped in the kernel, a private
+#      range on it is left out, an unchanged /lists answers 304;
 #   5. the engine runs with only CAP_KILL, with seccomp, and refuses
 #      control commands from an ordinary user;
 #   6. with the engine stopped, nginx lets requests through (fail open).
@@ -40,6 +42,8 @@ PLAIN_POSTER=10.202.0.8
 SSH_PROBER=10.202.0.9
 SSH_CHECKER=10.202.0.10
 SHELL_USER=10.202.0.11   # requests a webshell the break-in watch found
+LISTED=203.0.113.77      # on a blocklist (lists.yaml): a public-looking address, not a private one
+LIST_HOST=203.0.113.1
 WEB_PORT=8080
 SSH_PORT=2222
 API_PORT=18089
@@ -132,6 +136,8 @@ ip link set "$PEER_IF" netns "$NS"
 ip addr add "$HOST_IP/16" dev "$HOST_IF"
 ip link set "$HOST_IF" up
 ip netns exec "$NS" ip link set lo up
+ip addr add "$LIST_HOST/24" dev "$HOST_IF"
+ip netns exec "$NS" ip addr add "$LISTED/24" dev "$PEER_IF"
 for a in "$SSH_GUESSER" "$SSH_USER" "$SSH_LUCKY" "$LONG_LINE" "$HEADER_ATTACKER" "$BODY_ATTACKER" "$PLAIN_POSTER" "$SSH_PROBER" "$SSH_CHECKER" "$SHELL_USER"; do ip netns exec "$NS" ip addr add "$a/16" dev "$PEER_IF"; done
 for i in $(seq 1 120); do
     ip netns exec "$NS" ip addr add "10.202.1.$i/16" dev "$PEER_IF"
@@ -196,7 +202,7 @@ TOKEN=$(head -c 18 /dev/urandom | base64 | tr -d '/+=')
 LOCAL_API_TOKEN=$TOKEN ./build/local-api "$WORK/db/engine.db" "$API_PORT" >"$WORK/local-api.log" 2>&1 &
 BG_PIDS+=($!)
 wait_for 10 curl -sf "http://127.0.0.1:$API_PORT/healthz" -o /dev/null || die "local-api did not start"
-LOCAL_API_TOKEN=$TOKEN ./build/bouncer-xdp "$HOST_IF" --lapi-url "http://127.0.0.1:$API_PORT" --poll-interval 1 \
+LOCAL_API_TOKEN=$TOKEN ./build/bouncer-xdp "$HOST_IF" --lapi-url "http://127.0.0.1:$API_PORT" --poll-interval 1 --lists-interval 5 \
     --state-entries 4096 >"$WORK/bouncer-xdp.log" 2>&1 &
 BG_PIDS+=($!)
 wait_for 10 test -e /sys/fs/bpf/xdp_engine/link_xdp_firewall || die "bouncer-xdp did not attach"
@@ -204,6 +210,11 @@ wait_for 10 test -e /sys/fs/bpf/xdp_engine/link_xdp_firewall || die "bouncer-xdp
 id -u "$RUN_AS" >/dev/null 2>&1 || useradd -r -M -s /usr/sbin/nologin "$RUN_AS"
 chown "$RUN_AS" "$WORK/db" "$WORK/state"
 cp -r config "$WORK/config"
+# A blocklist from a file: one address to block, and a private range that
+# must be left out (it is this test network).
+printf '# test list\n%s\n10.202.0.0/16\n' "$LISTED" >"$WORK/e2e-list.txt"
+chmod 644 "$WORK/e2e-list.txt"
+printf 'lists:\n  - e2e: %s\n' "$WORK/e2e-list.txt" >"$WORK/config/lists.yaml"
 export XDP_ENGINE_SOCKET=$WORK/control.sock
 ./build/engine "$HOST_IF" --enforce --user "$RUN_AS" --auth-log "$WORK/auth.log" --access-log "$WORK/access.log" \
     --inline-check "$WORK/inline.sock" --inline-user nobody --web-root "$WORK/www" --config-dir "$WORK/config" --db "$WORK/db/engine.db" --state-dir "$WORK/state" \
@@ -372,6 +383,34 @@ else
     fail "no HOST_WEBSHELL_USED for $SHELL_USER: $(alerts_for "$SHELL_USER")"
 fi
 rm -f "$WORK/www/upd.php"
+
+echo "== 4c. blocklists"
+lists_json() { curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$API_PORT/lists"; }
+lists_has() { [[ $(lists_json) == *"\"$1\""* ]]; }
+web_refused() { ! web_ok "$1"; }
+if wait_for 20 lists_has "$LISTED"; then
+    pass "a list's address reaches local-api's /lists"
+else
+    fail "/lists: $(lists_json | head -c 300)"
+fi
+if lists_has 10.202.0.0/16; then fail "a private range on a list was served to the bouncers"; else pass "a private range on a list is left out"; fi
+etag=$(curl -s -D - -o /dev/null -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$API_PORT/lists" |
+    awk 'tolower($1) == "etag:" {print $2}' | tr -d '\r')
+code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" -H "If-None-Match: $etag" \
+    "http://127.0.0.1:$API_PORT/lists")
+if [[ -n $etag && $code == 304 ]]; then pass "unchanged lists cost a 304 ($etag)"; else fail "ETag '$etag', asked again: $code"; fi
+if wait_for 20 web_refused "$LISTED"; then
+    pass "the listed address is dropped in the kernel"
+else
+    fail "$LISTED still reaches nginx"
+fi
+if web_ok "$PLAIN_POSTER"; then pass "an address on no list still gets through"; else fail "$PLAIN_POSTER was cut off"; fi
+out=$(./build/engine-cli lists 2>&1 || true)
+if [[ $out == *"e2e: 1 ranges blocked; left out: 1 private or reserved"* ]]; then
+    pass "engine-cli lists says what is blocked and what was left out"
+else
+    fail "engine-cli lists: $out"
+fi
 
 echo "== 5. the engine's privileges"
 status=/proc/$ENGINE_PID/status

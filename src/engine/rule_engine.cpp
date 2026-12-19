@@ -130,8 +130,8 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
                 if (node["group_by"]) {
                     r.group_by = node["group_by"].as<std::string>();
                     if (r.group_by != "src_ip" && r.group_by != "user" && r.group_by != "target" && r.group_by != "global" &&
-                        r.group_by != "src_ip+user" && r.group_by != "src_ip+domain" && r.group_by != "src_net") {
-                        err("group_by must be src_ip, user, target, src_net, src_ip+user, src_ip+domain or global");
+                        r.group_by != "src_ip+user" && r.group_by != "src_ip+domain" && r.group_by != "src_net" && r.group_by != "asn") {
+                        err("group_by must be src_ip, user, target, src_net, asn, src_ip+user, src_ip+domain or global");
                     }
                 }
                 if (node["distinct"]) {
@@ -366,7 +366,7 @@ bool is_spoofable_event_type(const std::string& type) {
 }
 
 // The event field a rule groups or counts by.
-std::string RuleEngine::field_of(const Event& e, const std::string& name) {
+std::string RuleEngine::field_of(const Event& e, const std::string& name) const {
     if (name == "user") return e.user;
     if (name == "target") return e.target;
     if (name == "global") return "*";
@@ -374,6 +374,11 @@ std::string RuleEngine::field_of(const Event& e, const std::string& name) {
     if (name == "src_ip+user") return e.src_ip + "\n" + e.user;
     if (name == "src_ip+domain") return e.src_ip + "\n" + e.domain;
     if (name == "src_net") return addrpfx::neighbourhood(e.src_ip);
+    // "" when the provider isn't known: such events count for nothing.
+    if (name == "asn") {
+        const std::uint32_t n = providers_ ? providers_->asn_of(e.src_ip) : 0;
+        return n ? "AS" + std::to_string(n) : "";
+    }
     return e.src_ip;
 }
 
@@ -384,7 +389,8 @@ Alert RuleEngine::make_alert(const RuleDef& rule, const Event& e, int64_t t) con
     // event, whose source is one of many, often an innocent client: name
     // no source rather than the wrong one.
     a.src_ip = (rule.type == "threshold" && (rule.group_by == "global" || rule.group_by == "target" ||
-                                             rule.group_by == "user" || rule.group_by == "src_net"))
+                                             rule.group_by == "user" || rule.group_by == "src_net" ||
+                                             rule.group_by == "asn"))
                    ? ""
                    : e.src_ip;
     a.severity = rule.severity;
@@ -402,6 +408,9 @@ Alert RuleEngine::make_alert(const RuleDef& rule, const Event& e, int64_t t) con
     a.simulate = rule.simulate;
     a.service = rule.service;
     if (rule.group_by == "user" || rule.group_by == "src_ip+user") a.user = e.user;
+    if (rule.group_by == "asn" && providers_) {
+        if (auto p = providers_->lookup(e.src_ip)) a.detail = "provider " + p->label();
+    }
     if (e.type.rfind("host_", 0) == 0) {
         a.detail = e.detail;
         a.pid = e.pid;
@@ -507,6 +516,7 @@ std::vector<Alert> RuleEngine::process(const Event& in) {
                 continue;
             }
             const std::string key = field_of(e, rule.group_by);
+            if (key.empty() && rule.group_by == "asn") continue;
             if (rule.cooldown_ms > 0) {
                 auto& cd = cooldowns_[rule.name];
                 auto c = cd.find(key);
