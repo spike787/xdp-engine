@@ -74,14 +74,15 @@ core of an Intel Core i7-13650HX laptop:
   the attacker's packets being dropped:** 0.8 ms (median of 20 runs on
   the same laptop; 1.0 ms at most). The engine is woken by the kernel
   when the log changes and writes the block into the kernel itself.
-- **Against fail2ban and CrowdSec,** same SSH attack, each with its
-  defaults ([details](docs/benchmarks.md#against-fail2ban-and-crowdsec)):
+- **Against fail2ban, fail2ban-rs, reaction and CrowdSec,** same SSH
+  attack, each with its defaults, on GitHub's machine
+  ([details](docs/benchmarks.md#against-fail2ban-fail2ban-rs-reaction-crowdsec-and-inner-warden)):
 
-  | | xdp-engine | fail2ban | CrowdSec |
-  |---|---|---|---|
-  | Time to block | **0.8 ms** | 366 ms | 8.5 s (1.5 s with its bouncer polling every second) |
-  | CPU for a 100,000-line log | **0.6 s** | 20 s | 39 s |
-  | Peak memory | **50 MB** | 81 MB | 2.2 GB |
+  | | xdp-engine | reaction | fail2ban-rs | fail2ban | CrowdSec |
+  |---|---|---|---|---|---|
+  | Time to block | **0.7 ms** | 3.9 ms | 153 ms | 455 ms | 8.7 s (0.5 s with its bouncer polling every second) |
+  | CPU for a 100,000-line log | **0.31 s** | 0.82 s | 0.34 s | 14 s | 43 s |
+  | Peak memory | 49 MB | 48 MB | **16 MB** | 111 MB | 3.7 GB |
 
 - **Web attacks, inline:** nginx asks the engine before passing a request
   on; the engine decides in about 25 µs, and the first SQL injection gets

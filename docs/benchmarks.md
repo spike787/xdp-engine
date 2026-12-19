@@ -147,68 +147,83 @@ Before, each step waited for a timer:
 | as above, and the bouncer applies blocks on its 2 s poll | laptop | 0.34 s | 1.65 s | 2.28 s |
 | as above, and the bouncer applies blocks on its 2 s poll | virtual machine | 0.43 s | 1.00 s | 2.18 s |
 
-## Against fail2ban and CrowdSec
+## Against fail2ban, fail2ban-rs, reaction, CrowdSec and Inner Warden
 
-`sudo tools/compare.py` runs xdp-engine, fail2ban and CrowdSec one after
-the other against the same SSH attacks, on a virtual network like the
-tests above. Each tool gets its own copy of its default settings and
-reads its own log file:
+`sudo tools/compare.py` runs the tools one after the other against the
+same SSH attacks, on a virtual network like the tests above. Each tool
+gets its own copy of its default settings, reads its own log file and
+blocks with its own nftables table (`sudo tools/install_rivals.sh` puts
+fail2ban-rs, reaction and Inner Warden in `/opt/xe-rivals`):
 
 - **fail2ban:** the `sshd` jail (5 failures in 10 minutes), `backend =
   auto` (which picks inotify when pyinotify is installed), banning with
   `nftables-allports`.
+- **fail2ban-rs:** a Rust rewrite of fail2ban; its default `sshd` jail (5
+  in 10 minutes), nftables, all ports.
+- **reaction:** the SSH filter from its README (3 failures in 6 hours),
+  reading the log with `tail -F`, banning into an nftables set.
 - **CrowdSec:** the `sshd` collection's parsers and scenarios, the nftables
   firewall bouncer with its default `update_frequency` of 10 s, and again
   with 1 s.
+- **Inner Warden:** its sensor (auth log, `ssh_bruteforce`: 8 in 5
+  minutes) and agent. It blocks only when its AI decides to, so it asks a
+  local Ollama model; Ollama's CPU and memory count as Inner Warden's.
 - **xdp-engine:** as installed: the engine, local-api and `bouncer-xdp`.
 
 Two measurements:
 
 1. **Time to block:** 10 failed SSH logins are written to the log at once
-   (more than any of the three needs); the time runs from that write to
-   the attacker's first refused connection. 20 runs, each from a new
-   address, at random moments.
-2. **A heavy log:** 100,000 failed logins from 25,000 addresses, 4 each
+   (more than any of them needs); the time runs from that write to the
+   attacker's first refused connection. 20 runs, each from a new address,
+   at random moments.
+2. **A heavy log:** 100,000 failed logins from 50,000 addresses, 2 each
    (below every tool's threshold, so nothing is blocked), then one
    attack. The time runs from the first line written until that attacker
    is blocked, so the tool has read everything; CPU time and peak memory
    are summed over all of the tool's processes.
 
-On GitHub (the Compare workflow; AMD EPYC 7763, 4 cores, Ubuntu 24.04,
-CrowdSec's current release from its own repository):
+On GitHub (the Compare workflow, December 2026; AMD EPYC 9V74, 4 cores,
+Ubuntu 24.04, kernel 7.0; CrowdSec's current release from its own
+repository):
 
 | Time to block | Version | Min | Median | Max |
 |---|---|---|---|---|
-| xdp-engine | this tree | 0.4 ms | **0.8 ms** | 0.8 ms |
-| fail2ban | 1.0.2 (inotify) | 20 ms | 366 ms | 776 ms |
-| CrowdSec, bouncer every 10 s (default) | 1.8.3, bouncer 0.0.38 | 7.26 s | 8.51 s | 9.71 s |
-| CrowdSec, bouncer every 1 s | 1.8.3, bouncer 0.0.38 | 1.15 s | 1.49 s | 1.92 s |
+| xdp-engine | this tree | 0.4 ms | **0.7 ms** | 0.8 ms |
+| reaction | 2.7.1 | 3.6 ms | 3.9 ms | 4.6 ms |
+| fail2ban-rs | 1.5.5 | 21 ms | 153 ms | 233 ms |
+| fail2ban | 1.0.2 (inotify) | 113 ms | 455 ms | 971 ms |
+| CrowdSec, bouncer every 1 s | 1.8.3, bouncer 0.0.38 | 199 ms | 536 ms | 1.07 s |
+| CrowdSec, bouncer every 10 s (default) | 1.8.3, bouncer 0.0.38 | 6.55 s | 8.68 s | 9.73 s |
 
 | 100,000 lines, then one attack | Attacker blocked after | CPU time | Lines per CPU second | Peak memory |
 |---|---|---|---|---|
-| xdp-engine | **103 ms** | **0.58 s** | 172,414 | **50 MB** |
-| fail2ban | 18.51 s | 19.89 s | 5,028 | 81 MB |
-| CrowdSec, bouncer every 10 s | 29.67 s | 39.38 s | 2,539 | 2,254 MB |
-| CrowdSec, bouncer every 1 s | 19.67 s | 34.45 s | 2,903 | 2,403 MB |
+| xdp-engine | **86 ms** | **0.31 s** | 322,581 | 49 MB |
+| fail2ban-rs | 275 ms | 0.34 s | 294,118 | **16 MB** |
+| reaction | 751 ms | 0.82 s | 121,951 | 48 MB |
+| fail2ban | 13.07 s | 14.37 s | 6,959 | 111 MB |
+| CrowdSec, bouncer every 1 s | 28.65 s | 43.25 s | 2,312 | 3,705 MB |
+| CrowdSec, bouncer every 10 s | 29.63 s | 42.81 s | 2,336 | 3,875 MB |
 
-On the virtual machine (2 cores, Ubuntu's CrowdSec 1.4.6): time to block
-0.7 ms (xdp-engine), 460 ms (fail2ban), 8.57 s and 1.21 s (CrowdSec); the
-heavy log took 0.46 s, 9.23 s and 33.56 s of CPU, and 49 MB, 93 MB and
-2,491 MB of memory.
+Inner Warden isn't on GitHub's machine (it needs Ollama); its numbers
+come from a laptop below.
 
 What this does and doesn't say:
 
-- Most of CrowdSec's time to block is its firewall bouncer's poll; with
-  1 s it blocks in about 1.5 s. Its memory is one leaky bucket per source
-  address: the heavy log has 25,000.
-- fail2ban's time is reading the log line by line in Python, then running
-  `nft` for the ban.
-- xdp-engine's CPU includes storing every event in its database (and
-  local-api and the bouncer), which the others don't do.
+- xdp-engine blocks fastest because the engine writes the block straight
+  into the kernel's block table the moment the 8th failure is read
+  (inotify); there is no firewall command to run. reaction is next: it
+  also reads each line as it comes and runs `nft` once.
+- fail2ban-rs uses about a third of xdp-engine's memory for the same CPU.
+  xdp-engine's numbers include storing every event in its database,
+  local-api and the bouncer, which the others don't have.
+- fail2ban-rs reads the log every 250 ms, which is most of its time to
+  block; fail2ban's time is reading the log line by line in Python, then
+  running `nft`.
+- Most of CrowdSec's time to block is its firewall bouncer's poll. Its
+  memory is one leaky bucket per source address: the heavy log has 50,000.
 - Only an SSH brute force through log lines is compared. CrowdSec's
-  shared blocklists, its many scenarios and its multi-machine setup, and
-  fail2ban's many jails, aren't measured; neither is web detection.
-
+  shared blocklists and scenarios, fail2ban's many jails, Inner Warden's
+  eBPF sensors and honeypots aren't measured; neither is web detection.
 
 - **Existing connections.** A block drops every packet from the address,
   and the engine resets the TCP connections it already had at once
