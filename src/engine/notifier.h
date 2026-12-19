@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
-// notifier.h - the playbook `notify` step: a console line always, and a
-// JSON POST to a webhook when one is configured.
+// notifier.h - the playbook `notify` step: a console line always, a JSON
+// POST to a webhook when one is configured, and a Telegram message or an
+// email when those are (notify_channels.h has their settings).
 //
 // Webhook settings (environment, e.g. /etc/xdp-engine/xdp-engine.env):
 //   NOTIFY_WEBHOOK_URL     https:// only (http:// only to localhost)
@@ -25,7 +26,9 @@
 #include <utility>
 #include <vector>
 #include <thread>
+#include <memory>
 
+#include "notify_channels.h"
 #include "rule_engine.h"
 
 struct NotifierConfig {
@@ -34,9 +37,13 @@ struct NotifierConfig {
     std::size_t queue_limit = 1000;
     int attempts = 3;    // per message, with 1 s, 2 s, ... between them
     std::chrono::milliseconds first_retry_delay{1000};
+    // Empty token / SMTP URL: that channel is off.
+    notify::Telegram::Config telegram;
+    notify::Email::Config email;
 };
 
-// Reads NOTIFY_WEBHOOK_URL / NOTIFY_WEBHOOK_SECRET.
+// Reads NOTIFY_WEBHOOK_URL / NOTIFY_WEBHOOK_SECRET and the Telegram and
+// email settings.
 NotifierConfig notifier_config_from_env();
 
 // Empty when `url` may be used; otherwise why not.
@@ -47,6 +54,9 @@ std::string webhook_signature(const std::string& secret, const std::string& time
 
 // The JSON body for an alert ({"text": ..., plus the alert's fields}).
 std::string webhook_payload(const Alert& alert);
+
+// The message a person reads (Telegram, email) and the email's subject.
+notify::Message alert_message(const Alert& alert, const std::string& host);
 
 class Notifier {
 public:
@@ -68,6 +78,8 @@ public:
     std::uint64_t failed() const { return failed_.load(); }
     std::uint64_t dropped() const { return dropped_.load(); }
     bool webhook_enabled() const { return worker_.joinable(); }
+    // Telegram and email: one entry per channel that is on.
+    std::vector<notify::ChannelStats> channel_stats() const;
 
 private:
     void enqueue(std::string body);
@@ -79,6 +91,8 @@ private:
     std::mutex mutex_;
     std::condition_variable_any cv_;
     std::atomic<std::uint64_t> sent_{0}, failed_{0}, dropped_{0};
+    std::string host_;
+    std::vector<std::unique_ptr<notify::Channel>> channels_;
     std::jthread worker_;  // last: stops before the rest is destroyed
 };
 

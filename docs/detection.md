@@ -250,7 +250,9 @@ in `BanGuardConfig`.
   HMAC-SHA256 of `<timestamp>.<body>` with the secret, so the receiver can
   check where it came from and reject replays. Each message gets 3 tries
   (1 s and 2 s apart); at most 1,000 wait, and the rest are dropped and
-  counted (`xdp_engine_webhooks_dropped_total`).
+  counted (`xdp_engine_webhooks_dropped_total`). It also sends Telegram
+  messages and emails when those are set up, from a minimum severity and
+  at most so many an hour or minute ([integrations](integrations.md)).
 - `kill` (break-in watch rules) stops the process the alert names, in
   enforce mode, if it is still the same process and not root's.
 - `action: block` lets the playbook's `block` step run. `action: alert`
@@ -282,6 +284,7 @@ and fire at `threshold`. Options:
 | `group_by: asn` | one count per provider (autonomous system), with the [provider database](lists.md#the-provider-database) on; events from addresses of no known provider count for nothing, and the alert names no address unless `alert_each` |
 | `alert_each: true` | with `distinct: src_ip`: once over the threshold, one alert per address counted, and one for each new one until the window passes |
 | `unless: [patterns]` | skip events whose detail matches one of these RE2 patterns (threshold rules) |
+| `country: [..]` / `not_country: [..]` | count only sources whose network is registered in one of these countries / in none of them (ISO codes; threshold rules; needs the provider database, and an unknown country never counts) ([integrations](integrations.md#rules-for-some-countries)) |
 | `cooldown_seconds: N` | after an alert, none for the same key for N seconds |
 | `max_blocks_per_minute: N` | most automatic blocks this rule may cause per minute (default 20) |
 

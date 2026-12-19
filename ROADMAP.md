@@ -78,6 +78,10 @@ claim.
 - **Input health checks:** a log that goes missing, can't be read, stops
   being read or changes format shows in `engine-cli inputs`, `/healthz`
   and the dashboard, and is sent to the webhook.
+- **Integrations:** Telegram and email alerts with a severity floor and a
+  rate limit; a JSON log in Elastic Common Schema for Elastic, Splunk or
+  Loki; alerts by severity and blocklist sizes in Prometheus; rules for
+  sources from some countries only ([integrations](docs/integrations.md)).
 
 ## Next, in order
 
@@ -86,7 +90,6 @@ claim.
 
 ### F. Responses and integrations (optional)
 19. Block only the attacked service, or slow the attacker down.
-20. Email and Telegram alerts; JSON logs for Elastic or Splunk.
 
 ### G. Present
 21. Remove leftover scripts and half-features.

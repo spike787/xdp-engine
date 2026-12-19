@@ -47,6 +47,7 @@ LIST_HOST=203.0.113.1
 WEB_PORT=8080
 SSH_PORT=2222
 API_PORT=18089
+TG_PORT=18090
 RUN_AS=xe-e2e
 LOGIN=xe-e2e-login
 MIN_RECALL=${MIN_RECALL:-0.95}
@@ -215,10 +216,32 @@ cp -r config "$WORK/config"
 printf '# test list\n%s\n10.202.0.0/16\n' "$LISTED" >"$WORK/e2e-list.txt"
 chmod 644 "$WORK/e2e-list.txt"
 printf 'lists:\n  - e2e: %s\n' "$WORK/e2e-list.txt" >"$WORK/config/lists.yaml"
+# Telegram's sendMessage, faked on localhost: each message's text, one
+# JSON line per message.
+python3 - "$WORK/telegram.jsonl" "$TG_PORT" <<'EOF' >"$WORK/telegram.log" 2>&1 &
+import http.server, json, sys
+out, port = sys.argv[1], int(sys.argv[2])
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        with open(out, "a") as f:
+            f.write(json.dumps({"path": self.path, "body": json.loads(body)}) + "\n")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(b'{"ok":true}')
+    def log_message(self, *a):
+        pass
+http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+EOF
+BG_PIDS+=($!)
+# Room for every alert of this run (the web corpora raise dozens a minute).
+export NOTIFY_TELEGRAM_TOKEN=42:e2e-token NOTIFY_TELEGRAM_CHAT=-100 NOTIFY_TELEGRAM_API=http://127.0.0.1:$TG_PORT \
+    NOTIFY_TELEGRAM_PER_MINUTE=1000
 export XDP_ENGINE_SOCKET=$WORK/control.sock
 ./build/engine "$HOST_IF" --enforce --user "$RUN_AS" --auth-log "$WORK/auth.log" --access-log "$WORK/access.log" \
     --inline-check "$WORK/inline.sock" --inline-user nobody --web-root "$WORK/www" --config-dir "$WORK/config" --db "$WORK/db/engine.db" --state-dir "$WORK/state" \
-    </dev/null >"$WORK/engine.log" 2>&1 &
+    --json-log "$WORK/events.json" </dev/null >"$WORK/engine.log" 2>&1 &
 ENGINE_PID=$!
 BG_PIDS+=("$ENGINE_PID")
 wait_for 30 test -S "$XDP_ENGINE_SOCKET" || die "the engine did not start"
@@ -411,6 +434,41 @@ if [[ $out == *"e2e: 1 ranges blocked; left out: 1 private or reserved"* ]]; the
 else
     fail "engine-cli lists: $out"
 fi
+
+echo "== 4d. alerts going out"
+json_has() {  # json_has RULE ADDRESS: the JSON log has that alert, in ECS
+    python3 - "$WORK/events.json" "$1" "$2" <<'EOF'
+import json, sys
+for line in open(sys.argv[1]):
+    j = json.loads(line)
+    if j.get("event", {}).get("kind") == "alert" and j.get("rule", {}).get("name") == sys.argv[2] \
+            and j.get("source", {}).get("ip") == sys.argv[3]:
+        sys.exit(0)
+sys.exit(1)
+EOF
+}
+if wait_for 10 json_has SSH_BRUTE_FORCE "$SSH_GUESSER"; then
+    pass "the JSON log has the SSH_BRUTE_FORCE alert in ECS"
+else
+    fail "JSON log: $(tail -n 2 "$WORK/events.json" 2>&1)"
+fi
+if grep -q '"event":{"action":"block",' "$WORK/events.json"; then pass "and the block"; else fail "no block in the JSON log"; fi
+tg_has() { grep -qs "Blocked: SSH_BRUTE_FORCE\\\\nFrom: $SSH_GUESSER" "$WORK/telegram.jsonl"; }
+if wait_for 10 tg_has; then
+    pass "Telegram got the SSH_BRUTE_FORCE block"
+else
+    fail "Telegram: $(head -c 300 "$WORK/telegram.jsonl" 2>&1) $(grep -a NOTIFY "$WORK/engine.log" | tail -n 3)"
+fi
+if grep -qs '"/bot42:e2e-token/sendMessage"' "$WORK/telegram.jsonl"; then pass "to the bot's sendMessage"; else fail "Telegram path: $(head -c 200 "$WORK/telegram.jsonl")"; fi
+if grep -a "e2e-token" "$WORK/engine.log" >/dev/null; then fail "the bot token is in the engine log"; else pass "the bot token stays out of the engine log"; fi
+metrics_has() { curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$API_PORT/metrics" | grep -q "^$1"; }
+if wait_for 15 metrics_has 'xdp_engine_telegram_sent_total [1-9]'; then
+    pass "/metrics counts the Telegram messages"
+else
+    fail "/metrics: $(curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$API_PORT/metrics" | grep -E 'telegram|severity' | head -n 5)"
+fi
+if metrics_has 'xdp_engine_alerts_by_severity_total{severity="high"} [1-9]'; then pass "and alerts by severity"; else fail "no alerts by severity in /metrics"; fi
+if metrics_has 'xdp_engine_list_ranges{list="e2e"} 1'; then pass "and the blocklist's size"; else fail "no list_ranges in /metrics"; fi
 
 echo "== 5. the engine's privileges"
 status=/proc/$ENGINE_PID/status

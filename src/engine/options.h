@@ -43,6 +43,10 @@ struct Options {
     double ipv6_prefix = 64;  // rules see an IPv6 source as this prefix (48 to 128)
     xlog::Level log_level = xlog::Level::Info;
     bool log_json = false;
+    // --json-log FILE: alerts and actions as ECS JSON lines (json_log.h);
+    // --json-log-events: every stored event too.
+    std::string json_log;
+    bool json_log_events = false;
 };
 
 // `args` is everything after the program name, starting with the

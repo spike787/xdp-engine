@@ -539,7 +539,10 @@ void Storage::check_free_space() {
 
 void Storage::insert_event(const Event& e) { enqueue(e); }
 void Storage::insert_alert(const Alert& a) { enqueue(a); }
-void Storage::insert_action(const ActionRecord& act) { enqueue(act); }
+void Storage::insert_action(const ActionRecord& act) {
+    if (action_observer_) action_observer_(act);
+    enqueue(act);
+}
 
 void Storage::print_history(const std::string& ip, int limit, std::function<void(const std::string&)> out) {
     flush();
@@ -922,6 +925,17 @@ MetricsSummary Storage::get_metrics_summary() {
         }
         sqlite3_reset(count_alerts_stmt_.get());
 
+        {
+            sqlite3_stmt* st = nullptr;
+            if (sqlite3_prepare_v2(db_.get(), "SELECT list, COUNT(*) FROM list_entries GROUP BY list ORDER BY list", -1, &st,
+                                   nullptr) == SQLITE_OK) {
+                while (sqlite3_step(st) == SQLITE_ROW) {
+                    const unsigned char* name = sqlite3_column_text(st, 0);
+                    m.list_ranges.push_back({name ? reinterpret_cast<const char*>(name) : "", sqlite3_column_int64(st, 1)});
+                }
+            }
+            sqlite3_finalize(st);
+        }
         sqlite3_reset(get_counters_stmt_.get());
         while (sqlite3_step(get_counters_stmt_.get()) == SQLITE_ROW) {
             auto* st = get_counters_stmt_.get();
