@@ -78,6 +78,7 @@ fi
 %config(noreplace) %{_sysconfdir}/xdp-engine/rules.yaml
 %config(noreplace) %{_sysconfdir}/xdp-engine/playbooks.yaml
 %config(noreplace) %{_sysconfdir}/xdp-engine/parsers
+%config(noreplace) %{_sysconfdir}/xdp-engine/packs
 
 %changelog
 * @DATE@ spike787 <spike787@users.noreply.github.com> - @VERSION@-1

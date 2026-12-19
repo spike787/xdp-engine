@@ -2,10 +2,11 @@
 set -e
 case "$1" in
     purge)
-        # The settings file with its tokens, the database, users and groups.
+        # The settings file with its tokens, the packs in use (written by
+        # `xdp-engine pack` or setup), the database, users and groups.
         # (dpkg removes the other settings, which it installed.)
         rm -rf /var/lib/xdp-engine
-        rm -f /etc/xdp-engine/xdp-engine.env /etc/xdp-engine/xdp-engine.env.before-setup
+        rm -f /etc/xdp-engine/xdp-engine.env /etc/xdp-engine/xdp-engine.env.before-setup /etc/xdp-engine/packs.yaml
         rmdir /etc/xdp-engine 2>/dev/null || true
         for u in xdp-engine xdp-engine-api xdp-engine-bouncer; do
             userdel "$u" 2>/dev/null || true
