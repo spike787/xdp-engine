@@ -27,6 +27,11 @@ SSH_BRUTE_FORCE_SUBNET:
   - step: block
   - step: notify
   - step: record
+SSH_BRUTE_FORCE_PROVIDER:
+  - step: enrich
+  - step: block
+  - step: notify
+  - step: record
 SSH_PROBE:
   - step: enrich
   - step: block

@@ -113,6 +113,26 @@
   action: block
   block_seconds: 3600
 
+# Guessing spread over one provider, with the provider database on (sudo
+# xdp-engine providers on): 30 different addresses of the same network
+# (AS) failing to log in within an hour, a botnet in one cloud or one
+# ISP's hacked routers, spread over many /24s so the rule above never sees
+# five in one. Each of them is blocked, and each new one for the rest of
+# the hour; the provider itself never is. Counts nothing while the
+# provider database is off.
+- name: SSH_BRUTE_FORCE_PROVIDER
+  type: threshold
+  match_type: ssh_failed
+  group_by: asn
+  distinct: src_ip
+  alert_each: true
+  threshold: 30
+  window_seconds: 3600
+  severity: high
+  mitre: T1110
+  action: block
+  block_seconds: 3600
+
 # Probing before login, scored by the SSH parser: not SSH at all (5),
 # SSH protocol 1 (5), no algorithm in common (3), connected and never
 # logged in (3), crashed sshd (10). 10 points within 10 minutes. Banner

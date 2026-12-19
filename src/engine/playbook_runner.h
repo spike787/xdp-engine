@@ -35,6 +35,12 @@ public:
                    const std::vector<std::pair<std::string, YAML::Node>>& more = {});
 
     void execute(Alert& alert);
+    // Which downloaded blocklist an address is on ("" if none): the enrich
+    // step labels it in_public_blocklist, like blocklist.txt.
+    void set_listed(std::function<std::string(const std::string&)> cb) {
+        std::lock_guard<std::mutex> lock(exec_mutex_);
+        listed_cb_ = std::move(cb);
+    }
     void set_kill(KillCallback cb) {
         std::lock_guard<std::mutex> lock(exec_mutex_);
         kill_cb_ = std::move(cb);
@@ -77,6 +83,7 @@ private:
 
     std::unordered_map<std::string, std::vector<std::string>> playbooks_;
     KillCallback kill_cb_;
+    std::function<std::string(const std::string&)> listed_cb_;
     std::unordered_map<std::string, std::vector<int>> ladders_;
     std::unordered_map<std::string, std::string> known_ips_;
     std::vector<std::pair<lpm_key, std::string>> known_ranges_;

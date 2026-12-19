@@ -297,6 +297,16 @@ void Storage::migrate() {
                 exec_or_throw(db, std::string("ALTER TABLE risk ADD COLUMN ") + c + " INTEGER NOT NULL DEFAULT 0");
             }
         }
+        // v7: blocklists (lists.h), served to bouncers by local-api's /lists.
+        exec_or_throw(db, R"(
+            CREATE TABLE IF NOT EXISTS list_entries (
+                list TEXT NOT NULL, range TEXT NOT NULL, PRIMARY KEY(list, range)
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS list_state (
+                id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL
+            );
+            INSERT OR IGNORE INTO list_state(id, version) VALUES (1, 0);
+        )");
         if (version < kSchemaVersion) {
             exec_or_throw(db, "PRAGMA user_version = " + std::to_string(kSchemaVersion));
         }
@@ -1149,6 +1159,60 @@ void Storage::save_risk(const RiskRow& r) {
     sqlite3_bind_int64(st, 13, r.db_ms);
     sqlite3_step(st);
     sqlite3_finalize(st);
+}
+
+bool Storage::replace_list_entries(const std::map<std::string, std::vector<std::string>>& lists) {
+    std::lock_guard<std::mutex> lock(db_mutex_);
+    sqlite3* db = db_.get();
+    if (sqlite3_exec(db, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) != SQLITE_OK) return false;
+    bool ok = sqlite3_exec(db, "DELETE FROM list_entries", nullptr, nullptr, nullptr) == SQLITE_OK;
+    sqlite3_stmt* st = nullptr;
+    if (ok && sqlite3_prepare_v2(db, "INSERT OR IGNORE INTO list_entries(list, range) VALUES(?, ?)", -1, &st,
+                                 nullptr) == SQLITE_OK) {
+        for (const auto& [name, ranges] : lists) {
+            for (const auto& r : ranges) {
+                sqlite3_bind_text(st, 1, name.c_str(), -1, SQLITE_STATIC);
+                sqlite3_bind_text(st, 2, r.c_str(), -1, SQLITE_STATIC);
+                if (sqlite3_step(st) != SQLITE_DONE) ok = false;
+                sqlite3_reset(st);
+            }
+        }
+        sqlite3_finalize(st);
+    } else {
+        ok = false;
+    }
+    ok = ok && sqlite3_exec(db, "UPDATE list_state SET version = version + 1 WHERE id = 1", nullptr, nullptr,
+                            nullptr) == SQLITE_OK;
+    sqlite3_exec(db, ok ? "COMMIT" : "ROLLBACK", nullptr, nullptr, nullptr);
+    return ok;
+}
+
+int64_t Storage::lists_version() {
+    std::lock_guard<std::mutex> lock(db_mutex_);
+    sqlite3_stmt* st = nullptr;
+    int64_t v = 0;
+    if (sqlite3_prepare_v2(db_.get(), "SELECT version FROM list_state WHERE id = 1", -1, &st, nullptr) == SQLITE_OK) {
+        if (sqlite3_step(st) == SQLITE_ROW) v = sqlite3_column_int64(st, 0);
+        sqlite3_finalize(st);
+    }
+    return v;
+}
+
+std::map<std::string, std::vector<std::string>> Storage::list_entries() {
+    std::map<std::string, std::vector<std::string>> out;
+    std::lock_guard<std::mutex> lock(db_mutex_);
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(), "SELECT list, range FROM list_entries ORDER BY list, range", -1, &st,
+                           nullptr) != SQLITE_OK) {
+        return out;
+    }
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        const unsigned char* l = sqlite3_column_text(st, 0);
+        const unsigned char* r = sqlite3_column_text(st, 1);
+        if (l && r) out[reinterpret_cast<const char*>(l)].push_back(reinterpret_cast<const char*>(r));
+    }
+    sqlite3_finalize(st);
+    return out;
 }
 
 std::map<std::string, int> Storage::alert_counts(int64_t since_ms) {

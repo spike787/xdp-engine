@@ -38,6 +38,7 @@ and says so.
 |---|---|
 | `GET /healthz` | Liveness check, no auth required. Always 200 while local-api runs. When the engine is running, the body also lists its log inputs: `{"status": "ok", "engine": "running", "inputs": {"ssh": "ok", "web": "ok"}}`. `"status": "degraded"` when an input isn't being read (`missing`, `unreadable`, `stalled`, `not understood`; see `engine-cli inputs`); `"engine": "not running"` when it hasn't written its counters for 30 s |
 | `GET /decisions` | Active block decisions, as served to bouncers |
+| `GET /lists` | The blocklists the engine keeps ([lists](lists.md)), `{"version": N, "lists": {"NAME": [ranges]}}`, empty in detect mode. `ETag` is the version: with `If-None-Match` an unchanged answer is a 304. The bouncer token can read it |
 | `GET /export?type=alerts\|events&format=csv\|json&since=&until=&after_id=&limit=` | Evidence export, oldest first, filterable by ISO-8601 timestamp range; paged (see below) |
 | `GET /metrics` | Prometheus exposition format — see below |
 | `GET /ui/` | The web dashboard's files (no data in them, no token needed); `/` redirects here |
@@ -69,7 +70,7 @@ it.
 | `LOCAL_API_BIND` | Listen address. Default `127.0.0.1`. |
 | `LOCAL_API_TOKEN` | Bearer token. Required unless the bind address is loopback. |
 | `LOCAL_API_ALLOWED_HOSTS` | On loopback, requests must name `localhost`, `127.x.x.x` or `::1` in their `Host` header (DNS rebinding protection); this comma-separated list adds names, for a tunnel or proxy that keeps its own. |
-| `LOCAL_API_BOUNCER_TOKEN` | Optional token that can only read `/decisions` (for bouncers). Must differ from `LOCAL_API_TOKEN`. |
+| `LOCAL_API_BOUNCER_TOKEN` | Optional token that can only read `/decisions` and `/lists` (for bouncers). Must differ from `LOCAL_API_TOKEN`. |
 | `LOCAL_API_DASHBOARD_DIR` | Where the dashboard's files are. Default: the first of `./dashboard`, `<program folder>/../dashboard` and `<program folder>/dashboard` (installed: `/opt/xdp-engine/dashboard`) that has `index.html`. Without one, `/ui/` isn't served. |
 
 The dashboard pages are sent with a strict Content-Security-Policy (only

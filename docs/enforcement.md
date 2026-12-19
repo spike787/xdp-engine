@@ -142,6 +142,7 @@ sudo ./build/bouncer-nft cleanup
 | `--user NAME` | | switch to this user after setup |
 | `--state-entries N` | | bouncer-xdp only: sources each XDP detector tracks (see above) |
 | `--udp-count-below PORT` | | bouncer-xdp only: UDP scan and flood detection count ports below this (default 32768; 65536 = all) |
+| `--lists-interval SEC` | | how often to ask Local API for the engine's blocklists (`/lists`), 5 to 3600 (default 60); an unchanged answer costs a 304 ([lists](lists.md)) |
 | `--min-prefix4 N` / `--min-prefix6 N` | | refuse decisions wider than /N (defaults 16 and 32), so a bad decision can't cut the host off |
 
 See [Local API](local-api.md#tls-and-mtls-adr-0012) for the server side

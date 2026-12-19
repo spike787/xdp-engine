@@ -52,7 +52,8 @@ CommandHandler::Next CommandHandler::handle(const std::string& line, const Reply
             "why ADDR, risk [ADDR], allow ADDR [force], unallow ADDR, list, stats, inputs, rules, "
             "rule disable|enable|simulate|enforce NAME, ignore RULE|* [ADDR] [path=/x] [user=NAME] [for=7d] "
             "[note=TEXT], ignores, unignore ID, "
-            "alerts, approve ID, deny ID, export [events|alerts|all] [PREFIX], reload, shutdown");
+            "alerts, approve ID, deny ID, export [events|alerts|all] [PREFIX], lists, providers [DAYS], reload, "
+            "shutdown");
     } else if (cmd == "mode") {
         mode_command(arg, arg2, arg3, out);
     } else if (cmd == "enforce") {
@@ -90,6 +91,19 @@ CommandHandler::Next CommandHandler::handle(const std::string& line, const Reply
         export_csv(arg.empty() ? "events" : arg, arg2, out);
     } else if (cmd == "list") {
         blocklist_.print_blocked(out);
+    } else if (cmd == "lists") {
+        if (!lists_) {
+            out("lists aren't available here");
+        } else {
+            const std::string text = lists_->describe();
+            for (std::size_t a = 0, b; a < text.size(); a = b + 1) {
+                b = text.find('\n', a);
+                if (b == std::string::npos) b = text.size();
+                out(text.substr(a, b - a));
+            }
+        }
+    } else if (cmd == "providers") {
+        providers(arg, out);
     } else if (cmd == "stats") {
         blocklist_.print_stats(out);
     } else if (cmd == "inputs") {
@@ -236,6 +250,15 @@ void CommandHandler::why(const std::string& addr, const Reply& out) {
         out("  To lift it: engine-cli unblock " + d.ip);
     }
     if (!blocked) out("  Blocked: no");
+    if (lists_) {
+        if (const std::string on = lists_->listed(addr); !on.empty()) {
+            out("  On a blocklist: " + on + (lists_->blocking() ? ", blocked by the bouncers" : ", not blocked (detect mode)"));
+        }
+        if (auto db = lists_->providers()) {
+            const auto p = db->lookup(addr);
+            out("  Provider: " + (p ? p->label() : std::string("none known (not announced on the internet)")));
+        }
+    }
     if (auto hit = blocklist_.allowlist_overlap(addr)) out("  Allow-listed: yes, by " + *hit + " (never blocked)");
     const std::string prot = runner_.protection(addr);
     out("  Protected from automatic blocks: " + (prot.empty() ? std::string("no") : "yes, " + prot));
@@ -255,6 +278,72 @@ void CommandHandler::why(const std::string& addr, const Reply& out) {
         }
     }
     storage_.print_history(addr, 5, out);
+}
+
+// The providers behind the most addresses alerted on in the last DAYS
+// (default 7), from the provider database.
+void CommandHandler::providers(const std::string& days_text, const Reply& out) {
+    auto db = lists_ ? lists_->providers() : nullptr;
+    if (!db) {
+        out("the provider database is off: sudo xdp-engine providers on");
+        return;
+    }
+    int days = 7;
+    if (!days_text.empty()) {
+        if (days_text.find_first_not_of("0123456789") != std::string::npos || days_text.size() > 3 ||
+            (days = std::stoi(days_text)) < 1) {
+            out("usage: providers [DAYS]");
+            return;
+        }
+    }
+    storage_.flush();
+    const int64_t since = (static_cast<int64_t>(std::time(nullptr)) - int64_t(days) * 86400) * 1000;
+    nlohmann::json rows;
+    try {
+        rows = storage_.query_rows("SELECT src_ip, COUNT(*) AS n FROM alerts WHERE ts_ms >= ? AND src_ip != '' "
+                                   "GROUP BY src_ip LIMIT 200000",
+                                   {since});
+    } catch (const std::exception& e) {
+        out(std::string("cannot read the alerts: ") + e.what());
+        return;
+    }
+    struct Agg {
+        std::string label;
+        std::size_t addresses = 0, alerts = 0;
+    };
+    std::map<std::uint32_t, Agg> by;
+    std::size_t unknown = 0;
+    for (const auto& r : rows) {
+        const std::string ip = r.value("src_ip", "");
+        const auto p = db->lookup(ip);
+        if (!p) {
+            unknown++;
+            continue;
+        }
+        auto& a = by[p->asn];
+        a.label = p->label();
+        a.addresses++;
+        a.alerts += static_cast<std::size_t>(r.value("n", 0));
+    }
+    std::vector<Agg> top;
+    for (auto& [_, a] : by) top.push_back(a);
+    std::sort(top.begin(), top.end(), [](const Agg& a, const Agg& b) {
+        return a.addresses != b.addresses ? a.addresses > b.addresses : a.alerts > b.alerts;
+    });
+    if (top.empty()) {
+        out("no alerts with a known provider in the last " + std::to_string(days) + " day(s)");
+        return;
+    }
+    char head[128];
+    std::snprintf(head, sizeof head, "%9s %8s  %s", "addresses", "alerts", "provider");
+    out(head);
+    for (std::size_t i = 0; i < top.size() && i < 15; i++) {
+        char line[256];
+        std::snprintf(line, sizeof line, "%9zu %8zu  %s", top[i].addresses, top[i].alerts, top[i].label.c_str());
+        out(line);
+    }
+    out(std::to_string(by.size()) + " provider(s), last " + std::to_string(days) + " day(s)" +
+        (unknown ? "; " + std::to_string(unknown) + " address(es) with no known provider" : ""));
 }
 
 void CommandHandler::risk(const std::string& addr, const Reply& out) {

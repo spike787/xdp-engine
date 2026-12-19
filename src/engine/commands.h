@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // commands.h - the commands engine-cli sends (and that can be typed into the
 // engine's own terminal): mode, block, unblock, allow, unallow, list, stats,
-// alerts, why, export, approve, deny, quit.
+// alerts, why, export, approve, deny, quit, lists, providers.
 //
 // Keeping the operator in: a manual block of a protected address (this
 // host, its gateway or resolvers, a logged-in session, an address that
@@ -19,6 +19,7 @@
 #include <string>
 
 #include "blocklist.h"
+#include "list_manager.h"
 #include "playbook_runner.h"
 #include "risk.h"
 #include "rule_engine.h"
@@ -58,6 +59,8 @@ public:
     void set_inputs(std::function<std::string()> inputs) { inputs_ = std::move(inputs); }
     // The risk score across services, for `risk` and `why`.
     void set_risk(const RiskBook* risk) { risk_ = risk; }
+    // The blocklists and provider database, for `lists`, `providers`, `why`.
+    void set_lists(const ListManager* lists) { lists_ = lists; }
     // The rules `rules`, `rule`, `ignore` act on, and where their changes
     // are kept (tuning.h; empty: not kept, so refused).
     void set_tuning(RuleEngine* rules, std::string file) {
@@ -78,6 +81,7 @@ private:
     void mode_command(const std::string& arg, const std::string& arg2, const std::string& arg3, const Reply& out);
     void why(const std::string& addr, const Reply& out);
     void risk(const std::string& addr, const Reply& out);
+    void providers(const std::string& days, const Reply& out);
     void list_rules(const Reply& out);
     void rule_command(const std::string& verb, const std::string& name, const Reply& out);
     void ignore_command(const std::string& line, const Reply& out);
@@ -96,6 +100,7 @@ private:
     std::atomic<bool>& running_;
     std::function<int()> syn_limit_;
     std::string export_dir_;
+    const ListManager* lists_ = nullptr;
     const RiskBook* risk_ = nullptr;
     RuleEngine* rules_ = nullptr;
     std::string tuning_file_;

@@ -22,6 +22,15 @@
 #       WordPress, Nextcloud, MySQL, sudo, ...). `on` writes
 #       /etc/xdp-engine/packs.yaml, checks the settings and restarts the
 #       engine; LOG is the pack's log if not where it usually is.
+#   xdp-engine list
+#   sudo xdp-engine list on NAME [URL|FILE] | off NAME
+#       Blocklists (Spamhaus DROP, FireHOL level 1, or your own by URL or
+#       file), downloaded once a day and blocked in enforce mode, minus
+#       private ranges and anything allowlisted. Writes
+#       /etc/xdp-engine/lists.yaml and reloads the engine.
+#   sudo xdp-engine providers on|off
+#       The provider database (IPtoASN): who owns each address, for
+#       engine-cli why and providers, and guessing spread over one provider.
 #
 # The functions are plain bash so tests/setup_test.sh can load them
 # (XE_SETUP_LIB=1) and run them on sample files.
@@ -30,6 +39,7 @@ set -euo pipefail
 XE_PREFIX=${XE_PREFIX:-/opt/xdp-engine}
 XE_CONF=${XE_CONF:-/etc/xdp-engine}
 ENV_FILE=$XE_CONF/xdp-engine.env
+LISTS_FILE=$XE_CONF/lists.yaml
 NGINX_SNIPPET=$XE_PREFIX/nginx/xdp-engine.conf
 NGINX_MARK="# added by xdp-engine setup"
 # Copies of nginx files from before setup changed them. Not beside them:
@@ -447,6 +457,123 @@ pack_cmd() {
     fi
 }
 
+# --------------------------------------------------------------- lists
+
+# The catalog: KIND NAME DESCRIPTION URL, tab-separated (engine lists-catalog).
+lists_catalog() { "$XE_PREFIX/engine" lists-catalog; }
+
+# The lists on, one per line: NAME, or NAME URL-OR-FILE for your own.
+lists_on() {
+    [[ -f $LISTS_FILE ]] || return 0
+    sed -n '/^lists:/,/^[a-z]/s/^  - \([a-z0-9_-]*\)\(: *\(.*\)\)\{0,1\}$/\1 \3/p' "$LISTS_FILE" | sed 's/ *$//'
+}
+providers_on() {
+    [[ -f $LISTS_FILE ]] || return 0
+    sed -n 's/^providers: *\([^ #]*\).*$/\1/p' "$LISTS_FILE" | grep -v '^off$' || true
+}
+
+# Writes lists.yaml: list NAME on (with URL) or off, or providers.
+lists_write() {
+    local what=$1 name=$2 state=$3 url=${4:-} entry tmp prov
+    prov=$(providers_on)
+    [[ $what == providers ]] && prov=$([[ $state == on ]] && echo "$name" || true)
+    tmp=$(mktemp "$LISTS_FILE.XXXXXX")
+    {
+        echo "# Blocklists and the provider database in use:"
+        echo "#   sudo xdp-engine list on|off NAME [URL|FILE], sudo xdp-engine providers on|off"
+        echo "lists:"
+        while read -r entry; do
+            [[ -z $entry ]] && continue
+            [[ $what == list && ${entry%% *} == "$name" ]] && continue
+            if [[ $entry == *" "* ]]; then echo "  - ${entry%% *}: ${entry#* }"; else echo "  - $entry"; fi
+        done < <(lists_on)
+        if [[ $what == list && $state == on ]]; then
+            if [[ -n $url ]]; then echo "  - $name: $url"; else echo "  - $name"; fi
+        fi
+        echo "providers: ${prov:-off}"
+    } >"$tmp"
+    chmod 0644 "$tmp"
+    mv "$tmp" "$LISTS_FILE"
+}
+
+list_show() {
+    local on kind name desc url state
+    on=$(lists_on | cut -d' ' -f1)
+    printf '%-18s %-4s %s\n' list on "what it is"
+    while IFS=$'\t' read -r kind name desc url; do
+        [[ $kind == list ]] || continue
+        state=-
+        grep -qx "$name" <<<"$on" && state=yes
+        printf '%-18s %-4s %s\n' "$name" "$state" "$desc"
+    done < <(lists_catalog)
+    while read -r name url; do
+        [[ -n $url ]] || continue
+        lists_catalog | cut -f2 | grep -qx "$name" && continue
+        printf '%-18s %-4s %s\n' "$name" yes "your list: $url"
+    done < <(lists_on)
+    say "providers: $(providers_on | grep . || echo off) (sudo xdp-engine providers on|off)"
+    local cli=$XE_PREFIX/engine-cli
+    if [[ -x $cli ]] && systemctl is-active --quiet xdp-engine 2>/dev/null && "$cli" lists >/dev/null 2>&1; then
+        say ""
+        "$cli" lists
+    fi
+}
+
+# Checks the settings with the change, or puts the old file back; then
+# reloads a running engine.
+lists_apply() {
+    local backup=$1 what=$2
+    if ! "$XE_PREFIX/engine" --check-config --config-dir "$XE_CONF" >/dev/null 2>&1; then
+        if [[ -n $backup ]]; then mv "$backup" "$LISTS_FILE"; else rm -f "$LISTS_FILE"; fi
+        die "the settings didn't check out with $what, so nothing changed: $XE_PREFIX/engine --check-config --config-dir $XE_CONF"
+    fi
+    [[ -n $backup ]] && rm -f "$backup"
+    say "$what"
+    if systemctl is-active --quiet xdp-engine 2>/dev/null; then
+        systemctl reload xdp-engine && say "reloaded xdp-engine (downloads start within a minute; engine-cli lists)" ||
+            warn "xdp-engine didn't reload: journalctl -u xdp-engine -n 30"
+    fi
+}
+
+lists_backup() {
+    [[ -f $LISTS_FILE ]] || return 0
+    local b
+    b=$(mktemp)
+    cp -p "$LISTS_FILE" "$b"
+    echo "$b"
+}
+
+list_cmd() {
+    local verb=${1:-show} name=${2:-} url=${3:-}
+    case $verb in
+        show | list) list_show; return ;;
+        on | off) ;;
+        *) die "usage: xdp-engine list | sudo xdp-engine list on NAME [URL|FILE] | sudo xdp-engine list off NAME" ;;
+    esac
+    [[ $EUID -eq 0 ]] || die "run with sudo"
+    [[ $name =~ ^[a-z0-9_-]{1,40}$ ]] || die "which list? (xdp-engine list)"
+    if [[ $verb == on ]]; then
+        if [[ -z $url ]] && ! lists_catalog | awk -F'\t' '$1 == "list" {print $2}' | grep -qx "$name"; then
+            die "no list named $name; for your own: sudo xdp-engine list on $name https://... (or a full file path)"
+        fi
+        [[ -z $url || $url == https://* || $url == /* ]] || die "URL must be https://..., or a full file path"
+    fi
+    local backup
+    backup=$(lists_backup)
+    lists_write list "$name" "$verb" "$url"
+    lists_apply "$backup" "list $name: $verb"
+}
+
+providers_cmd() {
+    local verb=${1:-} name=${2:-iptoasn}
+    [[ $verb == on || $verb == off ]] || die "usage: sudo xdp-engine providers on|off"
+    [[ $EUID -eq 0 ]] || die "run with sudo"
+    local backup
+    backup=$(lists_backup)
+    lists_write providers "$name" "$verb"
+    lists_apply "$backup" "providers: $verb"
+}
+
 # --------------------------------------------------------------- setup
 
 ask() {
@@ -638,6 +765,8 @@ main() {
         setup) setup "$@" ;;
         status) status ;;
         pack) pack_cmd "$@" ;;
+        list | lists) list_cmd "$@" ;;
+        providers) providers_cmd "$@" ;;
         nginx)
             [[ $EUID -eq 0 ]] || die "run with sudo"
             case ${1:-} in
@@ -647,7 +776,7 @@ main() {
             esac
             ;;
         help | -h | --help)
-            sed -n '4,26p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '4,33p' "$0" | sed 's/^# \{0,1\}//'
             ;;
         *) die "unknown command $cmd (xdp-engine help)" ;;
     esac

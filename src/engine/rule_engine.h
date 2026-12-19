@@ -16,6 +16,7 @@
 #include <unordered_set>
 #include <yaml-cpp/yaml.h>
 #include <nlohmann/json.hpp>
+#include "asn_db.h"
 #include "event.h"
 
 struct Alert {
@@ -94,8 +95,9 @@ struct RuleDef {
     
     // Threshold-rule options:
     //   group_by   what a window is kept per: src_ip (default), user,
-    //              target (request path), src_net (the /24 or /48) or
-    //              global (one window for all)
+    //              target (request path), src_net (the /24 or /48), asn
+    //              (the provider, with the provider database on;
+    //              list_manager.h) or global (one window for all)
     //   distinct   count different values of src_ip / user / target in the
     //              window instead of events
     //   detail_contains / status   only events whose detail contains the
@@ -222,6 +224,12 @@ public:
 
     // engine-cli's changes to the rules (tuning.h); null: none.
     void set_tuning(std::shared_ptr<const Tuning> tuning);
+    // The provider database for group_by: asn (nullptr: those rules count
+    // nothing). Safe while events are processed.
+    void set_providers(std::shared_ptr<const AsnDb> db) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        providers_ = std::move(db);
+    }
     std::shared_ptr<const Tuning> tuning() const;
 
     // Takes the rules of `fresh` (a newly loaded rules.yaml). A rule that
@@ -278,7 +286,8 @@ private:
     std::atomic<uint64_t> overflow_{0};  // read without the lock by the metrics thread
 
     unsigned ipv6_prefix_ = 64;
-    static std::string field_of(const Event& e, const std::string& name);
+    std::string field_of(const Event& e, const std::string& name) const;
+    std::shared_ptr<const AsnDb> providers_;
     Alert make_alert(const RuleDef& rule, const Event& e, int64_t t) const;
     bool ratio_ok(const RuleDef& rule, const std::string& key, std::size_t matched, int64_t t) const;
     void sweep_locked(int64_t now_ms);
