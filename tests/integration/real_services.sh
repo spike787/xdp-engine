@@ -235,7 +235,9 @@ class H(http.server.BaseHTTPRequestHandler):
 http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
 EOF
 BG_PIDS+=($!)
-export NOTIFY_TELEGRAM_TOKEN=42:e2e-token NOTIFY_TELEGRAM_CHAT=-100 NOTIFY_TELEGRAM_API=http://127.0.0.1:$TG_PORT
+# Room for every alert of this run (the web corpora raise dozens a minute).
+export NOTIFY_TELEGRAM_TOKEN=42:e2e-token NOTIFY_TELEGRAM_CHAT=-100 NOTIFY_TELEGRAM_API=http://127.0.0.1:$TG_PORT \
+    NOTIFY_TELEGRAM_PER_MINUTE=1000
 export XDP_ENGINE_SOCKET=$WORK/control.sock
 ./build/engine "$HOST_IF" --enforce --user "$RUN_AS" --auth-log "$WORK/auth.log" --access-log "$WORK/access.log" \
     --inline-check "$WORK/inline.sock" --inline-user nobody --web-root "$WORK/www" --config-dir "$WORK/config" --db "$WORK/db/engine.db" --state-dir "$WORK/state" \
@@ -451,7 +453,7 @@ else
     fail "JSON log: $(tail -n 2 "$WORK/events.json" 2>&1)"
 fi
 if grep -q '"event":{"action":"block",' "$WORK/events.json"; then pass "and the block"; else fail "no block in the JSON log"; fi
-tg_has() { grep -qs "Blocked: SSH_BRUTE_FORCE" "$WORK/telegram.jsonl"; }
+tg_has() { grep -qs "Blocked: SSH_BRUTE_FORCE\\\\nFrom: $SSH_GUESSER" "$WORK/telegram.jsonl"; }
 if wait_for 10 tg_has; then
     pass "Telegram got the SSH_BRUTE_FORCE block"
 else
