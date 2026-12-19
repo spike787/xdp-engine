@@ -14,8 +14,7 @@
 #   sudo tools/install_rivals.sh --uninstall
 #
 # fail2ban and CrowdSec come from the distribution (dnf/apt install
-# fail2ban crowdsec crowdsec-firewall-bouncer-nftables). Inner Warden
-# blocks only when its AI says so: compare.py uses a local Ollama model.
+# fail2ban crowdsec crowdsec-firewall-bouncer-nftables).
 set -euo pipefail
 
 PREFIX=${XE_RIVALS:-/opt/xe-rivals}
@@ -108,11 +107,6 @@ install_innerwarden() {
         install -m 0755 "$TMP/$b" "$BIN/$b"
     done
     say "Inner Warden: $tag ($("$BIN/innerwarden-agent" --version 2>/dev/null | head -1))"
-    if curl -fsS -m 3 "${OLLAMA_HOST:-http://127.0.0.1:11434}/api/tags" >/dev/null 2>&1; then
-        say "  Ollama is running: compare.py will ask its first model (or --ollama-model NAME)"
-    else
-        say "  Ollama isn't running: compare.py skips Inner Warden until it is (it blocks only on its AI's say-so)"
-    fi
 }
 
 wanted=("$@")

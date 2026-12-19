@@ -29,17 +29,17 @@ reaction with the SSH filter from its README (3 tries in 6 hours) banning
 into an nftables set; CrowdSec's sshd collection with the nftables
 firewall bouncer and its default 10 s update_frequency, and again with
 1 s; Inner Warden's sensor (auth log collector, ssh_bruteforce detector:
-8 in 5 minutes) and agent, which blocks only when its AI decides to: here
-a local Ollama model (--ollama-model), with its block-ip-nftables skill;
-xdp-engine as installed (XDP). Addresses come from 198.18.0.0/15, which no
-tool allow-lists by default (Inner Warden skips private and documentation
-addresses, not these). Inner Warden's CPU time and memory include
-Ollama's, which does its deciding.
+8 in 5 minutes) and agent as installed, with AI off: its automatic rule
+blocks SSH brute force through its block-ip-nftables skill (its sensor
+also starts its kernel sensors on the whole host); xdp-engine as
+installed (XDP). Addresses come from 198.18.0.0/15, which no tool
+allow-lists by default (Inner Warden skips private and documentation
+addresses, not these).
 
 Needs root, iproute2, nft, a built tree for xdp-engine, fail2ban-server
 for fail2ban, crowdsec + cscli + crowdsec-firewall-bouncer for CrowdSec;
 fail2ban-rs, reaction and Inner Warden from PATH or /opt/xe-rivals/bin
-(tools/install_rivals.sh), Ollama with a model for Inner Warden. Tools that
+(tools/install_rivals.sh). Tools that
 aren't installed are skipped. Refuses to run while xdp-engine's services
 have an XDP program pinned.
 """
@@ -62,9 +62,6 @@ PROBE_PORT = 8099
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PIN = "/sys/fs/bpf/xdp_engine/link_xdp_firewall"
 RIVALS = "/opt/xe-rivals/bin"  # tools/install_rivals.sh
-OLLAMA = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
-if not OLLAMA.startswith("http"):
-    OLLAMA = "http://" + OLLAMA
 
 
 def find_bin(name):
@@ -279,10 +276,6 @@ class Tool:
 
     # How long the time-to-block runs wait before calling an attack missed.
     block_limit = 60
-
-    def helper_pids(self):
-        """Processes counted in the tool's numbers that aren't its own (Ollama)."""
-        return []
 
     def note(self):
         """A line about what the tool did, for the report, or ''."""
@@ -521,58 +514,28 @@ streams:
         run("nft", "delete", "table", "inet", self.table, check=False, quiet=True)
 
 
-def ollama_models():
-    """The models the local Ollama has, or [] when it isn't running."""
-    import json
-    import urllib.request
-    try:
-        with urllib.request.urlopen(OLLAMA + "/api/tags", timeout=3) as r:
-            return [m["name"] for m in json.load(r).get("models", [])]
-    except Exception:
-        return []
-
-
 class InnerWarden(Tool):
     key, name = "innerwarden", "Inner Warden"
-    block_limit = 180  # an AI call per attack
-    model = ""
+    block_limit = 120
 
     @staticmethod
     def available():
-        return find_bin("innerwarden-sensor") and find_bin("innerwarden-agent") and ollama_models()
+        return find_bin("innerwarden-sensor") and find_bin("innerwarden-agent")
 
     def version(self):
         v = out(find_bin("innerwarden-agent"), "--version").splitlines()
-        return (v[0] if v else "?") + f" (AI: Ollama {self.model}; nftables)"
-
-    def helper_pids(self):
-        o = out("pgrep", "-x", "ollama").split()
-        return [int(x) for x in o if x.isdigit()]
-
-    def pids(self):
-        # Ollama does the deciding: its time and memory count too.
-        return super().pids() + self.helper_pids()
+        return (v[0] if v else "?") + " (AI off, nftables)"
 
     def note(self):
-        """How many incidents its sensor raised and decisions its agent made."""
-        data = os.path.join(self.work, "data")
-        counts = {}
-        for kind in ("incidents", "decisions"):
-            n = 0
-            for f in sorted(os.listdir(data)) if os.path.isdir(data) else []:
-                if f.startswith(kind + "-") and f.endswith(".jsonl"):
-                    with open(os.path.join(data, f), errors="replace") as fh:
-                        n += sum(1 for line in fh if line.strip())
-            counts[kind] = n
-        return f"{counts['incidents']:,} incidents, {counts['decisions']:,} AI decisions over the whole run"
+        """How many blocks its automatic rule made, from its agent's log."""
+        try:
+            with open(os.path.join(self.work, "agent.out"), errors="replace") as f:
+                text = f.read()
+        except OSError:
+            return ""
+        return f"its agent logged {text.count('auto-rule:'):,} automatic-rule blocks"
 
     def start(self):
-        import json
-        import urllib.request
-        models = ollama_models()
-        self.model = self.model or (models[0] if models else "")
-        if not self.model:
-            raise RuntimeError(f"no Ollama model at {OLLAMA}")
         # Its block-ip-nftables skill adds to the set blacklist of table inet
         # filter, which must exist and drop: made here, removed after.
         self.made_table = run("nft", "list", "table", "inet", "filter", check=False, quiet=True).returncode != 0
@@ -604,13 +567,11 @@ enabled = true
 threshold = 8
 window_seconds = 300
 """)
+        # As installed: no AI. Its automatic rule blocks SSH brute force.
         agent = os.path.join(self.work, "agent.toml")
         with open(agent, "w") as f:
-            f.write(f"""[ai]
-enabled = true
-provider = "ollama"
-model = "{self.model}"
-base_url = "{OLLAMA}"
+            f.write("""[ai]
+enabled = false
 
 [responder]
 enabled = true
@@ -618,17 +579,9 @@ dry_run = false
 block_backend = "nftables"
 allowed_skills = ["block-ip-nftables"]
 """)
-        # Loaded into memory first, as the other tools are started first.
-        req = urllib.request.Request(OLLAMA + "/api/generate", method="POST",
-                                     data=json.dumps({"model": self.model, "prompt": "ok", "stream": False,
-                                                      "keep_alive": "30m"}).encode(),
-                                     headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=300) as r:
-            r.read()
         self.spawn([find_bin("innerwarden-sensor"), "--config", sensor], "sensor")
-        self.spawn([find_bin("innerwarden-agent"), "--data-dir", data, "--config", agent], "agent",
-                   {"OLLAMA_BASE_URL": OLLAMA})
-        time.sleep(3)
+        self.spawn([find_bin("innerwarden-agent"), "--data-dir", data, "--config", agent], "agent")
+        time.sleep(5)
         for p in self.procs:
             if p.poll() is not None:
                 raise RuntimeError("Inner Warden stopped at start")
@@ -805,27 +758,17 @@ def measure(tool, runs, lines, addr, work):
                 bulk.append(f"{s} cmp sshd[{1000 + i % 9000}]: Failed password for invalid user {user} from {ip} "
                             f"port {40000 + j} ssh2\n")
         src = next(addr)
-        roots, helpers = tool.pids(), tool.helper_pids()
-        sampler, hsampler = Sampler(roots), Sampler(helpers)
+        roots = tool.pids()
+        sampler = Sampler(roots)
         sampler.peak = rss_mb(tree(roots))
-        hsampler.peak = rss_mb(tree(helpers)) if helpers else 0.0
         sampler.start()
-        if helpers:
-            hsampler.start()
         cpu0 = cpu_seconds(tree(roots))
-        hcpu0 = cpu_seconds(tree(helpers)) if helpers else 0.0
         t = probe(tool.log, src, bulk + attack_lines(src), 300, work)
         cpu = cpu_seconds(tree(roots)) - cpu0
-        hcpu = cpu_seconds(tree(helpers)) - hcpu0 if helpers else 0.0
-        for smp in (sampler, hsampler):
-            smp.stop.set()
-            if smp.is_alive():
-                smp.join()
+        sampler.stop.set()
+        sampler.join()
         result.update({"lines": len(bulk), "load_block": t[1] if isinstance(t, tuple) else None,
-                       "cpu": cpu, "peak_mb": sampler.peak})
-        if helpers:
-            result.update({"helper_cpu": hcpu, "helper_mb": hsampler.peak})
-        result["note"] = tool.note()
+                       "cpu": cpu, "peak_mb": sampler.peak, "note": tool.note()})
     except Exception as e:
         result["error"] = f"{e}\n{tool.tail()}"
     finally:
@@ -861,10 +804,7 @@ def report(results, runs):
         print(f"| {r['name']} | {r['lines']:,} | {fmt_s(r['load_block'])} | {r['cpu']:.2f} s | "
               f"{lps:,.0f} | {r['peak_mb']:.0f} MB |")
     for r in results:
-        if "helper_cpu" in r:
-            print(f"\n{r['name']}: of that, Ollama used {r['helper_cpu']:.2f} s of CPU and {r['helper_mb']:.0f} MB "
-                  f"at most; {r.get('note', '')}.")
-        elif r.get("note"):
+        if r.get("note"):
             print(f"\n{r['name']}: {r['note']}.")
     for r in results:
         if "error" in r:
@@ -879,7 +819,6 @@ def main():
                     help="crowdsec runs its firewall bouncer with the default update_frequency (10s), "
                          "crowdsec-1s with 1s")
     ap.add_argument("--keep", action="store_true", help="keep the work folder (each tool's settings and output)")
-    ap.add_argument("--ollama-model", default="", help="the model Inner Warden asks (default: Ollama's first)")
     a = ap.parse_args()
     if os.geteuid() != 0:
         sys.exit("run as root")
@@ -893,7 +832,6 @@ def main():
     work = tempfile.mkdtemp(prefix="xe-cmp.")
     os.chmod(work, 0o755)
     wanted = [x.strip() for x in a.tools.split(",") if x.strip()]
-    InnerWarden.model = a.ollama_model
     makers = {"engine": (Engine, lambda: Engine(work)), "fail2ban": (Fail2ban, lambda: Fail2ban(work)),
               "fail2ban-rs": (Fail2banRs, lambda: Fail2banRs(work)), "reaction": (Reaction, lambda: Reaction(work)),
               "innerwarden": (InnerWarden, lambda: InnerWarden(work)),
@@ -907,9 +845,7 @@ def main():
         if cls.available():
             tools.append(make())
         else:
-            why = "Ollama isn't running or has no model" if cls is InnerWarden and find_bin("innerwarden-agent") \
-                else "not installed (tools/install_rivals.sh)"
-            print(f"skipping {cls.name}: {why}", file=sys.stderr)
+            print(f"skipping {cls.name}: not installed (tools/install_rivals.sh)", file=sys.stderr)
     # A new attacker address for every measurement, each in its own /24
     # (xdp-engine caps automatic blocks per /24).
     n = len(tools) * (a.runs + 1)
