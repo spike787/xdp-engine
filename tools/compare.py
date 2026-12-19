@@ -280,6 +280,14 @@ class Tool:
     # How long the time-to-block runs wait before calling an attack missed.
     block_limit = 60
 
+    def helper_pids(self):
+        """Processes counted in the tool's numbers that aren't its own (Ollama)."""
+        return []
+
+    def note(self):
+        """A line about what the tool did, for the report, or ''."""
+        return ""
+
     def spawn(self, args, name, env=None, cwd=None):
         f = open(os.path.join(self.work, f"{name}.out"), "w")
         p = subprocess.Popen(args, stdout=f, stderr=subprocess.STDOUT, env={**os.environ, **(env or {})},
@@ -537,11 +545,26 @@ class InnerWarden(Tool):
         v = out(find_bin("innerwarden-agent"), "--version").splitlines()
         return (v[0] if v else "?") + f" (AI: Ollama {self.model}; nftables)"
 
+    def helper_pids(self):
+        o = out("pgrep", "-x", "ollama").split()
+        return [int(x) for x in o if x.isdigit()]
+
     def pids(self):
         # Ollama does the deciding: its time and memory count too.
-        mine = super().pids()
-        o = out("pgrep", "-x", "ollama").split()
-        return mine + [int(x) for x in o if x.isdigit()]
+        return super().pids() + self.helper_pids()
+
+    def note(self):
+        """How many incidents its sensor raised and decisions its agent made."""
+        data = os.path.join(self.work, "data")
+        counts = {}
+        for kind in ("incidents", "decisions"):
+            n = 0
+            for f in sorted(os.listdir(data)) if os.path.isdir(data) else []:
+                if f.startswith(kind + "-") and f.endswith(".jsonl"):
+                    with open(os.path.join(data, f), errors="replace") as fh:
+                        n += sum(1 for line in fh if line.strip())
+            counts[kind] = n
+        return f"{counts['incidents']:,} incidents, {counts['decisions']:,} AI decisions over the whole run"
 
     def start(self):
         import json
@@ -782,17 +805,27 @@ def measure(tool, runs, lines, addr, work):
                 bulk.append(f"{s} cmp sshd[{1000 + i % 9000}]: Failed password for invalid user {user} from {ip} "
                             f"port {40000 + j} ssh2\n")
         src = next(addr)
-        roots = tool.pids()
-        sampler = Sampler(roots)
+        roots, helpers = tool.pids(), tool.helper_pids()
+        sampler, hsampler = Sampler(roots), Sampler(helpers)
         sampler.peak = rss_mb(tree(roots))
+        hsampler.peak = rss_mb(tree(helpers)) if helpers else 0.0
         sampler.start()
+        if helpers:
+            hsampler.start()
         cpu0 = cpu_seconds(tree(roots))
+        hcpu0 = cpu_seconds(tree(helpers)) if helpers else 0.0
         t = probe(tool.log, src, bulk + attack_lines(src), 300, work)
         cpu = cpu_seconds(tree(roots)) - cpu0
-        sampler.stop.set()
-        sampler.join()
+        hcpu = cpu_seconds(tree(helpers)) - hcpu0 if helpers else 0.0
+        for smp in (sampler, hsampler):
+            smp.stop.set()
+            if smp.is_alive():
+                smp.join()
         result.update({"lines": len(bulk), "load_block": t[1] if isinstance(t, tuple) else None,
                        "cpu": cpu, "peak_mb": sampler.peak})
+        if helpers:
+            result.update({"helper_cpu": hcpu, "helper_mb": hsampler.peak})
+        result["note"] = tool.note()
     except Exception as e:
         result["error"] = f"{e}\n{tool.tail()}"
     finally:
@@ -827,6 +860,12 @@ def report(results, runs):
         lps = r["lines"] / r["cpu"] if r["cpu"] > 0 else float("inf")
         print(f"| {r['name']} | {r['lines']:,} | {fmt_s(r['load_block'])} | {r['cpu']:.2f} s | "
               f"{lps:,.0f} | {r['peak_mb']:.0f} MB |")
+    for r in results:
+        if "helper_cpu" in r:
+            print(f"\n{r['name']}: of that, Ollama used {r['helper_cpu']:.2f} s of CPU and {r['helper_mb']:.0f} MB "
+                  f"at most; {r.get('note', '')}.")
+        elif r.get("note"):
+            print(f"\n{r['name']}: {r['note']}.")
     for r in results:
         if "error" in r:
             print(f"\n{r['name']} failed: {r['error']}")
