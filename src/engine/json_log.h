@@ -58,7 +58,9 @@ inline nlohmann::json alert_json(const Alert& a) {
     j["message"] = a.rule + " " + a.who() + " (" + a.severity + ")" + (a.detail.empty() ? "" : ": " + a.detail);
     j["event"] = {{"kind", "alert"},
                   {"category", {"intrusion_detection"}},
-                  {"type", {a.action == "block" ? "denied" : "info"}},
+                  // The alert itself blocks nothing (detect mode, the
+                  // never-block list): its action record says "denied".
+                  {"type", {"info"}},
                   {"action", a.rule},
                   {"severity", severity_number(a.severity)},
                   {"module", "xdp-engine"},

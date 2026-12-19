@@ -105,7 +105,7 @@ Vector, Promtail or Fluent Bit read it with no parsing rules. Add
 each web attack seen), which is a lot more.
 
 ```json
-{"@timestamp":"2026-12-20T10:00:00Z","event":{"action":"SSH_BRUTE_FORCE","category":["intrusion_detection"],"dataset":"xdp_engine.alert","kind":"alert","module":"xdp-engine","severity":3,"type":["denied"]},"message":"SSH_BRUTE_FORCE from 203.0.113.5 (high)","rule":{"name":"SSH_BRUTE_FORCE","ruleset":"xdp-engine"},"source":{"ip":"203.0.113.5"},"threat":{"framework":"MITRE ATT&CK","technique":{"id":["T1110"]}},"user":{"name":"root"},"xdp_engine":{"action":"block","block_seconds":600,"severity":"high"}}
+{"@timestamp":"2026-12-20T10:00:00Z","event":{"action":"SSH_BRUTE_FORCE","category":["intrusion_detection"],"dataset":"xdp_engine.alert","kind":"alert","module":"xdp-engine","severity":3,"type":["info"]},"message":"SSH_BRUTE_FORCE from 203.0.113.5 (high)","rule":{"name":"SSH_BRUTE_FORCE","ruleset":"xdp-engine"},"source":{"ip":"203.0.113.5"},"threat":{"framework":"MITRE ATT&CK","technique":{"id":["T1110"]}},"user":{"name":"root"},"xdp_engine":{"action":"block","block_seconds":600,"severity":"high"}}
 ```
 
 | Field | Holds |
@@ -114,7 +114,7 @@ each web attack seen), which is a lot more.
 | `event.kind` | `alert` for alerts, `event` for the rest |
 | `event.action` | the rule (alerts), what was done (actions: `block`, `alert`, `detected`, `killed`, `skipped: REASON`, `mode_change`), or the event type (`ssh_failed`, `http_sqli`, ...) |
 | `event.severity` | 1 low, 2 medium, 3 high, 4 critical |
-| `event.type` | `denied` for a block or kill, otherwise `info` |
+| `event.type` | `denied` on the action record of a real block or kill, otherwise `info` (an alert alone blocks nothing: in detect mode, or for a never-block address, no `denied` line follows) |
 | `rule.name` | the rule |
 | `source.ip` | the attacker; for IPv6 the start of its `/64`, with the range in `source.address` |
 | `user.name`, `url.path`, `http.request.method` | when known |

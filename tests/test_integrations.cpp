@@ -383,7 +383,7 @@ TEST(JsonLogTest, AlertInEcs) {
     EXPECT_EQ(j["@timestamp"], "2026-12-20T10:00:00Z");
     EXPECT_EQ(j["event"]["kind"], "alert");
     EXPECT_EQ(j["event"]["category"][0], "intrusion_detection");
-    EXPECT_EQ(j["event"]["type"][0], "denied");
+    EXPECT_EQ(j["event"]["type"][0], "info");  // the block's action record says denied
     EXPECT_EQ(j["event"]["severity"], 3);
     EXPECT_EQ(j["event"]["dataset"], "xdp_engine.alert");
     EXPECT_EQ(j["rule"]["name"], "SSH_BRUTE_FORCE");
