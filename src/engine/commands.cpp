@@ -255,7 +255,8 @@ void CommandHandler::why(const std::string& addr, const Reply& out) {
             out("  On a blocklist: " + on + (lists_->blocking() ? ", blocked by the bouncers" : ", not blocked (detect mode)"));
         }
         if (auto db = lists_->providers()) {
-            if (auto p = db->lookup(addr)) out("  Provider: " + p->label());
+            const auto p = db->lookup(addr);
+            out("  Provider: " + (p ? p->label() : std::string("none known (not announced on the internet)")));
         }
     }
     if (auto hit = blocklist_.allowlist_overlap(addr)) out("  Allow-listed: yes, by " + *hit + " (never blocked)");

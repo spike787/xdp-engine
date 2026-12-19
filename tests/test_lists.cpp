@@ -200,6 +200,21 @@ TEST(AsnDbTest, LooksUpBothFamilies) {
     EXPECT_FALSE(db.lookup("1.0.2.1"));
 }
 
+TEST(AsnDbTest, IPv4WrittenTheIPv6Way) {
+    Scratch s;
+    AsnDb db;
+    std::string err;
+    ASSERT_TRUE(db.load(s.write("m.tsv", "::ffff:8.8.8.0\t::ffff:8.8.8.255\t15169\tUS\tGOOGLE\n"
+                                         "2001:4860::\t2001:4860:ffff:ffff:ffff:ffff:ffff:ffff\t15169\tUS\tGOOGLE\n"),
+                        err))
+        << err;
+    EXPECT_EQ(db.ranges4(), 1u);
+    EXPECT_EQ(db.ranges6(), 1u);
+    EXPECT_EQ(db.asn_of("8.8.8.8"), 15169u);
+    EXPECT_EQ(db.asn_of("::ffff:8.8.8.8"), 15169u);
+    EXPECT_EQ(db.asn_of("2001:4860:4860::8888"), 15169u);
+}
+
 TEST(AsnDbTest, ReadsGzipAndRefusesEmpty) {
     Scratch s;
     const std::string gz = s.dir + "/t.tsv.gz";

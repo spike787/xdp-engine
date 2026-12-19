@@ -186,6 +186,7 @@ public:
             o << (prov ? s.name.substr(10) + " (provider database)" : s.name) << ": ";
             if (prov) {
                 o << s.entries << " ranges";
+                if (auto db = providers()) o << " (" << db->ranges4() << " IPv4, " << db->ranges6() << " IPv6)";
             } else {
                 o << s.entries << " ranges " << (applied_mode_ ? "blocked" : "would be blocked (detect mode)");
                 std::vector<std::string> out;

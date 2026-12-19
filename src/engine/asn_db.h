@@ -104,6 +104,8 @@ public:
     }
 
     std::size_t ranges() const { return v4_.size() + v6_.size(); }
+    std::size_t ranges4() const { return v4_.size(); }
+    std::size_t ranges6() const { return v6_.size(); }
     std::size_t providers() const { return names_.size(); }
     std::size_t bad_lines() const { return bad_; }
 
@@ -148,18 +150,34 @@ private:
             if (e < s) return false;
             v4_.push_back({s, e, static_cast<std::uint32_t>(asn)});
         } else if (inet_pton(AF_INET6, field[0], &s6) == 1 && inet_pton(AF_INET6, field[1], &e6) == 1) {
+            // IPv4 written the IPv6 way (::ffff:1.2.3.0) is IPv4.
+            if (IN6_IS_ADDR_V4MAPPED(&s6) && IN6_IS_ADDR_V4MAPPED(&e6)) {
+                std::uint32_t s = 0, e = 0;
+                std::memcpy(&s, s6.s6_addr + 12, 4);
+                std::memcpy(&e, e6.s6_addr + 12, 4);
+                s = ntohl(s);
+                e = ntohl(e);
+                if (e < s) return false;
+                v4_.push_back({s, e, static_cast<std::uint32_t>(asn)});
+                name(asn, field, nf);
+                return true;
+            }
             const U128 s = to128(s6), e = to128(e6);
             if (e < s) return false;
             v6_.push_back({s, e, static_cast<std::uint32_t>(asn)});
         } else {
             return false;
         }
+        name(asn, field, nf);
+        return true;
+    }
+
+    void name(unsigned long asn, char* const* field, int nf) {
         auto& nm = names_[static_cast<std::uint32_t>(asn)];
         if (nm.first.empty() && nf >= 5) {
             nm.first = std::string(field[4]).substr(0, 60);
             nm.second = std::string(field[3]).substr(0, 8);
         }
-        return true;
     }
 
     std::vector<R4> v4_;
