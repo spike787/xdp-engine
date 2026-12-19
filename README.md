@@ -36,6 +36,7 @@ program on every LTS kernel from 5.15 to 6.18 and on 7.0. (Ubuntu packages and m
 | nginx access log (and, with the inline check, cookies, headers and bodies) | SQL injection, XSS, path traversal, command injection, template injection, XXE, NoSQL injection, PHP code, serialized objects, open redirects, CRLF and request smuggling, Log4Shell, Shellshock, cloud-metadata SSRF, secret-file grabs, known-exploit paths, scanners, recon, floods | blocks (scored, so search-box text doesn't) |
 | DNS query log | tunnelling, fast and slow | alerts |
 | XDP (packets) | port scans, ping sweeps, SYN and UDP floods | alerts (a packet's source can be forged) |
+| [Rule packs](docs/packs.md), off until turned on | Caddy, Traefik, Apache; WordPress; Postfix, Dovecot; Nextcloud, Gitea, Vaultwarden, Jellyfin; MySQL, PostgreSQL; sudo and su | blocks guessing and probing (sudo: alerts) |
 | All of the above | one risk score per address; an address two services caught (SSH and web, say) | blocks for a day |
 
 Blocks are enforced in the network driver (XDP) or with nftables, for
@@ -188,6 +189,8 @@ can also run on another host. More: [architecture](docs/ARCHITECTURE.md),
 - [engine-cli](docs/engine-cli.md): every command
 - [Running by hand](docs/running.md): the three programs, the dashboard, engine options
 - [Detection](docs/detection.md): parsers, rules, scores, replay and fuzzing
+- [Rule packs](docs/packs.md): more services, and writing your own
+- [Tuning](docs/tuning.md): turning rules off, simulating them, ignoring some events
 - [Enforcement](docs/enforcement.md): bouncer-xdp, bouncer-nft, privileges, services
 - [Local API](docs/local-api.md): decisions, evidence export, Prometheus metrics
 - [Installing](docs/install.md): packages, `xdp-engine setup`, checking a download, building packages

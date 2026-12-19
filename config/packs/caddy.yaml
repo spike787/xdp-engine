@@ -1,0 +1,29 @@
+# Caddy's access log (JSON) through the same web checks as nginx's.
+name: caddy
+description: >-
+  Caddy web server: its access log gets every web check nginx's does (SQL
+  injection, XSS, traversal, scanners, ...). Caddy only writes one when a
+  site says `log { output file /var/log/caddy/access.log }`.
+service: web
+reads: web
+logs: [/var/log/caddy/access.log, /var/log/caddy/*.log]
+installed: [/usr/bin/caddy, /etc/caddy/Caddyfile]
+parser:
+  name: caddy-access
+  source: http_log
+  format: json
+  timestamp: {field: ts, format: unix}
+  patterns:
+    - name: access
+      match: logger
+      pattern: '^http\.log\.access'
+      fields:
+        # client_ip is the client behind a proxy Caddy trusts
+        # (trusted_proxies), else the same as remote_ip
+        - {name: ip, path: [request.client_ip, request.remote_ip]}
+        - {name: ts, path: ts}
+        - {name: method, path: request.method}
+        - {name: target, path: request.uri}
+        - {name: status, path: status}
+        - {name: user_agent, path: request.headers.User-Agent.0}
+        - {name: referer, path: request.headers.Referer.0}

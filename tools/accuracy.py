@@ -26,6 +26,8 @@ Public data, downloaded into DIR on the first run (default
   - sshd log lines: fail2ban's test file for its sshd filter (GPL-2.0, only
     read here), 159 lines from many sshd versions, each marked with whether
     fail2ban counts it against an address and which one.
+  - Rule packs: CrowdSec hub's test logs (MIT) for the same services, real
+    lines from many versions, through each pack's parser and rules.
 
 Everything runs through build/replay-cli with config/rules.yaml, exactly as
 the engine would read those logs. Needs git and network access on the first
@@ -33,6 +35,7 @@ run, no root.
 """
 import argparse
 import collections
+import glob
 import json
 import os
 import re
@@ -235,6 +238,57 @@ def real_ssh(data):
     }
 
 
+# Each pack and the CrowdSec hub test folders (.tests/NAME) with its
+# service's logs. The brute-force ones should raise the pack's rule.
+PACK_FIXTURES = {
+    "caddy": ["caddy-logs"],
+    "traefik": ["traefik_clf", "traefik_json"],
+    "apache": ["apache2-logs"],
+    "wordpress": ["http-bf-wordpress-bf", "http-wordpress-scan", "http-wordpress_user-enum"],
+    "postfix": ["postfix-logs", "postfix-sasl-bf", "postfix-relay", "postfix-non-smtp", "postfix-spam"],
+    "dovecot": ["dovecot-logs", "dovecot-slow-bf", "dovecot-time-based-bf", "dovecot-spam"],
+    "nextcloud": ["nextcloud-logs", "nextcloud-bf"],
+    "gitea": ["gitea-logs", "gitea-bf"],
+    "vaultwarden": ["vaultwarden-logs", "vaultwarden-bf"],
+    "jellyfin": ["jellyfin-logs", "jellyfin-bf", "jellyfin-syslog-logs", "jellyfin-syslog-bf"],
+    "mysql": ["mysql-logs", "mysql-bf", "mariadb-logs", "mariadb-bf"],
+    "sudo": ["pam-logs"],
+}
+HUB = "https://github.com/crowdsecurity/hub.git"
+
+
+def pack_fixtures(data, review):
+    """Every pack's parser and rules over CrowdSec's test logs."""
+    hub = os.path.join(data, "crowdsec-hub")
+    if not os.path.isdir(os.path.join(hub, ".tests")):
+        print(f"downloading {HUB} (test logs only) ...", file=sys.stderr)
+        subprocess.run(["git", "clone", "-q", "--depth", "1", "--filter=blob:none", "--sparse", HUB, hub], check=True)
+        dirs = [".tests/" + d for ds in PACK_FIXTURES.values() for d in ds]
+        subprocess.run(["git", "-C", hub, "sparse-checkout", "set", *dirs], check=True)
+    rows = []
+    with open(review, "a", encoding="utf-8") as out:
+        out.write("\n## Rule packs: lines not read\n")
+        for pack, dirs in PACK_FIXTURES.items():
+            for d in dirs:
+                logs = sorted(glob.glob(os.path.join(hub, ".tests", d, "*.log")))
+                if not logs:
+                    continue
+                cmd = [REPLAY, "--rules", RULES, "--pack", pack, "--log", logs[0], "--format", "json", "--events"]
+                if pack == "wordpress":
+                    cmd += ["--parser", NGINX]
+                r = json.loads(subprocess.run(cmd, capture_output=True, text=True, check=True).stdout)
+                read = {e["line"] for e in r["events"]}
+                with open(logs[0], encoding="utf-8", errors="replace") as f:
+                    lines = f.read().split("\n")
+                missed = [l for i, l in enumerate(lines, 1) if l.strip() and i not in read]
+                out.write(f"\n### {pack}: {d}\n\n")
+                for l in missed:
+                    out.write(f"- `{l[:200]}`\n")
+                alerts = sorted({a["rule"] for a in r["alerts"]})
+                rows.append((pack, d, len([l for l in lines if l.strip()]), len(read), alerts))
+    return rows
+
+
 def counted(e):
     """An event that counts against its address in a blocking SSH rule."""
     if e["type"] == "ssh_failed":
@@ -338,6 +392,13 @@ def main():
     print(f"- We count, fail2ban doesn't: {len(f['only_ours'])}")
     print(f"- Both count, against a different address: {len(f['other_address'])}")
     print(f"Every difference: {a.review}")
+
+    print("\n## Rule packs (CrowdSec hub test logs)\n")
+    print("| Pack | Test log | Lines | Read | Alerts |")
+    print("|---|---|---|---|---|")
+    for pack, d, n, read, alerts in pack_fixtures(a.data, a.review):
+        print(f"| {pack} | {d} | {n} | {read} | {', '.join(alerts) or '-'} |")
+    print(f"Lines not read, each: {a.review}")
 
 
 if __name__ == "__main__":

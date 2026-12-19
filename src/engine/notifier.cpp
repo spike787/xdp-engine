@@ -48,7 +48,7 @@ std::string webhook_payload(const Alert& alert) {
     const std::string action = alert.action == "block"
                                    ? "block for " + std::to_string(alert.block_seconds) + " seconds"
                                    : "alert only";
-    const std::string text = "Intrusion alert: " + alert.rule + " from " + alert.src_ip +
+    const std::string text = "Intrusion alert: " + alert.rule + " " + alert.who() +
                              " (severity " + alert.severity + "). Action: " + action + ".";
     // "text" is what Slack/Mattermost show; the rest is for other receivers.
     return nlohmann::json{{"text", text},

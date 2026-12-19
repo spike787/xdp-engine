@@ -1,0 +1,76 @@
+# WordPress, on whichever web server serves it: rules on the requests the
+# web log already shows (nginx's, or the caddy, apache or traefik pack's).
+name: wordpress
+description: >-
+  WordPress: password guessing on wp-login.php and through xmlrpc.php, user
+  name discovery (?author=N, the users API), and plugin and theme scans.
+  Reads no log of its own: turn on the web server's too.
+service: web
+reads: none
+installed: [/var/www/html/wp-login.php, /var/www/wordpress/wp-login.php, /usr/share/wordpress/wp-login.php]
+rules:
+  # A failed login answers 200 (the form again); a good one redirects.
+  - name: WP_LOGIN_GUESSING
+    type: threshold
+    match_type: http_request
+    method: POST
+    path: '^/wp-login\.php$'
+    status: [200]
+    threshold: 8
+    window_seconds: 600
+    cooldown_seconds: 600
+    severity: high
+    mitre: T1110
+    action: block
+    block_seconds: 3600
+  # One request can try hundreds of passwords (system.multicall). The
+  # WordPress apps and Jetpack use it too, far less often than this.
+  - name: WP_XMLRPC_ABUSE
+    type: threshold
+    match_type: http_request
+    method: POST
+    path: '^/xmlrpc\.php$'
+    threshold: 20
+    window_seconds: 600
+    cooldown_seconds: 600
+    severity: medium
+    mitre: T1110
+    action: block
+    block_seconds: 3600
+  # ?author=1, ?author=2, ... redirects to each user's page, naming them.
+  - name: WP_AUTHOR_SCAN
+    type: threshold
+    match_type: http_request
+    query: '(^|&)author=[0-9]'
+    threshold: 3
+    window_seconds: 600
+    cooldown_seconds: 600
+    severity: medium
+    mitre: T1087
+    action: block
+    block_seconds: 3600
+  - name: WP_USERS_API
+    type: threshold
+    match_type: http_request
+    path: '^/wp-json/wp/v2/users'
+    threshold: 3
+    window_seconds: 600
+    cooldown_seconds: 600
+    severity: medium
+    mitre: T1087
+    action: block
+    block_seconds: 3600
+  # WPScan and the like ask for hundreds of plugin and theme files.
+  - name: WP_PLUGIN_SCAN
+    type: threshold
+    match_type: http_request
+    path: '^/wp-content/(plugins|themes)/'
+    status: [404]
+    distinct: target
+    threshold: 10
+    window_seconds: 600
+    cooldown_seconds: 600
+    severity: medium
+    mitre: T1595.002
+    action: block
+    block_seconds: 3600

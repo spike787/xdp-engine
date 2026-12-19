@@ -1,0 +1,96 @@
+# Postfix: password guessing over SMTP AUTH, open-relay probing, and things
+# only spam bots and scanners do. The address is Postfix's own "name[IP]",
+# before anything the client sent.
+name: postfix
+description: >-
+  Postfix mail server: password guessing over SMTP AUTH, probing for an open
+  relay, and what only bots do (talking before the greeting, pipelining too
+  early, sending HTTP to the mail port).
+service: mail
+reads: log
+logs: [/var/log/mail.log, /var/log/maillog, journald]
+journal: {programs: [smtpd, postscreen], users: [postfix]}
+installed: [/usr/sbin/postfix, /etc/postfix/main.cf]
+parser:
+  name: postfix
+  source: mail_log
+  severity: 3
+  patterns:
+    # "SASL LOGIN authentication failed: UGFzc3dvcmQ6" and the like; not a
+    # failure of Postfix's own (", Connection lost to authentication server")
+    - name: auth_failed
+      emit_type: mail_smtp_auth_failed
+      pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+\S*smtpd\[\d+\]: warning: [^\[\s]*\[([0-9A-Fa-f.:]+)\]: SASL [A-Za-z0-9-]+ authentication failed: (?:authentication failure|\(reason unavailable\)|[A-Za-z0-9+/=]+)(?:, sasl_username=(\S*))?\s*$'
+      fields:
+        - {name: ts, group: 1}
+        - {name: ip, group: 2}
+        - {name: user, group: 3}
+    - name: login
+      emit_type: mail_smtp_login
+      severity: 1
+      pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+\S*smtpd\[\d+\]: [0-9A-Za-z]+: client=[^\[\s]*\[([0-9A-Fa-f.:]+)\](?::\d+)?, sasl_method=\S+, sasl_username=(\S+)'
+      fields:
+        - {name: ts, group: 1}
+        - {name: ip, group: 2}
+        - {name: user, group: 3}
+    - name: relay_denied
+      emit_type: mail_smtp_relay_denied
+      pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+\S*smtpd\[\d+\]: NOQUEUE: reject: RCPT from [^\[\s]*\[([0-9A-Fa-f.:]+)\](?::\d+)?: \d{3} [\d.]+ <[^>]*>: Relay access denied'
+      fields:
+        - {name: ts, group: 1}
+        - {name: ip, group: 2}
+    - name: not_smtp
+      emit_type: mail_smtp_probe
+      detail: not SMTP (an HTTP or other request)
+      pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+\S*smtpd\[\d+\]: warning: non-SMTP command from [^\[\s]*\[([0-9A-Fa-f.:]+)\]'
+      fields:
+        - {name: ts, group: 1}
+        - {name: ip, group: 2}
+    - name: pregreet
+      emit_type: mail_smtp_probe
+      detail: talked before the greeting
+      pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+\S*postscreen\[\d+\]: PREGREET \d+ after [\d.]+ from \[([0-9A-Fa-f.:]+)\]:\d+'
+      fields:
+        - {name: ts, group: 1}
+        - {name: ip, group: 2}
+    - name: pipelining
+      emit_type: mail_smtp_probe
+      detail: sent commands before it was allowed to
+      pattern: '^(\d{4}-\d{2}-\d{2}T\S+|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+\S*smtpd\[\d+\]: improper command pipelining after \S+ from [^\[\s]*\[([0-9A-Fa-f.:]+)\]'
+      fields:
+        - {name: ts, group: 1}
+        - {name: ip, group: 2}
+rules:
+  - name: POSTFIX_AUTH_GUESSING
+    type: threshold
+    match_type: mail_smtp_auth_failed
+    threshold: 5
+    window_seconds: 600
+    reset_on: [mail_smtp_login]
+    cooldown_seconds: 600
+    severity: high
+    mitre: T1110
+    action: block
+    block_seconds: 3600
+  # A mail client that forgot to log in gets this too: five within an
+  # hour, and a login from the address starts the count again.
+  - name: POSTFIX_RELAY_PROBE
+    type: threshold
+    match_type: mail_smtp_relay_denied
+    threshold: 5
+    window_seconds: 3600
+    reset_on: [mail_smtp_login]
+    cooldown_seconds: 600
+    severity: medium
+    action: block
+    block_seconds: 3600
+  - name: POSTFIX_PROBE
+    type: threshold
+    match_type: mail_smtp_probe
+    threshold: 2
+    window_seconds: 600
+    cooldown_seconds: 600
+    severity: medium
+    mitre: T1595
+    action: block
+    block_seconds: 3600

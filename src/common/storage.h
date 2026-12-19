@@ -2,6 +2,7 @@
 #ifndef STORAGE_H
 #define STORAGE_H
 
+#include <map>
 #include <string>
 #include <vector>
 #include <sqlite3.h>
@@ -77,6 +78,7 @@ struct RiskRow {
     double score = 0;          // as of updated_ms; it halves every week
     int64_t updated_ms = 0;
     int64_t ssh_ms = 0, web_ms = 0, dns_ms = 0, net_ms = 0;  // last alert per service
+    int64_t mail_ms = 0, app_ms = 0, db_ms = 0;               // (rule packs)
     int64_t cross_ms = 0;      // last risk_cross_service event
     int alerts = 0;
     std::string last_rule;
@@ -89,7 +91,7 @@ struct ExportPage {
 
 class Storage {
 public:
-    static constexpr int kSchemaVersion = 5;
+    static constexpr int kSchemaVersion = 6;
     static constexpr std::size_t kDefaultQueueLimit = 100000;
 
     // Opens (creating if needed) and brings the schema up to date. Events
@@ -117,6 +119,8 @@ public:
     // `limit`; and one row written (insert or replace).
     std::vector<RiskRow> load_risk(int64_t since_ms, std::size_t limit);
     void save_risk(const RiskRow& r);
+    // Alerts per rule since `since_ms` (engine-cli rules).
+    std::map<std::string, int> alert_counts(int64_t since_ms);
     void insert_alert(const Alert& a);
     void insert_action(const ActionRecord& act);
 

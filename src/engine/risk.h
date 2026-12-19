@@ -6,7 +6,8 @@
 // severity (low 5, medium 10, high 25, critical 50); the score halves every
 // week, so an address that attacked a month ago counts for little.
 //
-// It also remembers when each service (SSH, web, DNS, network) last raised
+// It also remembers when each service (SSH, web, DNS, network; with rule
+// packs mail, web applications' own logs, databases) last raised
 // an alert for the address. An address caught by two or more services
 // within two weeks is going after the host, not after one thing on it:
 // add() then returns a risk_cross_service event (at most once a day per
@@ -64,6 +65,9 @@ public:
         if (recent(r.web_ms)) out.push_back("web");
         if (recent(r.dns_ms)) out.push_back("dns");
         if (recent(r.net_ms)) out.push_back("network");
+        if (recent(r.mail_ms)) out.push_back("mail");
+        if (recent(r.app_ms)) out.push_back("app");
+        if (recent(r.db_ms)) out.push_back("db");
         return out;
     }
 
@@ -98,6 +102,9 @@ public:
             if (a.service == "ssh") r.ssh_ms = now_ms;
             else if (a.service == "web") r.web_ms = now_ms;
             else if (a.service == "dns") r.dns_ms = now_ms;
+            else if (a.service == "mail") r.mail_ms = now_ms;
+            else if (a.service == "app") r.app_ms = now_ms;
+            else if (a.service == "db") r.db_ms = now_ms;
             else r.net_ms = now_ms;
             const auto svc = services(r, now_ms);
             if (svc.size() >= 2 && now_ms - r.cross_ms >= kCrossEvery) {

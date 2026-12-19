@@ -15,6 +15,8 @@
 //     quiet:                      # each case must not
 //       - ...
 //
+// A block may name a rule pack (`pack: postfix`, config/packs/): its rules
+// join rules.yaml's and its parser reads the lines.
 // A case may instead list `lines`, and/or `events` the kernel side would
 // send (type, ip, detail, target, count), which come first. Times: lines
 // and events are `step` seconds apart (default 1), from `start` seconds
@@ -37,6 +39,7 @@
 #include "http_classifier.h"
 #include "log_parser.h"
 #include "replay_core.h"
+#include "packs.h"
 #include "rule_engine.h"
 
 namespace {
@@ -44,7 +47,7 @@ namespace {
 constexpr std::int64_t kBaseMs = 1797501600000;  // 2026-12-17T10:00:00Z
 
 struct Case {
-    std::string file, rule, parser, name, ip;
+    std::string file, rule, parser, pack, name, ip;
     bool fires = true;
     YAML::Node node;
 };
@@ -66,6 +69,7 @@ std::string fill(std::string s, int i, std::int64_t ms) {
         {"{iso}", format_time(ms, "%Y-%m-%dT%H:%M:%S") + "." + std::to_string(1000 + ms % 1000).substr(1) + "Z"},
         {"{syslog}", format_time(ms, "%b %e %H:%M:%S")},
         {"{nginx}", format_time(ms, "%d/%b/%Y:%H:%M:%S +0000")},
+        {"{unix}", std::to_string(ms / 1000) + "." + std::to_string(1000 + ms % 1000).substr(1)},
     };
     for (const auto& [k, v] : vars) {
         for (std::size_t p = s.find(k); p != std::string::npos; p = s.find(k, p + v.size())) s.replace(p, k.size(), v);
@@ -102,6 +106,7 @@ std::vector<Case> load_cases() {
                     k.rule = block["rule"].as<std::string>();
                     k.parser = c["parser"] ? c["parser"].as<std::string>()
                                            : (block["parser"] ? block["parser"].as<std::string>() : "");
+                    k.pack = block["pack"] ? block["pack"].as<std::string>() : "";
                     k.name = c["name"].as<std::string>();
                     k.ip = c["ip"] ? c["ip"].as<std::string>() : "any";
                     k.fires = std::string(kind) == "fires";
@@ -114,9 +119,32 @@ std::vector<Case> load_cases() {
     return out;
 }
 
+const std::map<std::string, packs::Pack>& all_packs() {
+    static const auto all = [] {
+        std::vector<std::string> problems;
+        auto a = packs::available(&problems);
+        for (const auto& p : problems) ADD_FAILURE() << p;
+        return a;
+    }();
+    return all;
+}
+
+std::vector<RuleEngine::RuleSource> sources_for(const std::string& pack) {
+    if (pack.empty()) return {};
+    auto it = all_packs().find(pack);
+    if (it == all_packs().end()) {
+        ADD_FAILURE() << "no rule pack " << pack;
+        return {};
+    }
+    return packs::rule_sources({it->second});
+}
+
 // The alerts a case raises.
 std::vector<Alert> run(const Case& c) {
-    RuleEngine engine("config/rules.yaml");
+    RuleEngine engine("config/rules.yaml", 0, sources_for(c.pack));
+    const packs::Pack* pk = nullptr;
+    if (!c.pack.empty() && all_packs().count(c.pack)) pk = &all_packs().at(c.pack);
+    const bool local = pk && pk->service == "local";
     const YAML::Node& n = c.node;
     const double step = n["step"] ? n["step"].as<double>() : 1.0;
     const double start = n["start"] ? n["start"].as<double>() : 0.0;
@@ -149,17 +177,21 @@ std::vector<Alert> run(const Case& c) {
     const int reps = n["repeat"] ? n["repeat"].as<int>() : (n["line"] ? 1 : 0);
     for (int r = 0; r < reps; r++) add(n["line"].as<std::string>());
     if (!lines.empty()) {
-        LogParser parser("config/parsers/s01-parse/" + c.parser + ".yaml");
+        // The block's parser, else the pack's (nginx's for a web pack without one).
+        const LogParser parser =
+            !c.parser.empty()           ? LogParser("config/parsers/s01-parse/" + c.parser + ".yaml")
+            : (pk && pk->parser)        ? LogParser(pk->parser, pk->file)
+                                        : LogParser("config/parsers/s01-parse/nginx-access.yaml");
         HttpClassifier classifier(engine);
-        ReplayResult r =
-            replay_lines(lines, parser, parser.emit_type().empty() ? &classifier : nullptr, engine, /*keep_events=*/true);
+        ReplayResult r = replay_lines(lines, parser, parser.emit_type().empty() ? &classifier : nullptr, engine,
+                                      /*keep_events=*/true, local);
         EXPECT_EQ(r.lines_matched, static_cast<int>(lines.size()))
             << c.file << ": " << c.rule << " / " << c.name << ": a sample line matched no parser pattern";
         // Every line must become an event with an address, or a quiet case
         // could pass only because its lines were thrown away.
         std::set<int> seen;
         for (const auto& [line, e] : r.events) {
-            if (!e.src_ip.empty()) seen.insert(line);
+            if (!e.src_ip.empty() || (local && !e.user.empty())) seen.insert(line);
         }
         for (int i = 1; i <= static_cast<int>(lines.size()); i++) {
             EXPECT_TRUE(seen.count(i)) << c.file << ": " << c.rule << " / " << c.name << ": line " << i
@@ -193,7 +225,9 @@ TEST(RuleSamples, EveryCaseBehaves) {
 TEST(RuleSamples, EveryRuleHasBoth) {
     std::map<std::string, std::pair<int, int>> have;
     for (const auto& c : load_cases()) (c.fires ? have[c.rule].first : have[c.rule].second)++;
-    RuleEngine engine("config/rules.yaml");
+    std::vector<packs::Pack> every;
+    for (const auto& [_, p] : all_packs()) every.push_back(p);
+    RuleEngine engine("config/rules.yaml", 0, packs::rule_sources(every));
     for (const auto& r : engine.get_rules()) {
         EXPECT_GE(have[r.name].first, 1) << r.name << " has no sample it must fire on (tests/rules/)";
         EXPECT_GE(have[r.name].second, 1) << r.name << " has no near-miss it must stay quiet on (tests/rules/)";

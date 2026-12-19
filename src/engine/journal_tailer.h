@@ -53,12 +53,19 @@ class JournalTailer {
 public:
     using LineCallback = std::function<void(const std::string&)>;
 
+    // `uids`: the accounts allowed to write those programs' entries (root
+    // for sshd; a rule pack's service runs as its own, such as postfix).
+    // `name` names the cursor file and the log messages ("sshd", "postfix").
     JournalTailer(LineCallback cb, std::string state_dir = "",
                   std::vector<std::string> programs = {"sshd", "sshd-session"},
-                  std::string journalctl = "journalctl")
+                  std::string journalctl = "journalctl", std::vector<std::string> uids = {"0"},
+                  std::string name = "sshd")
         : cb_(std::move(cb)), state_dir_(std::move(state_dir)),
-          programs_(std::move(programs)), journalctl_(std::move(journalctl)) {
-        if (!state_dir_.empty()) state_file_ = state_dir_ + "/journal_cursor.state";
+          programs_(std::move(programs)), journalctl_(std::move(journalctl)), uids_(std::move(uids)),
+          name_(std::move(name)) {
+        if (!state_dir_.empty()) {
+            state_file_ = state_dir_ + (name_ == "sshd" ? "/journal_cursor.state" : "/journal_" + name_ + ".state");
+        }
     }
 
     ~JournalTailer() { stop_child(); }
@@ -67,12 +74,14 @@ public:
     // Returns false for entries that can't be used, and for any not written
     // by a root process named in `programs` (journald's own _COMM and _UID).
     static bool entry_to_line(const std::string& json_line, std::string& line, std::string& cursor,
-                              const std::vector<std::string>& programs = {"sshd", "sshd-session"}) {
+                              const std::vector<std::string>& programs = {"sshd", "sshd-session"},
+                              const std::vector<std::string>& uids = {"0"}) {
         auto j = nlohmann::json::parse(json_line, nullptr, false);
         if (j.is_discarded() || !j.is_object()) return false;
         if (j.contains("__CURSOR") && j["__CURSOR"].is_string()) cursor = j["__CURSOR"].get<std::string>();
         std::string comm, uid;
-        if (!field_string(j, "_COMM", comm) || !field_string(j, "_UID", uid) || uid != "0") return false;
+        if (!field_string(j, "_COMM", comm) || !field_string(j, "_UID", uid)) return false;
+        if (std::find(uids.begin(), uids.end(), uid) == uids.end()) return false;
         if (std::find(programs.begin(), programs.end(), comm) == programs.end()) return false;
         std::string msg;
         if (!field_string(j, "MESSAGE", msg)) return false;
@@ -171,7 +180,7 @@ private:
         else args.push_back("--lines=0");
         // Matches on one field are ORed, on different fields ANDed.
         for (const auto& p : programs_) args.push_back("_COMM=" + p);
-        args.push_back("_UID=0");
+        for (const auto& u : uids_) args.push_back("_UID=" + u);
 
         int fds[2];
         if (::pipe2(fds, O_CLOEXEC) != 0) return false;
@@ -194,7 +203,7 @@ private:
         child_ = pid;
         pipe_ = fds[0];
         if (!announced_) {
-            xlog::info("JOURNAL", std::string("reading sshd entries from journald") +
+            xlog::info("JOURNAL", "reading " + name_ + " entries from journald" +
                                       (cursor_.empty() ? " (from now)" : " (resuming after saved cursor)"));
             announced_ = true;
         }
@@ -223,7 +232,7 @@ private:
             std::size_t start = 0, nl;
             while ((nl = buf.find('\n', start)) != std::string::npos) {
                 std::string line, cur;
-                if (entry_to_line(buf.substr(start, nl - start), line, cur, programs_)) {
+                if (entry_to_line(buf.substr(start, nl - start), line, cur, programs_, uids_)) {
                     cb_(line);
                 }
                 if (!cur.empty()) cursor_ = cur;
@@ -258,6 +267,8 @@ private:
     std::string state_file_;
     std::vector<std::string> programs_;
     std::string journalctl_;
+    std::vector<std::string> uids_;
+    std::string name_;
     std::string cursor_;
     std::string saved_cursor_;
     std::chrono::steady_clock::time_point last_save_{};

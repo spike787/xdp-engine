@@ -1,0 +1,36 @@
+# MySQL and MariaDB: "Access denied for user 'USER'@'HOST' (using password:
+# YES)". The line ends there, so the last 'HOST' is the server's. MySQL 8
+# writes these only with log_error_verbosity = 3; MariaDB with
+# log_warnings >= 2 (its default). A host name instead of an address
+# (skip_name_resolve off) isn't counted.
+name: mysql
+description: >-
+  MySQL and MariaDB: password guessing on the database. An application of
+  yours with a wrong password trips it too: allow its address.
+service: db
+reads: log
+logs: [/var/log/mysql/error.log, /var/log/mysqld.log, /var/log/mariadb/mariadb.log, /var/log/mysql/mariadb.log, journald]
+journal: {programs: [mariadbd, mysqld], users: [mysql]}
+installed: [/usr/sbin/mysqld, /usr/sbin/mariadbd, /usr/bin/mysqld_safe]
+parser:
+  name: mysql
+  source: db_log
+  severity: 3
+  patterns:
+    - name: auth_failed
+      emit_type: db_mysql_auth_failed
+      pattern: 'Access denied for user ''(.*)''@''([0-9A-Fa-f.:]+)'' \(using password: (?:YES|NO)\)\s*$'
+      fields:
+        - {name: user, group: 1}
+        - {name: ip, group: 2}
+rules:
+  - name: MYSQL_LOGIN_GUESSING
+    type: threshold
+    match_type: db_mysql_auth_failed
+    threshold: 5
+    window_seconds: 600
+    cooldown_seconds: 600
+    severity: high
+    mitre: T1110
+    action: block
+    block_seconds: 3600

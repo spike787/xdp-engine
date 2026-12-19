@@ -9,7 +9,10 @@
 #include <deque>
 #include <atomic>
 #include <mutex>
+#include <memory>
 #include <unordered_map>
+
+#include <re2/re2.h>
 #include <unordered_set>
 #include <yaml-cpp/yaml.h>
 #include <nlohmann/json.hpp>
@@ -25,6 +28,9 @@ struct Alert {
     std::string ts_iso;
     int64_t ts_ms = 0;  // event time of the event that fired the rule (Unix ms)
     std::string label;  // from known_ips.txt or blocklist.txt (the enrich step), or "unknown"
+    // The account a rule counted per user is about (group_by user); empty
+    // otherwise.
+    std::string user;
     bool requires_approval = false;
     // Most automatic blocks this rule may cause per minute (rules.yaml
     // max_blocks_per_minute); past it, blocks are skipped and recorded so.
@@ -40,6 +46,13 @@ struct Alert {
     // rules on the risk score itself): for the risk score across services.
     std::string service;
     
+    // "from 203.0.113.9", "by local user eve", or "from many sources".
+    std::string who() const {
+        if (!src_ip.empty()) return "from " + src_ip;
+        if (!user.empty()) return "by user " + user;
+        return "from many sources";
+    }
+
     nlohmann::json to_json() const {
         return nlohmann::json{
             {"rule", rule},
@@ -91,6 +104,12 @@ struct RuleDef {
     bool alert_each = false;
     std::string detail_contains;
     std::vector<int> status;
+    //   method / path / query   web requests only: the method is one of
+    //              these; the decoded path, the raw query match these RE2
+    //              patterns (case-insensitive, anywhere unless anchored)
+    std::vector<std::string> methods;
+    std::string path_regex, query_regex;
+    std::shared_ptr<const RE2> path_re, query_re;
     int64_t cooldown_ms = 0;
     //   reset_on   event types that clear this key's count (a successful
     //              login ends a run of a user's typos)
@@ -123,10 +142,13 @@ struct RuleDef {
     // ssh, web, dns or network, from the event types it consumes; empty for
     // rules on the risk score itself (risk_*).
     std::string service;
+    // The file it was read from (rules.yaml or a rule pack).
+    std::string origin;
 };
 
 // The service an event type comes from: ssh_* ssh, http_* web, dns_* dns,
-// risk_* none (""), anything else (kernel events) network.
+// mail_* mail, app_* app, db_* db; risk_* and local_* none (""); anything
+// else (kernel events) network.
 std::string service_of_event_type(const std::string& type);
 
 // Event types produced from a single packet with no handshake, so the
@@ -144,6 +166,8 @@ bool in_domains(const std::string& name, const std::vector<std::string>& domains
 // A request path for an image, script, stylesheet, font or media file.
 bool is_static_asset_path(const std::string& path);
 
+struct Tuning;
+
 class RuleEngine {
 public:
     // Upper bound on sources tracked per rule (threshold windows or
@@ -152,7 +176,15 @@ public:
     // stays bounded even under a flood of spoofed addresses.
     static constexpr std::size_t kDefaultMaxTrackedPerRule = 200000;
 
-    RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per_rule = kDefaultMaxTrackedPerRule);
+    // More rules from elsewhere (a rule pack): where they come from (for
+    // messages), the list, and the event types their parser makes.
+    struct RuleSource {
+        std::string origin;
+        YAML::Node rules;
+        std::vector<std::string> event_types;
+    };
+    RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per_rule = kDefaultMaxTrackedPerRule,
+               const std::vector<RuleSource>& more = {});
     std::vector<Alert> process(const Event& e);
 
     // Rules see an IPv6 source as its /N (default 64; 128 = each address on
@@ -176,6 +208,10 @@ public:
     std::vector<std::string> warm_types() const;
     int64_t warm_window_ms() const;
     static bool warmable(const RuleDef& r);
+
+    // engine-cli's changes to the rules (tuning.h); null: none.
+    void set_tuning(std::shared_ptr<const Tuning> tuning);
+    std::shared_ptr<const Tuning> tuning() const;
 
     // Takes the rules of `fresh` (a newly loaded rules.yaml). A rule that
     // keeps its name and what it counts (type, match_type, group_by,
@@ -224,6 +260,7 @@ private:
     std::unordered_map<std::string, std::unordered_map<std::string, SeqState>> seq_states_;
 
     bool warming_ = false;         // inside warm_up(): only warmable rules run
+    std::shared_ptr<const Tuning> tuning_;
     int64_t watermark_ms_ = 0;     // latest event time seen
     int64_t last_sweep_ms_ = 0;
     uint64_t since_sweep_ = 0;
@@ -239,7 +276,7 @@ private:
     // and XDP ring-buffer-poller threads (see event_sink.cpp); one
     // mutex guards all mutable state. rules_ is only written in the
     // constructor, before any of those threads start.
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
 };
 
 #endif // RULE_ENGINE_H

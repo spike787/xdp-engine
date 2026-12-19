@@ -1,0 +1,52 @@
+# PostgreSQL. A failed password names no address unless log_line_prefix
+# has one: this pack reads it right after the process id, as with
+#   log_line_prefix = '%m [%p] %h %q%u@%d '
+# (anything that comes later, such as the user, is the client's choice).
+# "no pg_hba.conf entry for host" names the address itself.
+name: postgresql
+description: >-
+  PostgreSQL: password guessing (needs %h right after [%p] in
+  log_line_prefix), and connections from addresses pg_hba.conf doesn't
+  allow.
+service: db
+reads: log
+logs: [/var/log/postgresql/postgresql-*-main.log, /var/lib/pgsql/data/log/postgresql-*.log, /var/lib/pgsql/*/data/log/postgresql-*.log]
+installed: [/usr/lib/postgresql, /usr/bin/postgres, /usr/bin/postmaster]
+parser:
+  name: postgresql
+  source: db_log
+  severity: 3
+  patterns:
+    - name: auth_failed
+      emit_type: db_postgres_auth_failed
+      pattern: '^\d{4}-\d{2}-\d{2} [\d:.]+(?: [A-Za-z0-9+:-]+)? \[\d+\](?:-\d+)? ([0-9A-Fa-f.:]+)(?:\(\d+\))? .*FATAL:  password authentication failed for user "(.*)"'
+      fields:
+        - {name: ip, group: 1}
+        - {name: user, group: 2}
+    - name: not_allowed
+      emit_type: db_postgres_not_allowed
+      pattern: 'FATAL:  no pg_hba\.conf entry for host "([0-9A-Fa-f.:]+)", user "(.*)", database'
+      fields:
+        - {name: ip, group: 1}
+        - {name: user, group: 2}
+rules:
+  - name: POSTGRES_LOGIN_GUESSING
+    type: threshold
+    match_type: db_postgres_auth_failed
+    threshold: 5
+    window_seconds: 600
+    cooldown_seconds: 600
+    severity: high
+    mitre: T1110
+    action: block
+    block_seconds: 3600
+  - name: POSTGRES_NOT_ALLOWED
+    type: threshold
+    match_type: db_postgres_not_allowed
+    threshold: 3
+    window_seconds: 600
+    cooldown_seconds: 600
+    severity: medium
+    mitre: T1110
+    action: block
+    block_seconds: 3600

@@ -12,11 +12,14 @@
 #include <ctime>
 
 HttpDetector::HttpDetector(const std::string& log_file, const RuleEngine& rule_engine, EventCallback cb,
-                           std::string state_dir, TrustedProxies trusted)
+                           std::string state_dir, TrustedProxies trusted,
+                           std::shared_ptr<const LogParser> parser)
     : log_file_{log_file},
       state_dir_{std::move(state_dir)},
       cb_{std::move(cb)},
       trusted_{std::move(trusted)},
+      parser_(parser ? std::move(parser)
+                     : std::make_shared<const LogParser>(paths::config("parsers/s01-parse/nginx-access.yaml"))),
       classifier_(std::make_shared<const HttpClassifier>(rule_engine)) {
     watcher_ = std::jthread([this](std::stop_token st) { watch_loop(st); });
 }
@@ -51,7 +54,7 @@ void HttpDetector::process_line(const std::string& line) {
     if (line.size() > kMaxLineBytes) {
         status_.line(true);  // understood well enough: an oversized request
         oversized_dropped_.fetch_add(1, std::memory_order_relaxed);
-        if (auto e = oversized_line_event(line, parser_.source(), evtime::now_ms())) cb_(*e);
+        if (auto e = oversized_line_event(line, parser_->source(), evtime::now_ms())) cb_(*e);
         static auto last_warn = std::chrono::steady_clock::time_point{};
         auto now = std::chrono::steady_clock::now();
         if (now - last_warn > std::chrono::seconds(5)) {
@@ -64,8 +67,8 @@ void HttpDetector::process_line(const std::string& line) {
 
     ParsedLine parsed;
     // nginx's JSON log format (escape=json) or the text formats.
-    const bool ok = (!line.empty() && line.front() == '{') ? parse_json_access_line(line, parsed)
-                                                           : parser_.parse_line(line, parsed);
+    const bool ok = (!parser_->json() && !line.empty() && line.front() == '{') ? parse_json_access_line(line, parsed)
+                                                                               : parser_->parse_line(line, parsed);
     if (!line.empty()) status_.line(ok);
     if (!ok) {
         if (!line.empty() && unparsed_.fetch_add(1, std::memory_order_relaxed) == 0) {
@@ -95,5 +98,5 @@ void HttpDetector::process_line(const std::string& line) {
         std::lock_guard<std::mutex> lock(classifier_mutex_);
         classifier = classifier_;
     }
-    for (const auto& e : http_events_from_line(parsed, *classifier, parser_.source(), evtime::now_ms())) cb_(e);
+    for (const auto& e : http_events_from_line(parsed, *classifier, parser_->source(), evtime::now_ms())) cb_(e);
 }

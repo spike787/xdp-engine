@@ -22,14 +22,17 @@
 #include "http_classifier.h"
 #include "log_parser.h"
 #include "replay_core.h"
+#include "packs.h"
 #include "rule_engine.h"
 
 namespace {
 
 void usage(const char* argv0) {
     std::cerr << "usage: " << argv0
-              << " --rules RULES.yaml --parser PARSER.yaml --log LOGFILE [--log LOGFILE ...] "
-                 "[--format text|json] [--events]\n";
+              << " --rules RULES.yaml (--parser PARSER.yaml | --pack NAME) --log LOGFILE [--log LOGFILE ...] "
+                 "[--pack NAME ...] [--format text|json] [--events]\n"
+                 "  --pack NAME adds a rule pack's rules (config/packs/NAME.yaml); with no --parser, the\n"
+                 "  first pack that reads a log supplies the parser (nginx's for a web pack without one)\n";
 }
 
 std::vector<std::string> read_lines(const std::string& path) {
@@ -46,7 +49,7 @@ std::vector<std::string> read_lines(const std::string& path) {
 int main(int argc, char** argv) {
     std::string rules_path, parser_path, format = "text";
     bool show_events = false;
-    std::vector<std::string> log_paths;
+    std::vector<std::string> log_paths, pack_names;
 
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
@@ -55,10 +58,11 @@ int main(int argc, char** argv) {
         else if (arg == "--log" && i + 1 < argc) log_paths.push_back(argv[++i]);
         else if (arg == "--format" && i + 1 < argc) format = argv[++i];
         else if (arg == "--events") show_events = true;
+        else if (arg == "--pack" && i + 1 < argc) pack_names.push_back(argv[++i]);
         else { usage(argv[0]); return 1; }
     }
 
-    if (rules_path.empty() || parser_path.empty() || log_paths.empty()) {
+    if (rules_path.empty() || (parser_path.empty() && pack_names.empty()) || log_paths.empty()) {
         usage(argv[0]);
         return 1;
     }
@@ -68,8 +72,39 @@ int main(int argc, char** argv) {
     }
 
     try {
-        RuleEngine rule_engine(rules_path);
-        LogParser parser(parser_path);
+        if (!pack_names.empty()) {
+            // The packs folder next to the rules file.
+            const auto slash = rules_path.rfind('/');
+            paths::init_config_dir(slash == std::string::npos ? "." : rules_path.substr(0, slash));
+        }
+        std::vector<std::string> problems;
+        const auto all = pack_names.empty() ? std::map<std::string, packs::Pack>{} : packs::available(&problems);
+        std::vector<packs::Pack> chosen;
+        for (const auto& n : pack_names) {
+            auto it = all.find(n);
+            if (it == all.end()) {
+                std::string msg = "no rule pack named " + n;
+                for (const auto& p : problems) msg += "\n  " + p;
+                throw std::runtime_error(msg);
+            }
+            chosen.push_back(it->second);
+        }
+        RuleEngine rule_engine(rules_path, 0, packs::rule_sources(chosen));
+        bool local = false;
+        std::unique_ptr<LogParser> owned;
+        if (!parser_path.empty()) {
+            owned = std::make_unique<LogParser>(parser_path);
+        } else {
+            for (const auto& pk : chosen) {
+                if (pk.reads == "none") continue;
+                owned = pk.parser ? std::make_unique<LogParser>(pk.parser, pk.file)
+                                  : std::make_unique<LogParser>(paths::config("parsers/s01-parse/nginx-access.yaml"));
+                local = pk.service == "local";
+                break;
+            }
+            if (!owned) throw std::runtime_error("these packs read no log of their own: give --parser");
+        }
+        const LogParser& parser = *owned;
 
         // Only HTTP-style sources (empty emit_type) need classification
         // against rules.yaml's http_traversal/http_sqli/http_scanner
@@ -83,8 +118,8 @@ int main(int argc, char** argv) {
             all_lines.insert(all_lines.end(), lines.begin(), lines.end());
         }
 
-        ReplayResult result =
-            replay_lines(all_lines, parser, needs_classifier ? &classifier : nullptr, rule_engine, show_events);
+        ReplayResult result = replay_lines(all_lines, parser, needs_classifier ? &classifier : nullptr, rule_engine,
+                                           show_events, local);
 
         if (format == "json") {
             nlohmann::json out;

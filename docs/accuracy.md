@@ -208,3 +208,46 @@ parser, the web classifier and the rule engine, and fails if:
 
 Rules fed by the kernel (port scans, floods) take `events:` instead of
 log lines. The format is described at the top of the test file.
+
+## Rule packs
+
+CrowdSec keeps test logs for its own parsers of the same services (the
+[hub](https://github.com/crowdsecurity/hub), MIT): real lines from many
+versions. Each [pack](packs.md) reads them through its parser and rules.
+
+| Pack | Test log | Lines | Read | Alerts |
+|---|---|---|---|---|
+| caddy | caddy-logs | 11 | 10 | - |
+| traefik | traefik_clf | 16 | 15 | HTTP_SENSITIVE_FILE |
+| traefik | traefik_json | 10 | 6 | HTTP_SENSITIVE_FILE |
+| apache | apache2-logs | 9 | 7 | - |
+| wordpress | http-bf-wordpress-bf | 9 | 9 | WP_LOGIN_GUESSING |
+| wordpress | http-wordpress-scan | 8 | 8 | - (8 plugin files; the rule wants 10) |
+| wordpress | http-wordpress_user-enum | 12 | 12 | WP_AUTHOR_SCAN, HTTP_EXPLOIT_PROBE |
+| postfix | postfix-logs, -sasl-bf, -relay, -non-smtp, -spam | 21 | 16 | - |
+| dovecot | dovecot-logs, -slow-bf, -time-based-bf, -spam | 35 | 20 | - |
+| nextcloud | nextcloud-logs, nextcloud-bf | 24 | 16 | NEXTCLOUD_LOGIN_GUESSING, NEXTCLOUD_THROTTLED |
+| gitea | gitea-logs, gitea-bf | 67 | 67 | GITEA_LOGIN_GUESSING |
+| vaultwarden | vaultwarden-logs, vaultwarden-bf | 60 | 60 | VAULTWARDEN_LOGIN_GUESSING, VAULTWARDEN_ADMIN_GUESSING |
+| jellyfin | jellyfin-logs, -bf, -syslog-logs, -syslog-bf | 18 | 15 | JELLYFIN_LOGIN_GUESSING |
+| mysql | mysql-logs, -bf, mariadb-logs, -bf | 26 | 26 | MYSQL_LOGIN_GUESSING |
+| sudo | pam-logs | 2 | 1 | - |
+
+The lines not read are left out on purpose:
+
+- **Other kinds of line.** Caddy's debug lines and Traefik's own messages;
+  Apache's error log; successful Jellyfin logins; Nextcloud's
+  trusted-domain errors; a `pam_tally2` line.
+- **Counted once, not twice.** Dovecot's `auth-worker` lines
+  (`pam(user,address): Password mismatch`) are written beside the login
+  process's `Disconnected (auth failed, ...)` line for the same attempt,
+  and only with `auth_verbose`. The pack counts the login line.
+- **Not an attack by the client.** Postfix's `Connection lost to
+  authentication server` (Postfix's own trouble), RBL and HELO rejects.
+- **Not one address.** A Traefik line whose client is
+  `192.168.1.100,10.0.0.50`.
+
+The brute-force samples that raise nothing are below the pack's threshold
+(Postfix's has 3 failures, Dovecot's 4; the rules want 5). Three gaps these
+logs showed were fixed: Dovecot lines without `method=`, Vaultwarden's
+e-mailed two-factor tokens, and nginx lines that arrive through syslog.

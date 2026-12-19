@@ -49,7 +49,9 @@ CommandHandler::Next CommandHandler::handle(const std::string& line, const Reply
         out(reload_ ? reload_() : "reload isn't available here");
     } else if (cmd == "help") {
         out("mode [detect|enforce|enforce trial [MINUTES]|show], block ADDR [SECONDS] [force], unblock ADDR|all, "
-            "why ADDR, risk [ADDR], allow ADDR [force], unallow ADDR, list, stats, inputs, "
+            "why ADDR, risk [ADDR], allow ADDR [force], unallow ADDR, list, stats, inputs, rules, "
+            "rule disable|enable|simulate|enforce NAME, ignore RULE|* [ADDR] [path=/x] [user=NAME] [for=7d] "
+            "[note=TEXT], ignores, unignore ID, "
             "alerts, approve ID, deny ID, export [events|alerts|all] [PREFIX], reload, shutdown");
     } else if (cmd == "mode") {
         mode_command(arg, arg2, arg3, out);
@@ -63,6 +65,16 @@ CommandHandler::Next CommandHandler::handle(const std::string& line, const Reply
     } else if (cmd == "risk") {
         if (!arg.empty() && !addrpfx::parse(arg)) out("Usage: risk [ADDR]");
         else risk(arg.empty() ? arg : addrpfx::source_identity(*addrpfx::canonical(arg)), out);
+    } else if (cmd == "rules") {
+        list_rules(out);
+    } else if (cmd == "rule") {
+        rule_command(arg, arg2, out);
+    } else if (cmd == "ignore") {
+        ignore_command(line, out);
+    } else if (cmd == "ignores") {
+        list_ignores(out);
+    } else if (cmd == "unignore") {
+        unignore(arg, out);
     } else if (cmd == "allow") {
         if (!addrpfx::parse(arg)) out("invalid address or range (e.g. 1.2.3.4, 10.0.0.0/8, 2001:db8::/48)");
         else if (too_wide("allowing")) return Next::Continue;
@@ -355,4 +367,194 @@ void CommandHandler::export_csv(const std::string& type, const std::string& pref
         msg += written[i];
     }
     out(msg);
+}
+
+bool CommandHandler::change_tuning(const std::function<void(Tuning&)>& change, const Reply& out) {
+    if (!rules_ || tuning_file_.empty()) {
+        out("rule changes need the engine's state folder (--state-dir) to keep them in");
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(tuning_mutex_);
+    auto current = rules_->tuning();
+    Tuning next = current ? *current : Tuning{};
+    next.expire(static_cast<int64_t>(std::time(nullptr)) * 1000);
+    change(next);
+    std::string err;
+    if (!next.save(tuning_file_, err)) {
+        out("not changed: " + err);
+        return false;
+    }
+    rules_->set_tuning(std::make_shared<const Tuning>(std::move(next)));
+    return true;
+}
+
+void CommandHandler::list_rules(const Reply& out) {
+    if (!rules_) {
+        out("rules aren't available here");
+        return;
+    }
+    const auto counts = storage_.alert_counts((static_cast<int64_t>(std::time(nullptr)) - 7 * 86400) * 1000);
+    const auto tuning = rules_->tuning();
+    char line[256];
+    std::snprintf(line, sizeof line, "%-28s %-9s %-14s %8s  %s", "rule", "state", "action", "alerts", "from");
+    out(line);
+    for (const auto& r : rules_->get_rules()) {
+        std::string state = "on";
+        if (tuning && tuning->disabled.count(r.name)) state = "off";
+        else if (r.simulate || (tuning && tuning->simulate.count(r.name))) state = "simulate";
+        const std::string action =
+            r.action == "block" ? "block " + std::to_string(r.block_seconds) + " s" : std::string("alert");
+        auto c = counts.find(r.name);
+        std::string from = r.origin;
+        if (const auto slash = from.rfind('/'); slash != std::string::npos) from = from.substr(slash + 1);
+        std::snprintf(line, sizeof line, "%-28s %-9s %-14s %8d  %s", r.name.c_str(), state.c_str(), action.c_str(),
+                      c == counts.end() ? 0 : c->second, from.c_str());
+        out(line);
+    }
+    out("alerts: the last 7 days. Change with: rule disable|enable|simulate|enforce NAME; ignore (help lists it)");
+}
+
+void CommandHandler::rule_command(const std::string& verb, const std::string& name, const Reply& out) {
+    if (!rules_) {
+        out("rules aren't available here");
+        return;
+    }
+    if ((verb != "disable" && verb != "enable" && verb != "simulate" && verb != "enforce") || name.empty()) {
+        out("Usage: rule disable|enable|simulate|enforce NAME");
+        return;
+    }
+    const auto all = rules_->get_rules();
+    const auto it = std::find_if(all.begin(), all.end(), [&](const RuleDef& r) { return r.name == name; });
+    if (it == all.end()) {
+        out("no rule named " + name + " (engine-cli rules lists them)");
+        return;
+    }
+    const bool ok = change_tuning(
+        [&](Tuning& t) {
+            if (verb == "disable") t.disabled.insert(name);
+            if (verb == "enable") t.disabled.erase(name);
+            if (verb == "simulate") t.simulate.insert(name);
+            if (verb == "enforce") t.simulate.erase(name);
+        },
+        out);
+    if (!ok) return;
+    if (verb == "disable") out(name + " is off: it counts and alerts on nothing (rule enable " + name + " to undo)");
+    if (verb == "enable") out(name + " is on");
+    if (verb == "simulate") {
+        out(name + " still alerts, but only records the blocks it would make (rule enforce " + name + " to undo)");
+    }
+    if (verb == "enforce") {
+        out(name + (it->simulate ? " is simulated in its rules file (simulate: true); that stays"
+                                 : " blocks again (when its action is block and the engine enforces)"));
+    }
+}
+
+void CommandHandler::ignore_command(const std::string& line, const Reply& out) {
+    std::istringstream iss{line};
+    std::string word;
+    iss >> word;  // "ignore"
+    Tuning::Ignore ig;
+    if (!(iss >> ig.rule)) {
+        out("Usage: ignore RULE|* [ADDR] [path=/x] [user=NAME] [for=7d] [note=TEXT ...]");
+        return;
+    }
+    if (ig.rule != "*") {
+        const auto all = rules_ ? rules_->get_rules() : std::vector<RuleDef>{};
+        if (std::none_of(all.begin(), all.end(), [&](const RuleDef& r) { return r.name == ig.rule; })) {
+            out("no rule named " + ig.rule + " (engine-cli rules lists them; * means every rule)");
+            return;
+        }
+    }
+    const int64_t now_ms = static_cast<int64_t>(std::time(nullptr)) * 1000;
+    while (iss >> word) {
+        if (word.rfind("note=", 0) == 0) {
+            std::string rest;
+            std::getline(iss, rest);
+            ig.note = word.substr(5) + rest;
+            break;
+        }
+        if (word.rfind("path=", 0) == 0) {
+            ig.path = word.substr(5);
+            if (ig.path.empty() || ig.path[0] != '/') {
+                out("path= needs a path starting with / (it matches that path and everything under it)");
+                return;
+            }
+        } else if (word.rfind("user=", 0) == 0) {
+            ig.user = word.substr(5);
+        } else if (word.rfind("for=", 0) == 0) {
+            const auto d = Tuning::duration_ms(word.substr(4));
+            if (!d) {
+                out("for= takes a time such as 30m, 24h, 7d or 2w");
+                return;
+            }
+            ig.until_ms = now_ms + *d;
+        } else if (auto k = addrpfx::canonical(word)) {
+            ig.address = *k;
+        } else {
+            out("not understood: " + word + " (an address or range, path=, user=, for= or note=)");
+            return;
+        }
+    }
+    if (ig.address.empty() && ig.path.empty() && ig.user.empty()) {
+        out("say what to ignore: an address or range, path=/x or user=NAME" +
+            std::string(ig.rule == "*" ? "" : " (to turn the rule off: rule disable " + ig.rule + ")"));
+        return;
+    }
+    ig.added_ms = now_ms;
+    int id = 0;
+    if (!change_tuning(
+            [&](Tuning& t) {
+                ig.id = id = t.next_id++;
+                t.ignores.push_back(ig);
+            },
+            out)) {
+        return;
+    }
+    std::string what = ig.rule == "*" ? "every rule" : ig.rule;
+    std::string cond;
+    if (!ig.address.empty()) cond += " from " + ig.address;
+    if (!ig.path.empty()) cond += " for " + ig.path + "*";
+    if (!ig.user.empty()) cond += " for user " + ig.user;
+    out("ignore " + std::to_string(id) + ": events" + cond + " don't count for " + what +
+        (ig.until_ms ? " until " + evtime::to_iso(ig.until_ms) : std::string()) + " (unignore " + std::to_string(id) +
+        " to undo)");
+}
+
+void CommandHandler::list_ignores(const Reply& out) {
+    const auto t = rules_ ? rules_->tuning() : nullptr;
+    const int64_t now_ms = static_cast<int64_t>(std::time(nullptr)) * 1000;
+    int shown = 0;
+    if (t) {
+        for (const auto& i : t->ignores) {
+            if (i.until_ms && now_ms > i.until_ms) continue;
+            std::string s = "  " + std::to_string(i.id) + ": " + i.rule;
+            if (!i.address.empty()) s += " from " + i.address;
+            if (!i.path.empty()) s += " path " + i.path + "*";
+            if (!i.user.empty()) s += " user " + i.user;
+            s += i.until_ms ? " until " + evtime::to_iso(i.until_ms) : std::string(" (no end)");
+            if (!i.note.empty()) s += " - " + i.note;
+            out(s);
+            shown++;
+        }
+    }
+    if (shown == 0) out("nothing is ignored");
+}
+
+void CommandHandler::unignore(const std::string& id, const Reply& out) {
+    if (id.empty() || id.find_first_not_of("0123456789") != std::string::npos || id.size() > 9) {
+        out("Usage: unignore ID (ignores lists them)");
+        return;
+    }
+    const int n = std::stoi(id);
+    bool found = false;
+    if (!change_tuning(
+            [&](Tuning& t) {
+                const auto before = t.ignores.size();
+                std::erase_if(t.ignores, [n](const Tuning::Ignore& i) { return i.id == n; });
+                found = t.ignores.size() != before;
+            },
+            out)) {
+        return;
+    }
+    out(found ? "removed ignore " + id : "no ignore " + id + " (ignores lists them)");
 }

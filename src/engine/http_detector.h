@@ -21,8 +21,11 @@
 class HttpDetector {
 public:
     using EventCallback = std::function<void(const Event&)>;
+    // `parser`: how to split a line (a rule pack's, for Caddy or Traefik);
+    // null: nginx's combined format, and nginx's JSON format.
     HttpDetector(const std::string& log_file, const RuleEngine& rule_engine, EventCallback cb,
-                 std::string state_dir = "", TrustedProxies trusted = {});
+                 std::string state_dir = "", TrustedProxies trusted = {},
+                 std::shared_ptr<const LogParser> parser = nullptr);
     ~HttpDetector();
 
     void process_line(const std::string& line);
@@ -66,7 +69,7 @@ private:
     TrustedProxies trusted_;
 
     // Splits a line into fields (parsers/s01-parse/nginx-access.yaml).
-    LogParser parser_{paths::config("parsers/s01-parse/nginx-access.yaml")};
+    std::shared_ptr<const LogParser> parser_;
 
     // Decides what a request is (http_classifier.h); replay-cli uses the
     // same class. Built in the constructor, from the rules; replaced on a

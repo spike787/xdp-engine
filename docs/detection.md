@@ -275,6 +275,7 @@ and fire at `threshold`. Options:
 | `detail_contains: text` | only events whose detail contains it (e.g. `invalid user`) |
 | `status: [404]` | only HTTP requests with these status codes |
 | `reset_on: [ssh_success]` | these events clear the count for that key |
+| `method: POST`, `path: '^/wp-login\.php$'`, `query: 'author=[0-9]'` | web requests (`http_request`) only: one of these methods; the decoded path, the query match these RE2 patterns (case-insensitive) |
 | `group_by: src_net` | one count per /24 (IPv4) or /48 (IPv6); the alert names no address unless `alert_each` |
 | `alert_each: true` | with `distinct: src_ip`: once over the threshold, one alert per address counted, and one for each new one until the window passes |
 | `cooldown_seconds: N` | after an alert, none for the same key for N seconds |
@@ -677,6 +678,17 @@ on forgeable packets) read the stored events of their window back at
 start, so a restart or an upgrade doesn't reset a day of slow guessing.
 The alerts these events would raise are not raised again. Events are kept
 for 24 hours, which covers every shipped rule.
+
+## Rule packs
+
+Detection for more services (Postfix, Dovecot, Caddy, Traefik, Apache,
+WordPress, Nextcloud, Gitea, Vaultwarden, Jellyfin, MySQL, PostgreSQL,
+sudo) comes in [rule packs](packs.md): one file each with the log, the
+parser and the rules, turned on with `sudo xdp-engine pack on NAME`. A
+pack's event types start with its service (`mail_`, `app_`, `db_`,
+`local_`); `local_` events (sudo) have a user and no address, and their
+rules group by user and only alert. Rules can be turned off, simulated or
+told to ignore some events from `engine-cli` ([tuning](tuning.md)).
 
 ## Risk across services
 

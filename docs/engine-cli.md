@@ -18,6 +18,9 @@ also type the commands there.
 | `unblock <ADDR>` | Record an unblock decision |
 | `unblock all` | Lift every active block at once |
 | `why <ADDR>` | Whether the address is blocked, by which rule, for how long and how to lift it; whether it is allow-listed or protected; its risk score; its latest alerts and events |
+| `rules` | Every rule (rules.yaml's and the packs'): on, off or simulate; its action; its alerts in the last 7 days; the file it's from ([tuning](tuning.md)) |
+| `rule disable\|enable\|simulate\|enforce NAME` | Turn a rule off or on; let it alert while only recording the blocks it would make, or block again. Kept across restarts |
+| `ignore RULE\|* [ADDR] [path=/x] [user=NAME] [for=7d] [note=TEXT]` | Events matching all of these don't count for that rule (or any). `ignores` lists them, `unignore ID` removes one |
 | `risk [ADDR]` | The 20 riskiest addresses (or one): risk score, which services caught it in the last two weeks, how many alerts, the last rule. Each alert adds 5 (low) to 50 (critical); the score halves every week ([detection](detection.md#risk-across-services)) |
 | `allow <ADDR>` / `unallow <ADDR>` | Add or remove an address or range on the allowlist. A range wider than a /16 (IPv4) or /32 (IPv6) needs `force` at the end, for `allow` and `block` alike |
 | `list` | Every active decision, `[pending]` or `[enforced]` |

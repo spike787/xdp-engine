@@ -13,6 +13,7 @@
 #include "http_events.h"
 #include "addr_prefix.h"
 #include "dns_events.h"
+#include "http_client_addr.h"
 #include "log_parser.h"
 #include "rule_engine.h"
 #include "utils.h"
@@ -48,7 +49,7 @@ inline std::string replay_now_iso() { return evtime::to_iso(evtime::now_ms()); }
 inline ReplayResult replay_lines(const std::vector<std::string>& lines,
                                   const LogParser& parser,
                                   const HttpClassifier* classifier,
-                                  RuleEngine& rule_engine, bool keep_events = false) {
+                                  RuleEngine& rule_engine, bool keep_events = false, bool local = false) {
     ReplayResult result;
     result.lines_read = static_cast<int>(lines.size());
 
@@ -56,11 +57,16 @@ inline ReplayResult replay_lines(const std::vector<std::string>& lines,
     for (const auto& line : lines) {
         number++;
         ParsedLine p;
-        if (!parser.parse_line(line, p)) continue;
+        // As HttpDetector: a JSON line in a text-format web log (nginx's
+        // escape=json, Traefik's JSON) goes to the JSON reader.
+        const bool json_line = parser.emit_type().empty() && !parser.json() && !line.empty() && line.front() == '{';
+        if (json_line ? !parse_json_access_line(line, p) : !parser.parse_line(line, p)) continue;
         result.lines_matched++;
 
+        // As PackDetector: a local account's event has a user, no address.
         auto ip_it = p.fields.find("ip");
-        if (ip_it == p.fields.end() || !addrpfx::canonical_addr(ip_it->second)) continue;
+        const bool has_ip = ip_it != p.fields.end() && addrpfx::canonical_addr(ip_it->second);
+        if (local ? (has_ip || field_or(p, "user").empty()) : !has_ip) continue;
         if (p.event_time_ms <= 0) result.lines_without_time++;
 
         std::vector<Event> events;

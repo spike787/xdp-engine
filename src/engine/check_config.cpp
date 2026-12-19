@@ -7,6 +7,7 @@
 
 #include "event.h"
 #include "log_parser.h"
+#include "packs.h"
 #include "paths.h"
 #include "playbook_runner.h"
 #include "rule_engine.h"
@@ -21,15 +22,46 @@ int check_config(const std::string& rules_path, const std::string& playbooks_pat
     };
     std::unique_ptr<RuleEngine> rules;
     std::unique_ptr<PlaybookRunner> playbooks;
+    // Every pack there is must load, with rules.yaml (each alone, so one
+    // pack's problem is reported as its own); then the ones packs.yaml turns on.
+    std::vector<std::string> pack_problems;
+    const auto all_packs = packs::available(&pack_problems);
+    for (const auto& p : pack_problems) fail(p);
+    for (const auto& [name, pk] : all_packs) {
+        try {
+            RuleEngine with(rules_path, 0, packs::rule_sources({pk}));
+            PlaybookRunner pb(playbooks_path, "/dev/null", "/dev/null", nullptr, nullptr, nullptr, nullptr, nullptr,
+                              packs::playbook_sources({pk}));
+            auto report = cross_check_config(with, pb);
+            for (const auto& e : report.errors) fail(pk.file + ": " + e);
+            std::cout << "ok: pack " << name << " (" << pk.rules.size() << " rules"
+                      << (pk.reads == "none" ? "" : ", reads " + (pk.logs.empty() ? "the journal" : pk.logs.front()))
+                      << ")\n";
+        } catch (const std::exception& e) {
+            fail(pk.file + ": " + e.what());
+        }
+    }
+    std::vector<packs::Pack> on;
     try {
-        rules = std::make_unique<RuleEngine>(rules_path);
-        std::cout << "ok: " << rules_path << " (" << rules->get_rules().size() << " rules)\n";
+        on = packs::enabled();
+        if (!on.empty()) {
+            std::cout << "ok: packs.yaml (";
+            for (std::size_t i = 0; i < on.size(); i++) std::cout << (i ? ", " : "") << on[i].name;
+            std::cout << ")\n";
+        }
+    } catch (const std::exception& e) {
+        fail(e.what());
+    }
+    try {
+        rules = std::make_unique<RuleEngine>(rules_path, 0, packs::rule_sources(on));
+        std::cout << "ok: " << rules_path << " (" << rules->get_rules().size() << " rules"
+                  << (on.empty() ? "" : " with the packs turned on") << ")\n";
     } catch (const std::exception& e) {
         fail(e.what());
     }
     try {
         playbooks = std::make_unique<PlaybookRunner>(playbooks_path, "/dev/null", "/dev/null", nullptr, nullptr,
-                                                     nullptr, nullptr, nullptr);
+                                                     nullptr, nullptr, nullptr, packs::playbook_sources(on));
         std::cout << "ok: " << playbooks_path << " (" << playbooks->playbooks().size() << " playbooks)\n";
     } catch (const std::exception& e) {
         fail(e.what());

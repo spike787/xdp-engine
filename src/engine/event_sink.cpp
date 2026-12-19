@@ -18,6 +18,13 @@ std::optional<std::pair<std::string, std::string>> describe_event(const Event& e
     if (e.type == "risk_cross_service") {
         return std::make_pair("RISK", e.src_ip + " was caught by more than one service (" + e.detail + ")");
     }
+    if (e.type.rfind("local_", 0) == 0) return std::make_pair("LOCAL", e.type + " by user " + e.user + paren(e.detail));
+    if (e.type.rfind("mail_", 0) == 0 || e.type.rfind("app_", 0) == 0 || e.type.rfind("db_", 0) == 0) {
+        return std::make_pair("PACK", e.type + " from " + e.src_ip +
+                                          paren(e.user.empty() ? e.detail
+                                                               : "user " + e.user +
+                                                                     (e.detail.empty() ? "" : ", " + e.detail)));
+    }
     if (e.type == "ssh_probe") return std::make_pair("SCAN", "SSH probe from " + e.src_ip + paren(e.detail));
     if (e.type == "port_scan") return std::make_pair("SCAN", "Port scan from " + e.src_ip + paren(e.detail));
     if (e.type == "icmp_sweep") return std::make_pair("SCAN", "ICMP sweep from " + e.src_ip + " (" + e.detail + ")");
@@ -68,7 +75,7 @@ void EventSink::run_rules(const Event& e) {
     for (auto& a : alerts) {
         // Forgeable alerts past the budget: no log line, no playbook, no row.
         if (a.spoofable && !alert_budget_.take(a.rule, evtime::now_ms())) continue;
-        print_log("[ALERT]", a.rule + " from " + a.src_ip + " (" + a.severity + ", action " + a.action + ")",
+        print_log("[ALERT]", a.rule + " " + a.who() + " (" + a.severity + ", action " + a.action + ")",
                   "\x1b[35m",
                   {{"rule", a.rule}, {"ip", a.src_ip}, {"severity", a.severity}, {"action", a.action},
                    {"mitre", a.mitre}, {"event_ts", a.ts_iso}});

@@ -33,7 +33,8 @@ std::string PlaybookRunner::label_for(const std::string& src) const {
 PlaybookRunner::PlaybookRunner(const std::string& yaml_path, const std::string& known_ips_path,
                                const std::string& blocklist_path,
                                BlockCallback block_cb, RecordCallback record_cb, NotifyCallback notify_cb,
-                               OffenseCallback off_cb, RecordOffenseCallback rec_off_cb)
+                               OffenseCallback off_cb, RecordOffenseCallback rec_off_cb,
+                               const std::vector<std::pair<std::string, YAML::Node>>& more)
     : block_cb_(std::move(block_cb)), record_cb_(std::move(record_cb)), notify_cb_(std::move(notify_cb)),
       offense_cb_(std::move(off_cb)), record_offense_cb_(std::move(rec_off_cb))
 {
@@ -69,45 +70,53 @@ PlaybookRunner::PlaybookRunner(const std::string& yaml_path, const std::string& 
         throw std::runtime_error(yaml_path + ": " + ex.what());
     }
     std::vector<std::string> errors;
-    if (!config.IsMap()) errors.push_back(yaml_path + ": expected a map of rule name -> steps");
-    for (YAML::const_iterator it = config.begin(); config.IsMap() && it != config.end(); ++it) {
-        std::string rule_name = it->first.as<std::string>();
-        auto err = [&](const std::string& m) { errors.push_back(yaml_path + " (" + rule_name + "): " + m); };
-        std::vector<std::string> steps;
-        YAML::Node steps_node = it->second;
-        if (!steps_node.IsSequence() || steps_node.size() == 0) { err("expected a list of steps"); continue; }
-        for (const auto& step_node : steps_node) {
-            try {
-                if (!step_node.IsMap() || !step_node["step"]) { err("each entry needs 'step:'"); continue; }
-                std::string step_name = step_node["step"].as<std::string>();
-                if (step_name != "enrich" && step_name != "block" && step_name != "notify" && step_name != "record") {
-                    err("Unknown playbook step: " + step_name);
-                    continue;
-                }
-                for (const auto& kv : step_node) {
-                    std::string key = kv.first.as<std::string>();
-                    if (key != "step" && !(key == "ladder" && step_name == "block")) {
-                        err("unknown key '" + key + "' on step " + step_name);
-                    }
-                }
-                if (std::find(steps.begin(), steps.end(), step_name) != steps.end()) {
-                    err("step " + step_name + " listed twice");
-                }
-                steps.push_back(step_name);
-                if (step_name == "block" && step_node["ladder"]) {
-                    auto ladder = step_node["ladder"].as<std::vector<int>>();
-                    bool ok = !ladder.empty();
-                    for (std::size_t i = 0; i < ladder.size(); i++) {
-                        if (ladder[i] <= 0 || (i > 0 && ladder[i] < ladder[i - 1])) ok = false;
-                    }
-                    if (!ok) err("ladder must be positive seconds in non-decreasing order");
-                    else ladders_[rule_name] = ladder;
-                }
-            } catch (const YAML::Exception& ex) {
-                err(std::string("bad value: ") + ex.what());
+    std::vector<std::pair<std::string, YAML::Node>> maps{{yaml_path, config}};
+    maps.insert(maps.end(), more.begin(), more.end());
+    for (const auto& [origin, map] : maps) {
+        if (!map.IsMap()) errors.push_back(origin + ": expected a map of rule name -> steps");
+        for (YAML::const_iterator it = map.begin(); map.IsMap() && it != map.end(); ++it) {
+            std::string rule_name = it->first.as<std::string>();
+            auto err = [&](const std::string& m) { errors.push_back(origin + " (" + rule_name + "): " + m); };
+            if (playbooks_.count(rule_name)) {
+                err("a playbook for this rule is already defined");
+                continue;
             }
+            std::vector<std::string> steps;
+            YAML::Node steps_node = it->second;
+            if (!steps_node.IsSequence() || steps_node.size() == 0) { err("expected a list of steps"); continue; }
+            for (const auto& step_node : steps_node) {
+                try {
+                    if (!step_node.IsMap() || !step_node["step"]) { err("each entry needs 'step:'"); continue; }
+                    std::string step_name = step_node["step"].as<std::string>();
+                    if (step_name != "enrich" && step_name != "block" && step_name != "notify" && step_name != "record") {
+                        err("Unknown playbook step: " + step_name);
+                        continue;
+                    }
+                    for (const auto& kv : step_node) {
+                        std::string key = kv.first.as<std::string>();
+                        if (key != "step" && !(key == "ladder" && step_name == "block")) {
+                            err("unknown key '" + key + "' on step " + step_name);
+                        }
+                    }
+                    if (std::find(steps.begin(), steps.end(), step_name) != steps.end()) {
+                        err("step " + step_name + " listed twice");
+                    }
+                    steps.push_back(step_name);
+                    if (step_name == "block" && step_node["ladder"]) {
+                        auto ladder = step_node["ladder"].as<std::vector<int>>();
+                        bool ok = !ladder.empty();
+                        for (std::size_t i = 0; i < ladder.size(); i++) {
+                            if (ladder[i] <= 0 || (i > 0 && ladder[i] < ladder[i - 1])) ok = false;
+                        }
+                        if (!ok) err("ladder must be positive seconds in non-decreasing order");
+                        else ladders_[rule_name] = ladder;
+                    }
+                } catch (const YAML::Exception& ex) {
+                    err(std::string("bad value: ") + ex.what());
+                }
+            }
+            playbooks_[rule_name] = steps;
         }
-        playbooks_[rule_name] = steps;
     }
     if (!errors.empty()) {
         std::string msg = "invalid playbooks config:";

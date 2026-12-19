@@ -291,6 +291,12 @@ void Storage::migrate() {
             );
             CREATE INDEX IF NOT EXISTS idx_risk_updated ON risk(updated_ms);
         )");
+        // v6: services from rule packs.
+        for (const char* c : {"mail_ms", "app_ms", "db_ms"}) {
+            if (!has_column(db, "risk", c)) {
+                exec_or_throw(db, std::string("ALTER TABLE risk ADD COLUMN ") + c + " INTEGER NOT NULL DEFAULT 0");
+            }
+        }
         if (version < kSchemaVersion) {
             exec_or_throw(db, "PRAGMA user_version = " + std::to_string(kSchemaVersion));
         }
@@ -1089,8 +1095,8 @@ std::vector<RiskRow> Storage::load_risk(int64_t since_ms, std::size_t limit) {
     std::lock_guard<std::mutex> lock(db_mutex_);
     sqlite3_stmt* st = nullptr;
     if (sqlite3_prepare_v2(db_.get(),
-                           "SELECT ip, score, updated_ms, ssh_ms, web_ms, dns_ms, net_ms, cross_ms, alerts, last_rule "
-                           "FROM risk WHERE updated_ms >= ? ORDER BY score DESC LIMIT ?",
+                           "SELECT ip, score, updated_ms, ssh_ms, web_ms, dns_ms, net_ms, cross_ms, alerts, last_rule, "
+                           "mail_ms, app_ms, db_ms FROM risk WHERE updated_ms >= ? ORDER BY score DESC LIMIT ?",
                            -1, &st, nullptr) != SQLITE_OK) {
         return out;
     }
@@ -1110,6 +1116,9 @@ std::vector<RiskRow> Storage::load_risk(int64_t since_ms, std::size_t limit) {
         r.alerts = sqlite3_column_int(st, 8);
         const unsigned char* rule = sqlite3_column_text(st, 9);
         r.last_rule = rule ? reinterpret_cast<const char*>(rule) : "";
+        r.mail_ms = sqlite3_column_int64(st, 10);
+        r.app_ms = sqlite3_column_int64(st, 11);
+        r.db_ms = sqlite3_column_int64(st, 12);
         out.push_back(std::move(r));
     }
     sqlite3_finalize(st);
@@ -1121,7 +1130,7 @@ void Storage::save_risk(const RiskRow& r) {
     sqlite3_stmt* st = nullptr;
     if (sqlite3_prepare_v2(db_.get(),
                            "INSERT OR REPLACE INTO risk(ip, score, updated_ms, ssh_ms, web_ms, dns_ms, net_ms, cross_ms, "
-                           "alerts, last_rule) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                           "alerts, last_rule, mail_ms, app_ms, db_ms) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                            -1, &st, nullptr) != SQLITE_OK) {
         return;
     }
@@ -1135,6 +1144,27 @@ void Storage::save_risk(const RiskRow& r) {
     sqlite3_bind_int64(st, 8, r.cross_ms);
     sqlite3_bind_int(st, 9, r.alerts);
     sqlite3_bind_text(st, 10, r.last_rule.c_str(), -1, SQLITE_STATIC);
+    sqlite3_bind_int64(st, 11, r.mail_ms);
+    sqlite3_bind_int64(st, 12, r.app_ms);
+    sqlite3_bind_int64(st, 13, r.db_ms);
     sqlite3_step(st);
     sqlite3_finalize(st);
+}
+
+std::map<std::string, int> Storage::alert_counts(int64_t since_ms) {
+    flush();
+    std::map<std::string, int> out;
+    std::lock_guard<std::mutex> lock(db_mutex_);
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(), "SELECT rule, COUNT(*) FROM alerts WHERE ts_ms >= ? GROUP BY rule", -1, &st,
+                           nullptr) != SQLITE_OK) {
+        return out;
+    }
+    sqlite3_bind_int64(st, 1, since_ms);
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        const unsigned char* rule = sqlite3_column_text(st, 0);
+        if (rule) out[reinterpret_cast<const char*>(rule)] = sqlite3_column_int(st, 1);
+    }
+    sqlite3_finalize(st);
+    return out;
 }

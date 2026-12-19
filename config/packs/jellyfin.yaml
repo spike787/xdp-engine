@@ -1,0 +1,33 @@
+# Jellyfin. The line ends with the address, so the last "(IP: ...)" is
+# Jellyfin's whatever user name came before it.
+name: jellyfin
+description: >-
+  Jellyfin media server: password guessing on its login. Reads the journal
+  by default (Jellyfin's own log files change name every day).
+service: app
+reads: log
+logs: [journald, /var/log/jellyfin/jellyfin.log]
+journal: {programs: [jellyfin], users: [jellyfin]}
+installed: [/usr/bin/jellyfin, /usr/lib/jellyfin/bin/jellyfin, /etc/jellyfin]
+parser:
+  name: jellyfin
+  source: app_log
+  severity: 3
+  patterns:
+    - name: auth_failed
+      emit_type: app_jellyfin_auth_failed
+      pattern: 'Authentication request for "?(.*?)"? has been denied \(IP: "?([0-9A-Fa-f.:]+)"?\)\.\s*$'
+      fields:
+        - {name: user, group: 1}
+        - {name: ip, group: 2}
+rules:
+  - name: JELLYFIN_LOGIN_GUESSING
+    type: threshold
+    match_type: app_jellyfin_auth_failed
+    threshold: 5
+    window_seconds: 600
+    cooldown_seconds: 600
+    severity: high
+    mitre: T1110
+    action: block
+    block_seconds: 3600

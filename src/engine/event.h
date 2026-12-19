@@ -23,6 +23,10 @@ struct Event {
     // (404 rate, distinct paths). Empty / 0 for non-HTTP events.
     std::string target;
     int status = 0;
+    // HTTP method and decoded query string (after '?'), for rules that match
+    // requests (rule packs: POST /wp-login.php). Not stored.
+    std::string method;
+    std::string query;
     // DNS events: the registered domain of the name looked up
     // ("tunnel.example" for "a1b2...c3.tunnel.example"). Not stored.
     std::string domain;
