@@ -84,6 +84,9 @@ core of an Intel Core i7-13650HX laptop:
   | CPU for a 100,000-line log | **0.31 s** | 0.82 s | 0.34 s | 14 s | 43 s |
   | Peak memory | 49 MB | 48 MB | **16 MB** | 111 MB | 3.7 GB |
 
+  Inner Warden 0.17, measured on a laptop: 1.24 s to block, 181 s of CPU
+  and 615 MB for the same log (its kernel sensors watch the whole host).
+
 - **Web attacks, inline:** nginx asks the engine before passing a request
   on; the engine decides in about 25 µs, and the first SQL injection gets
   a 403 without reaching the app.

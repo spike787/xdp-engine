@@ -166,8 +166,10 @@ fail2ban-rs, reaction and Inner Warden in `/opt/xe-rivals`):
   firewall bouncer with its default `update_frequency` of 10 s, and again
   with 1 s.
 - **Inner Warden:** its sensor (auth log, `ssh_bruteforce`: 8 in 5
-  minutes) and agent. It blocks only when its AI decides to, so it asks a
-  local Ollama model; Ollama's CPU and memory count as Inner Warden's.
+  minutes) and agent as installed, AI off: its automatic rule blocks SSH
+  brute force through its nftables skill. Its sensor also starts its
+  kernel sensors (eBPF, LSM) on the whole host, and their work counts in
+  its numbers.
 - **xdp-engine:** as installed: the engine, local-api and `bouncer-xdp`.
 
 Two measurements:
@@ -204,8 +206,38 @@ repository):
 | CrowdSec, bouncer every 1 s | 28.65 s | 43.25 s | 2,312 | 3,705 MB |
 | CrowdSec, bouncer every 10 s | 29.63 s | 42.81 s | 2,336 | 3,875 MB |
 
-Inner Warden isn't on GitHub's machine (it needs Ollama); its numbers
-come from a laptop below.
+On a laptop (Intel i7-13650HX, 20 cores, Fedora 44, kernel 7.3; 10 runs;
+fail2ban and CrowdSec not installed there), with Inner Warden 0.17.26,
+which GitHub's machine doesn't run because its kernel sensors would watch
+the runner:
+
+| Time to block | Min | Median | Max |
+|---|---|---|---|
+| xdp-engine | 0.3 ms | **0.5 ms** | 0.7 ms |
+| reaction 2.7.1 | 2.1 ms | 2.9 ms | 6.7 ms |
+| fail2ban-rs 1.5.5 | 16 ms | 112 ms | 223 ms |
+| Inner Warden 0.17.26 | 731 ms | 1.24 s | 2.22 s |
+
+| 100,000 lines, then one attack | Attacker blocked after | CPU time | Peak memory |
+|---|---|---|---|
+| xdp-engine | **69 ms** | 0.42 s | 53 MB |
+| fail2ban-rs | 246 ms | **0.33 s** | **16 MB** |
+| reaction | 460 ms | 0.50 s | 49 MB |
+| Inner Warden | 153.23 s | 180.58 s | 615 MB |
+
+Inner Warden does far more than read an auth log: every line becomes an
+event for its knowledge graph and narratives, and its kernel sensors
+report on the rest of the host meanwhile. That is what the heavy log
+measures in its case. With its AI on (a local Ollama model), the block
+was still made by its automatic rule; the AI spent its calls on what the
+kernel sensors saw on the laptop's desktop.
+
+**Inner Warden keeps kernel state after it stops,** as an installation
+should: its LSM programs stay pinned under `/sys/fs/bpf/innerwarden` and
+its blocks stay in the nftables table `inet innerwarden`. compare.py
+removes both after measuring and won't run Inner Warden where they already
+exist. Removing them by hand: `sudo nft delete table inet innerwarden;
+sudo rm -rf /sys/fs/bpf/innerwarden`.
 
 What this does and doesn't say:
 
@@ -221,6 +253,9 @@ What this does and doesn't say:
   running `nft`.
 - Most of CrowdSec's time to block is its firewall bouncer's poll. Its
   memory is one leaky bucket per source address: the heavy log has 50,000.
+- Inner Warden takes about a second to block because its agent reads the
+  sensor's incidents on a timer; the rest of its time on the heavy log is
+  its event pipeline.
 - Only an SSH brute force through log lines is compared. CrowdSec's
   shared blocklists and scenarios, fail2ban's many jails, Inner Warden's
   eBPF sensors and honeypots aren't measured; neither is web detection.

@@ -37,8 +37,9 @@ claim.
   build provenance; `get.sh` installs with one command.
 - **A wider benchmark:** fail2ban-rs, reaction and Inner Warden join
   fail2ban and CrowdSec in `tools/compare.py` and its GitHub workflow.
-  xdp-engine blocks fastest (0.7 ms; reaction 3.9 ms, fail2ban-rs 153 ms);
-  fail2ban-rs uses the least memory ([benchmarks](docs/benchmarks.md)).
+  xdp-engine blocks fastest (0.7 ms; reaction 3.9 ms, fail2ban-rs 153 ms,
+  Inner Warden 1.24 s); fail2ban-rs uses the least memory
+  ([benchmarks](docs/benchmarks.md)).
 - **Blocklists and providers:** Spamhaus DROP, FireHOL level 1 or your
   own lists, downloaded daily and dropped in the kernel (minus private
   ranges and anything allowlisted); an offline provider database
