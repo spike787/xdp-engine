@@ -49,17 +49,20 @@ std::string webhook_payload(const Alert& alert) {
                                    ? "block for " + std::to_string(alert.block_seconds) + " seconds"
                                    : "alert only";
     const std::string text = "Intrusion alert: " + alert.rule + " " + alert.who() +
-                             " (severity " + alert.severity + "). Action: " + action + ".";
+                             " (severity " + alert.severity + "). Action: " + action + "." +
+                             (alert.detail.empty() ? "" : " " + alert.detail + ".");
     // "text" is what Slack/Mattermost show; the rest is for other receivers.
-    return nlohmann::json{{"text", text},
+    auto j = nlohmann::json{{"text", text},
                           {"rule", alert.rule},
                           {"ip", alert.src_ip},
                           {"severity", alert.severity},
                           {"mitre", alert.mitre},
                           {"action", alert.action},
                           {"block_seconds", alert.block_seconds},
-                          {"time", alert.ts_iso}}
-        .dump();
+                          {"time", alert.ts_iso}};
+    if (!alert.user.empty()) j["user"] = alert.user;
+    if (!alert.detail.empty()) j["detail"] = alert.detail;
+    return j.dump();
 }
 
 Notifier::Notifier(NotifierConfig config) : config_(std::move(config)) {

@@ -35,6 +35,11 @@ claim.
   Ubuntu 22.04, 24.04, 26.04 and Debian 12, 13, each tested through
   install, upgrade and removal in CI; releases with SHA256SUMS and signed
   build provenance; `get.sh` installs with one command.
+- **Break-in watch:** the web server's account starting a shell or a
+  network tool, miners, webshells written under the web root (and the
+  address requesting one, blocked), the web account connecting out to odd
+  ports or opening new ones, new SSH keys and cron jobs. Kills the process
+  in enforce mode, never root's ([break-in watch](docs/break-in.md)).
 - **Rule packs:** Caddy, Traefik, Apache; WordPress; Postfix, Dovecot;
   Nextcloud, Gitea, Vaultwarden, Jellyfin; MySQL, PostgreSQL; sudo and su.
   One file each (log, parser, rules), off until `xdp-engine pack on`;
@@ -70,11 +75,6 @@ claim.
 15. Optional: Sigma community rules.
 
 ### E. Stand out
-16. Catch a break-in that worked: the web server starting a shell, a
-    `.php` file dropped in the web root, outbound connections from the web
-    server's user, crypto-mining pools, new SSH keys, cron jobs or
-    listening ports. Kill the process and block the address that caused
-    it.
 17. Offline blocklists (Spamhaus DROP, FireHOL) in the kernel table, and
     an offline provider (ASN) database to count attacks spread over one
     provider.

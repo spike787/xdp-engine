@@ -45,7 +45,13 @@ struct Alert {
     // Which service the rule watches (ssh, web, dns, network; empty for
     // rules on the risk score itself): for the risk score across services.
     std::string service;
-    
+    // Break-in watch rules (host_watch.h): what was seen, and the process
+    // a kill step stops (pid and its start time, so a reused pid is never
+    // killed). Empty / 0 for other rules.
+    std::string detail;
+    int pid = 0;
+    uint64_t pid_start = 0;
+
     // "from 203.0.113.9", "by local user eve", or "from many sources".
     std::string who() const {
         if (!src_ip.empty()) return "from " + src_ip;
@@ -110,6 +116,11 @@ struct RuleDef {
     std::vector<std::string> methods;
     std::string path_regex, query_regex;
     std::shared_ptr<const RE2> path_re, query_re;
+    //   unless     RE2 patterns: events whose detail matches one of them
+    //              don't count (the PHP mail() function starting a shell
+    //              for sendmail is not a webshell)
+    std::vector<std::string> unless_regex;
+    std::vector<std::shared_ptr<const RE2>> unless_re;
     int64_t cooldown_ms = 0;
     //   reset_on   event types that clear this key's count (a successful
     //              login ends a run of a user's typos)
@@ -147,7 +158,7 @@ struct RuleDef {
 };
 
 // The service an event type comes from: ssh_* ssh, http_* web, dns_* dns,
-// mail_* mail, app_* app, db_* db; risk_* and local_* none (""); anything
+// mail_* mail, app_* app, db_* db; risk_*, local_* and host_* none (""); anything
 // else (kernel events) network.
 std::string service_of_event_type(const std::string& type);
 

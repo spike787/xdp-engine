@@ -78,6 +78,11 @@ popup. From another machine, use an SSH tunnel (`ssh -L
   usual web server accounts (`nginx`, `www-data`, `http`, `apache`), whose
   connections to the inline socket may report findings from cookies,
   headers and bodies. Needed only if nginx's workers run as another user.
+- `--host-watch on|off` (default on): the [break-in watch](break-in.md).
+  `--web-root DIR` (repeatable): the folders whose scripts it watches
+  (default: `/var/www`, `/srv/www`, `/srv/http`, `/usr/share/nginx/html`,
+  `/var/lib/nginx/html`, those that exist). `--inline-user` accounts also
+  count as web server accounts for it.
 - `--allow ADDR|RANGE` adds to the kernel allowlist and `--never-block
   ADDR|RANGE` to the list automatic blocks never touch (both repeatable).
 - `--trusted-proxy ADDR|RANGE` (repeatable): your reverse proxy, CDN or

@@ -196,3 +196,38 @@ HTTP_FLOOD_DISTRIBUTED:
   - step: enrich
   - step: notify
   - step: record
+
+# Break-in watch: stop the process first, then tell someone.
+HOST_WEB_SHELL:
+  - step: kill
+  - step: notify
+  - step: record
+HOST_MINER:
+  - step: kill
+  - step: notify
+  - step: record
+HOST_WEBSHELL_FILE:
+  - step: notify
+  - step: record
+HOST_WEBSHELL_USED:
+  - step: enrich
+  - step: block
+  - step: notify
+  - step: record
+HOST_WEB_OUTBOUND:
+  - step: enrich
+  - step: block
+  - step: notify
+  - step: record
+HOST_WEB_LISTEN:
+  - step: notify
+  - step: record
+HOST_SSH_KEY:
+  - step: notify
+  - step: record
+HOST_CRON:
+  - step: notify
+  - step: record
+HOST_WEB_CRON:
+  - step: notify
+  - step: record

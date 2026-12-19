@@ -622,3 +622,119 @@
   severity: high
   mitre: [T1046, T1110]
   action: alert
+
+# --- Break-in watch (host_watch.h) ----------------------------------------
+# Signs on this host that an attack worked, not that one was tried. Each
+# event is already one finding, so every rule fires on the first. Most have
+# no address to block: they alert, and the kill step stops the process
+# (enforce mode only; never a root process). See docs/break-in.md.
+
+# The web server's account started a shell, a network tool or an
+# interpreter under a web server: a webshell or an injected command at work.
+# `unless` leaves out what PHP itself runs: mail() starts `sh -c sendmail`.
+- name: HOST_WEB_SHELL
+  type: threshold
+  match_type: host_web_shell
+  group_by: user
+  threshold: 1
+  window_seconds: 60
+  unless:
+    - 'started \S*sh -c \S*sendmail\b'
+    - 'started \S*sh -c (?:command -v|which) '
+  severity: critical
+  mitre: T1505.003
+  action: alert
+
+# A crypto miner started, under any account.
+- name: HOST_MINER
+  type: threshold
+  match_type: host_miner
+  group_by: user
+  threshold: 1
+  window_seconds: 60
+  severity: critical
+  mitre: T1496
+  action: alert
+
+# A script with webshell code was written under a web root, or any script
+# into an uploads folder.
+- name: HOST_WEBSHELL_FILE
+  type: threshold
+  match_type: host_webshell_file
+  group_by: user
+  threshold: 1
+  window_seconds: 60
+  severity: critical
+  mitre: T1505.003
+  action: alert
+
+# An address requested a webshell found above: it is the one using it.
+- name: HOST_WEBSHELL_USED
+  type: threshold
+  match_type: host_webshell_used
+  threshold: 1
+  window_seconds: 60
+  cooldown_seconds: 300
+  severity: critical
+  mitre: T1505.003
+  action: block
+  block_seconds: 86400
+
+# The web server's account connected out to a public address on a port web
+# applications don't use (APIs, DNS, mail, databases are fine): a reverse
+# shell or a download. The remote address is blocked.
+- name: HOST_WEB_OUTBOUND
+  type: threshold
+  match_type: host_web_outbound
+  threshold: 1
+  window_seconds: 60
+  cooldown_seconds: 300
+  severity: high
+  mitre: T1071
+  action: block
+  block_seconds: 86400
+
+# The web server's account opened a new port on a public address (a bind
+# shell). Ports it already had when the engine started don't count.
+- name: HOST_WEB_LISTEN
+  type: threshold
+  match_type: host_web_listen
+  group_by: user
+  threshold: 1
+  window_seconds: 60
+  severity: critical
+  mitre: T1571
+  action: alert
+
+# A key was added to an account's authorized_keys.
+- name: HOST_SSH_KEY
+  type: threshold
+  match_type: host_ssh_key
+  group_by: user
+  threshold: 1
+  window_seconds: 60
+  severity: high
+  mitre: T1098.004
+  action: alert
+
+# A cron job was written (admins do this too: medium).
+- name: HOST_CRON
+  type: threshold
+  match_type: host_cron
+  group_by: user
+  threshold: 1
+  window_seconds: 60
+  severity: medium
+  mitre: T1053.003
+  action: alert
+
+# A cron job for the web server's account: a way back in after a webshell.
+- name: HOST_WEB_CRON
+  type: threshold
+  match_type: host_web_cron
+  group_by: user
+  threshold: 1
+  window_seconds: 60
+  severity: critical
+  mitre: T1053.003
+  action: alert

@@ -22,6 +22,10 @@ public:
     using NotifyCallback = std::function<void(const Alert&)>;
     using OffenseCallback = std::function<int(const std::string& ip)>;
     using RecordOffenseCallback = std::function<void(const std::string& ip)>;
+    // A playbook's kill step (break-in watch): stops the process the alert
+    // names; returns what happened ("killed 4242", "would kill ...",
+    // "refused: ..."). Unset: the step is skipped.
+    using KillCallback = std::function<std::string(const Alert&)>;
 
     PlaybookRunner(const std::string& yaml_path, const std::string& known_ips_path,
                    const std::string& blocklist_path,
@@ -31,6 +35,10 @@ public:
                    const std::vector<std::pair<std::string, YAML::Node>>& more = {});
 
     void execute(Alert& alert);
+    void set_kill(KillCallback cb) {
+        std::lock_guard<std::mutex> lock(exec_mutex_);
+        kill_cb_ = std::move(cb);
+    }
     void approve(int id);
     void deny(int id);
     void check_expiries();
@@ -68,6 +76,7 @@ private:
     };
 
     std::unordered_map<std::string, std::vector<std::string>> playbooks_;
+    KillCallback kill_cb_;
     std::unordered_map<std::string, std::vector<int>> ladders_;
     std::unordered_map<std::string, std::string> known_ips_;
     std::vector<std::pair<lpm_key, std::string>> known_ranges_;

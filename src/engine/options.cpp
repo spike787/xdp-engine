@@ -80,6 +80,19 @@ std::optional<Options> parse_options(const std::vector<std::string>& args, std::
                 error = "--inline-check takes a socket path (starting with /), auto or off";
                 return std::nullopt;
             }
+        } else if (arg == "--host-watch" && has_value) {
+            const std::string v = args[++i];
+            if (v != "on" && v != "off") {
+                error = "--host-watch must be on or off";
+                return std::nullopt;
+            }
+            o.host_watch = v == "on";
+        } else if (arg == "--web-root" && has_value) {
+            o.web_roots.push_back(args[++i]);
+            if (o.web_roots.back().empty() || o.web_roots.back().front() != '/') {
+                error = "--web-root takes a folder path starting with /";
+                return std::nullopt;
+            }
         } else if (arg == "--dns-log" && has_value) {
             o.dns_log = args[++i];
         } else if (arg == "--db" && has_value) {
@@ -121,7 +134,7 @@ void print_usage(const char* argv0) {
     std::cerr << "Usage: sudo " << argv0
               << " <iface> [--enforce] [--no-xdp] [--allow IP|RANGE]... [--never-block IP|RANGE]... [--trusted-proxy IP|RANGE]... "
                  "[--auth-log P|journald] "
-                 "[--access-log P] [--inline-check SOCKET|auto|off] [--inline-user NAME]... [--dns-log P] [--surge-min-syn N] [--surge-min-udp N] [--state-dir D] [--db FILE] [--db-max-mb N] [--ipv6-prefix N] "
+                 "[--access-log P] [--inline-check SOCKET|auto|off] [--inline-user NAME]... [--host-watch on|off] [--web-root DIR]... [--dns-log P] [--surge-min-syn N] [--surge-min-udp N] [--state-dir D] [--db FILE] [--db-max-mb N] [--ipv6-prefix N] "
                  "[--config-dir D] [--user NAME] [--log-level L] [--log-format text|json]\n";
     std::cerr << "       sudo " << argv0 << " cleanup <iface>\n";
     std::cerr << "       sudo " << argv0 << " report [DB]   (report.md next to the database)\n";

@@ -1,0 +1,101 @@
+# The break-in watch (host_watch.h): its events, as the watcher sends them,
+# against the HOST_* rules. Each event is one finding; the near-misses are
+# what an ordinary server does, or another rule's event.
+
+- rule: HOST_WEB_SHELL
+  fires:
+    - name: php-fpm started a shell
+      events:
+        - {type: host_web_shell, user: www-data, detail: "php-fpm8.3 started sh -c id (pid 4242)"}
+    - name: nginx started a reverse shell
+      events:
+        - {type: host_web_shell, user: nginx, detail: "nginx started bash -i (pid 4243)"}
+  quiet:
+    - name: PHP's mail() starting sendmail through sh
+      events:
+        - {type: host_web_shell, user: www-data, detail: "php-fpm8.3 started sh -c /usr/sbin/sendmail -t -i (pid 4244)"}
+    - name: an application looking up a program
+      events:
+        - {type: host_web_shell, user: www-data, detail: "php-fpm8.3 started /bin/sh -c command -v convert (pid 4245)"}
+
+- rule: HOST_MINER
+  fires:
+    - name: xmrig started
+      events:
+        - {type: host_miner, user: www-data, detail: "a miner started: ./xmrig -o pool.example:3333 (pid 5000)"}
+  quiet:
+    - name: a shell is not a miner
+      events:
+        - {type: host_web_shell, user: www-data, detail: "php-fpm8.3 started sh (pid 5001)"}
+
+- rule: HOST_WEBSHELL_FILE
+  fires:
+    - name: a webshell under the web root
+      events:
+        - {type: host_webshell_file, user: www-data, detail: "/var/www/html/x.php (eval of decoded or request data)"}
+  quiet:
+    - name: a new SSH key is another rule's
+      events:
+        - {type: host_ssh_key, user: alice, detail: "1 key(s) added to /home/alice/.ssh/authorized_keys"}
+
+- rule: HOST_WEBSHELL_USED
+  fires:
+    - name: an address requested the webshell
+      ip: 203.0.113.80
+      events:
+        - {type: host_webshell_used, ip: 203.0.113.80, detail: "requested /var/www/html/x.php"}
+  quiet:
+    - name: the file alone names no address
+      events:
+        - {type: host_webshell_file, user: www-data, detail: "/var/www/html/x.php (a known webshell)"}
+
+- rule: HOST_WEB_OUTBOUND
+  fires:
+    - name: a reverse shell to port 4444
+      ip: 203.0.113.81
+      events:
+        - {type: host_web_outbound, ip: 203.0.113.81, user: www-data, detail: "connected to 203.0.113.81 port 4444"}
+  quiet:
+    - name: a listening port is another rule's
+      events:
+        - {type: host_web_listen, user: www-data, detail: "listening on every address, port 4444"}
+
+- rule: HOST_WEB_LISTEN
+  fires:
+    - name: a bind shell
+      events:
+        - {type: host_web_listen, user: www-data, detail: "listening on every address, port 31337"}
+  quiet:
+    - name: a connection out is another rule's
+      events:
+        - {type: host_web_outbound, ip: 203.0.113.82, user: www-data, detail: "connected to 203.0.113.82 port 4444"}
+
+- rule: HOST_SSH_KEY
+  fires:
+    - name: a key added for root
+      events:
+        - {type: host_ssh_key, user: root, detail: "1 key(s) added to /root/.ssh/authorized_keys"}
+  quiet:
+    - name: a cron job is another rule's
+      events:
+        - {type: host_cron, user: root, detail: "cron job written: /etc/cron.d/backup"}
+
+- rule: HOST_CRON
+  fires:
+    - name: a job in /etc/cron.d
+      events:
+        - {type: host_cron, user: root, detail: "cron job written: /etc/cron.d/x"}
+  quiet:
+    - name: the web account's crontab is the critical rule's
+      events:
+        - {type: host_web_cron, user: www-data, detail: "cron job written: /var/spool/cron/crontabs/www-data"}
+
+- rule: HOST_WEB_CRON
+  fires:
+    - name: a crontab for www-data
+      events:
+        - {type: host_web_cron, user: www-data, detail: "cron job written: /var/spool/cron/crontabs/www-data"}
+  quiet:
+    - name: root's job is the medium rule's
+      events:
+        - {type: host_cron, user: root, detail: "cron job written: /etc/cron.d/x"}
