@@ -535,7 +535,23 @@ class InnerWarden(Tool):
             return ""
         return f"its agent logged {text.count('auto-rule:'):,} automatic-rule blocks"
 
+    # What Inner Warden leaves in the kernel when it stops (its blocks and
+    # its LSM programs are meant to survive restarts): removed after it ran
+    # here, and a reason not to run it if they were there before (a real
+    # installation).
+    LEFTOVER_DIRS = ("/sys/fs/bpf/innerwarden", "/var/lib/innerwarden", "/run/innerwarden")
+    LEFTOVER_TABLE = ("inet", "innerwarden")
+
+    def leftovers(self):
+        found = [d for d in self.LEFTOVER_DIRS if os.path.exists(d)]
+        if run("nft", "list", "table", *self.LEFTOVER_TABLE, check=False, quiet=True).returncode == 0:
+            found.append("nftables table " + " ".join(self.LEFTOVER_TABLE))
+        return found
+
     def start(self):
+        if self.leftovers():
+            raise RuntimeError("Inner Warden is installed or ran here before: " + ", ".join(self.leftovers()) +
+                               ". Not measuring over it (docs/benchmarks.md says how to remove what a run left)")
         # Its block-ip-nftables skill adds to the set blacklist of table inet
         # filter, which must exist and drop: made here, removed after.
         self.made_table = run("nft", "list", "table", "inet", "filter", check=False, quiet=True).returncode != 0
@@ -587,11 +603,20 @@ allowed_skills = ["block-ip-nftables"]
                 raise RuntimeError("Inner Warden stopped at start")
 
     def cleanup(self):
-        if getattr(self, "made_table", False):
+        if not hasattr(self, "made_table"):
+            return  # never started: nothing of ours, and maybe someone else's
+        if self.made_table:
             run("nft", "delete", "table", "inet", "filter", check=False, quiet=True)
         else:
             run("nft", "delete", "chain", "inet", "filter", "xe-cmp-iw", check=False, quiet=True)
             run("nft", "delete", "set", "inet", "filter", "blacklist", check=False, quiet=True)
+        # What it left in the kernel: unpinning its programs unloads them.
+        run("nft", "delete", "table", *self.LEFTOVER_TABLE, check=False, quiet=True)
+        for d in self.LEFTOVER_DIRS:
+            shutil.rmtree(d, ignore_errors=True)
+        left = self.leftovers()
+        if left:
+            print(f"  Inner Warden left {', '.join(left)}: remove by hand", file=sys.stderr)
 
 
 class CrowdSec(Tool):
