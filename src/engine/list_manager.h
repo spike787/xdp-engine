@@ -94,6 +94,7 @@ public:
         if (!db->load(file, err)) return;
         Status& st = status_entry("providers:" + cfg.provider->name, *cfg.provider);
         st.changed_ms = mtime_ms(file);
+        st.checked_ms = mtime_ms(stamp_for("providers:" + cfg.provider->name));
         st.entries = db->ranges();
         {
             std::lock_guard<std::mutex> l(m_);
@@ -229,6 +230,7 @@ private:
         }
         const int64_t had = mtime_ms(file);
         if (st.changed_ms == 0 && had) st.changed_ms = had;  // a copy from before a restart
+        if (st.checked_ms == 0) st.checked_ms = mtime_ms(stamp_for(s.name));
         if (!due(s, now_ms)) {
             return false;
         }
@@ -248,12 +250,15 @@ private:
         return true;
     }
 
+    // When a list was last checked: the time of an empty file beside it.
+    std::string stamp_for(const std::string& name) const { return dir_ + "/" + name + ".checked"; }
+
     // Due when never checked, or checked more than every_hours ago; after
     // a failure, again in an hour.
     bool due(const lists::Source& s, int64_t now_ms) {
         auto it = next_check_.find(s.name);
         if (it == next_check_.end()) {
-            const int64_t last = mtime_ms(dir_ + "/" + s.name + ".checked");
+            const int64_t last = mtime_ms(stamp_for(s.name));
             next_check_[s.name] = last ? last + int64_t(s.every_hours) * 3600000 : 0;
             it = next_check_.find(s.name);
         }
@@ -262,7 +267,7 @@ private:
     void mark_checked(const lists::Source& s, int64_t now_ms, bool ok) {
         next_check_[s.name] = now_ms + (ok ? int64_t(s.every_hours) * 3600000 : 3600000);
         if (ok) {
-            const std::string stamp = dir_ + "/" + s.name + ".checked";
+            const std::string stamp = stamp_for(s.name);
             std::ofstream(stamp).flush();
             utime(stamp.c_str(), nullptr);
         }
@@ -359,6 +364,7 @@ private:
                 st.changed_ms = had;
                 changed = true;  // a copy from before a restart: load it now
             }
+            if (st.checked_ms == 0) st.checked_ms = mtime_ms(stamp_for(key));
             lists::Source due_as = s;
             due_as.name = key;
             if (due(due_as, now_ms)) {

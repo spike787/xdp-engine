@@ -394,6 +394,7 @@ TEST(ListManagerTest, ACopyFromBeforeIsUsedAtOnce) {
     h.enforce = true;
     h.mgr->tick();
     EXPECT_TRUE(h.fetched.empty());  // checked just now: not due
+    EXPECT_EQ(h.mgr->describe().find("checked never"), std::string::npos) << h.mgr->describe();
     EXPECT_EQ(h.storage->list_entries()["firehol-level1"], (std::vector<std::string>{"203.0.113.0/24"}));
 }
 
