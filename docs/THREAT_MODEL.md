@@ -72,8 +72,9 @@ who is a member of the `xdp-engine` group (the admin group for people).
   `NO_NEW_PRIVS`. `local-api` never runs as root; `bouncer-xdp` and
   `engine` are root only for setup. Afterwards `bouncer-xdp` and
   `local-api` hold no capabilities, `bouncer-nft` only `CAP_NET_ADMIN`,
-  and `engine` none, or `CAP_DAC_READ_SEARCH` only if a log can't be read
-  without it. The engine's helper `engine-reset` keeps `CAP_NET_ADMIN`,
+  and `engine` none but `CAP_KILL` (the break-in watch stops a webshell's
+  process; never a root process, and only the process it saw start), and
+  `CAP_DAC_READ_SEARCH` only if a log can't be read without it. The engine's helper `engine-reset` keeps `CAP_NET_ADMIN`,
   but only reads fixed-size addresses from the engine and resets those
   peers' TCP connections; it parses no logs and no network input. None of the service users may use the control socket: only
   root and the `xdp-engine` group, which holds no service user. Code
@@ -159,6 +160,14 @@ who is a member of the `xdp-engine` group (the admin group for people).
   lines to it. `sudo` pack alerts can't block anyone.
 
 ## Known limitations
+- **The break-in watch is a tripwire, not a sandbox.** It knows the usual
+  shells, tools and miners by name; a renamed binary under the web server
+  is missed (its odd connections out are not). A process that is gone
+  before `/proc` is read is missed. Reverse shells to ports 80 and 443
+  look like API calls. Its `unless` patterns for PHP's `mail()` match the
+  start of the command, so `sh -c "sendmail; nc ..."` passes as the
+  shell, though `nc` itself, started under it, is still caught. Root can
+  stop the engine. See [the break-in watch](break-in.md).
 - **Distributed spoofed floods.** Per-source limits don't stop a flood
   spread thinly over many forged sources. The whole-host surge detector
   raises an alert for that case but can't attribute it to a source, so it

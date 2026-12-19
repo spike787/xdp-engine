@@ -35,6 +35,11 @@ struct Event {
     bool persist = true;
     // Points this event adds to rules with `sum: score` (anomaly scoring).
     int score = 1;
+    // Break-in watch (host_watch.h): the process the event is about, and
+    // its start time (/proc/PID/stat field 22), so a kill step can check it
+    // is still the same process. 0 = none. Not stored.
+    int pid = 0;
+    uint64_t pid_start = 0;
 
     nlohmann::json to_json() const {
         return nlohmann::json{

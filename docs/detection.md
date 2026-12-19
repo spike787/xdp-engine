@@ -251,6 +251,8 @@ in `BanGuardConfig`.
   check where it came from and reject replays. Each message gets 3 tries
   (1 s and 2 s apart); at most 1,000 wait, and the rest are dropped and
   counted (`xdp_engine_webhooks_dropped_total`).
+- `kill` (break-in watch rules) stops the process the alert names, in
+  enforce mode, if it is still the same process and not root's.
 - `action: block` lets the playbook's `block` step run. `action: alert`
   records the alert and skips the block step, even if the playbook has one.
 - `block_seconds` is the first block length. A repeat offender (blocked
@@ -278,6 +280,7 @@ and fire at `threshold`. Options:
 | `method: POST`, `path: '^/wp-login\.php$'`, `query: 'author=[0-9]'` | web requests (`http_request`) only: one of these methods; the decoded path, the query match these RE2 patterns (case-insensitive) |
 | `group_by: src_net` | one count per /24 (IPv4) or /48 (IPv6); the alert names no address unless `alert_each` |
 | `alert_each: true` | with `distinct: src_ip`: once over the threshold, one alert per address counted, and one for each new one until the window passes |
+| `unless: [patterns]` | skip events whose detail matches one of these RE2 patterns (threshold rules) |
 | `cooldown_seconds: N` | after an alert, none for the same key for N seconds |
 | `max_blocks_per_minute: N` | most automatic blocks this rule may cause per minute (default 20) |
 
@@ -689,6 +692,17 @@ pack's event types start with its service (`mail_`, `app_`, `db_`,
 `local_`); `local_` events (sudo) have a user and no address, and their
 rules group by user and only alert. Rules can be turned off, simulated or
 told to ignore some events from `engine-cli` ([tuning](tuning.md)).
+
+## The break-in watch
+
+Signs that an attack worked: a shell or tool started by the web server's
+account, a miner, a webshell written under a web root (and the address
+that then requests it), the web account connecting out to odd ports or
+opening new ones, new SSH keys and cron jobs. `host_*` events from the
+kernel's process events, inotify and `/proc/net/tcp`; the `HOST_*` rules
+alert, block the address when there is one, and the playbooks' `kill`
+step stops the process (enforce mode only, never root's). See
+[the break-in watch](break-in.md).
 
 ## Risk across services
 

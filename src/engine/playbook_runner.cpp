@@ -88,7 +88,8 @@ PlaybookRunner::PlaybookRunner(const std::string& yaml_path, const std::string& 
                 try {
                     if (!step_node.IsMap() || !step_node["step"]) { err("each entry needs 'step:'"); continue; }
                     std::string step_name = step_node["step"].as<std::string>();
-                    if (step_name != "enrich" && step_name != "block" && step_name != "notify" && step_name != "record") {
+                    if (step_name != "enrich" && step_name != "block" && step_name != "notify" && step_name != "record" &&
+                        step_name != "kill") {
                         err("Unknown playbook step: " + step_name);
                         continue;
                     }
@@ -175,6 +176,8 @@ void PlaybookRunner::execute(Alert& alert) {
 
     auto now = std::chrono::steady_clock::now();
     std::string run_key = alert.rule + ":" + alert.src_ip;
+    // Each process the break-in watch names gets its own run (and kill).
+    if (alert.pid > 0) run_key += ":" + std::to_string(alert.pid) + ":" + std::to_string(alert.pid_start);
     if (last_run_.count(run_key) > 0 && (now - last_run_[run_key]) < std::chrono::seconds(60)) {
         return; // Cooldown active
     }
@@ -298,6 +301,21 @@ void PlaybookRunner::execute(Alert& alert) {
                                    {{"ip", alert.src_ip}, {"offense", std::to_string(count + 1)}, {"ttl", std::to_string(duration)}});
                     }
                 }
+            }
+        } else if (step == "kill") {
+            // Break-in watch: stop the process (the web server's shell, a
+            // miner). The callback checks the mode and the process.
+            if (alert.pid <= 0) {
+                result = "skipped: no process";
+            } else if (alert.simulate) {
+                result = "simulated";
+                xlog::info("SIMULATE", "would kill process " + std::to_string(alert.pid) + " (" + alert.rule + ")",
+                           {{"rule", alert.rule}, {"pid", std::to_string(alert.pid)}, {"step", step}});
+            } else if (!kill_cb_) {
+                result = "skipped: no kill";
+            } else {
+                result = kill_cb_(alert);
+                if (result.rfind("killed", 0) == 0 && record_action == "alert") record_action = "killed";
             }
         } else if (step == "notify") {
             if (notify_cb_) notify_cb_(alert);

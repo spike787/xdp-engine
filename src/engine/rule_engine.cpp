@@ -38,6 +38,9 @@ const std::vector<std::string>& known_event_types() {
         "traffic_surge",
         // risk.h: an address alerted on by two or more services
         "risk_cross_service",
+        // host_watch.h, the break-in watch
+        "host_web_shell", "host_miner", "host_webshell_file", "host_webshell_used", "host_web_outbound",
+        "host_web_listen", "host_ssh_key", "host_cron", "host_web_cron",
     };
     return types;
 }
@@ -66,7 +69,7 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
         "name", "type", "match_type", "threshold", "window_seconds", "steps", "within_seconds", "severity",
         "mitre", "action", "block_seconds", "approval", "patterns", "spoofable", "group_by", "distinct",
         "detail_contains", "status", "cooldown_seconds", "reset_on", "sum", "max_blocks_per_minute",
-        "skip_static", "ratio_of", "min_ratio", "simulate", "ignore_domains", "alert_each", "method", "path",
+        "skip_static", "ratio_of", "min_ratio", "simulate", "ignore_domains", "alert_each", "method", "path", "unless",
         "query"};
     static const std::unordered_set<std::string> severities = {"low", "medium", "high", "critical"};
 
@@ -170,6 +173,21 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
                     } else {
                         r.query_regex = text;
                         r.query_re = re;
+                    }
+                }
+                if (node["unless"]) {
+                    const auto list = node["unless"].IsSequence() ? node["unless"].as<std::vector<std::string>>()
+                                                                  : std::vector<std::string>{node["unless"].as<std::string>()};
+                    for (const auto& text : list) {
+                        RE2::Options o;
+                        o.set_log_errors(false);
+                        auto re = std::make_shared<const RE2>(text, o);
+                        if (!re->ok()) {
+                            err("unless is not a valid RE2 pattern: " + re->error());
+                            continue;
+                        }
+                        r.unless_regex.push_back(text);
+                        r.unless_re.push_back(re);
                     }
                 }
                 if (node["status"]) {
@@ -339,7 +357,8 @@ std::string service_of_event_type(const std::string& type) {
     if (type.rfind("mail_", 0) == 0) return "mail";
     if (type.rfind("app_", 0) == 0) return "app";
     if (type.rfind("db_", 0) == 0) return "db";
-    if (type.rfind("risk_", 0) == 0 || type.rfind("local_", 0) == 0) return "";
+    // The break-in watch (host_*) is about this host, not one service.
+    if (type.rfind("risk_", 0) == 0 || type.rfind("local_", 0) == 0 || type.rfind("host_", 0) == 0) return "";
     return "network";
 }
 
@@ -385,6 +404,11 @@ Alert RuleEngine::make_alert(const RuleDef& rule, const Event& e, int64_t t) con
     a.simulate = rule.simulate;
     a.service = rule.service;
     if (rule.group_by == "user" || rule.group_by == "src_ip+user") a.user = e.user;
+    if (e.type.rfind("host_", 0) == 0) {
+        a.detail = e.detail;
+        a.pid = e.pid;
+        a.pid_start = e.pid_start;
+    }
     return a;
 }
 
@@ -418,8 +442,10 @@ std::vector<Alert> RuleEngine::process(const Event& in) {
     // Strict IP validation
     // An address of either family, or a range (kernel events for IPv6 name
     // the /64 they came from). Anything else is not acted on, except a
-    // local account's event (rule packs: sudo), which has a user instead.
-    const bool local = e.src_ip.empty() && !e.user.empty() && e.type.rfind("local_", 0) == 0;
+    // local account's event (rule packs: sudo) or one of the break-in
+    // watch's (a process, a file), which have a user instead.
+    const bool local = e.src_ip.empty() && !e.user.empty() &&
+                       (e.type.rfind("local_", 0) == 0 || e.type.rfind("host_", 0) == 0);
     if (!local && !addrpfx::parse(e.src_ip)) return generated_alerts;
 
     // Event time: when the log line / kernel says it happened.
@@ -478,6 +504,10 @@ std::vector<Alert> RuleEngine::process(const Event& in) {
             }
             if (rule.path_re && !RE2::PartialMatch(e.target, *rule.path_re)) continue;
             if (rule.query_re && !RE2::PartialMatch(e.query, *rule.query_re)) continue;
+            if (std::any_of(rule.unless_re.begin(), rule.unless_re.end(),
+                            [&](const auto& re) { return RE2::PartialMatch(e.detail, *re); })) {
+                continue;
+            }
             const std::string key = field_of(e, rule.group_by);
             if (rule.cooldown_ms > 0) {
                 auto& cd = cooldowns_[rule.name];
@@ -731,6 +761,8 @@ std::string state_shape(const RuleDef& r) {
                     (r.skip_static ? "static" : "") + "|" + (r.alert_each ? "each" : "") + "|";
     for (int st : r.status) s += std::to_string(st) + ",";
     s += "|" + r.path_regex + "|" + r.query_regex + "|";
+    for (const auto& u : r.unless_regex) s += u + ",";
+    s += "|";
     for (const auto& m : r.methods) s += m + ",";
     s += "|";
     for (const auto& x : r.steps) s += x + ",";

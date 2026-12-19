@@ -29,6 +29,10 @@ struct Options {
     // (nginx, www-data, http, apache) whose connections to the inline socket
     // may report findings (and so get addresses blocked).
     std::vector<std::string> inline_users;
+    // --host-watch on|off: the break-in watch (host_watch.h). --web-root:
+    // folders whose scripts it watches (default: the usual ones that exist).
+    bool host_watch = true;
+    std::vector<std::string> web_roots;
     std::string state_dir = "state";  // where log read positions survive restarts
     std::string db_path = "engine.db";
     std::string config_dir;  // --config-dir; empty: see paths.h

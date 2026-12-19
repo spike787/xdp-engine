@@ -18,7 +18,8 @@
 // A block may name a rule pack (`pack: postfix`, config/packs/): its rules
 // join rules.yaml's and its parser reads the lines.
 // A case may instead list `lines`, and/or `events` the kernel side would
-// send (type, ip, detail, target, count), which come first. Times: lines
+// send (type, ip, user, detail, target, count), which come first; the
+// break-in watch's events (host_*) are given this way too. Times: lines
 // and events are `step` seconds apart (default 1), from `start` seconds
 // after a fixed base time. In a line, {iso}, {syslog} and {nginx} are its
 // time in those formats, {i} its number, {port} 40000 + {i} and {ip} an
@@ -157,9 +158,10 @@ std::vector<Alert> run(const Case& c) {
         auto str = [&](const char* key) { return ev[key] ? ev[key].as<std::string>() : std::string(); };
         for (int j = 0; j < count; j++, k++) {
             Event e;
-            e.source = "xdp";
             e.type = ev["type"].as<std::string>();
+            e.source = e.type.rfind("host_", 0) == 0 ? "host" : "xdp";
             e.src_ip = fill(str("ip"), j, 0);
+            e.user = str("user");
             e.detail = str("detail");
             e.target = fill(str("target"), j, 0);
             e.event_time_ms = kBaseMs + static_cast<std::int64_t>(std::llround(1000 * (start + k * step)));

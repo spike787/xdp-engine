@@ -13,7 +13,10 @@
 #   3. a 20 KB request line with an injection at the end is still caught;
 #   4. sshd: password guessing is blocked; a user with two typos isn't;
 #      a login after six failures raises an alert and isn't blocked;
-#   5. the engine runs without capabilities, with seccomp, and refuses
+#   4b. the break-in watch: a shell started by a (fake) PHP-FPM as www-data
+#      is killed; PHP's mail() shell is not; a webshell written to the web
+#      root is reported and the address requesting it blocked;
+#   5. the engine runs with only CAP_KILL, with seccomp, and refuses
 #      control commands from an ordinary user;
 #   6. with the engine stopped, nginx lets requests through (fail open).
 #
@@ -102,6 +105,13 @@ print(" ".join(sorted({r for (r,) in db.execute("SELECT rule FROM alerts WHERE s
 EOF
 }
 has_alert() { [[ " $(alerts_for "$2") " == *" $1 "* ]]; }
+rule_alerts() {  # how many alerts a rule raised
+    python3 - "$WORK/db/engine.db" "$1" <<'EOF'
+import sqlite3, sys
+db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+print(db.execute("SELECT COUNT(*) FROM alerts WHERE rule = ?", (sys.argv[2],)).fetchone()[0])
+EOF
+}
 tcp_ok() {  # tcp_ok SOURCE PORT: a TCP connection from SOURCE succeeds
     ip netns exec "$NS" python3 -c 'import socket, sys
 socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=2, source_address=(sys.argv[3], 0)).close()' \
@@ -195,7 +205,7 @@ chown "$RUN_AS" "$WORK/db" "$WORK/state"
 cp -r config "$WORK/config"
 export XDP_ENGINE_SOCKET=$WORK/control.sock
 ./build/engine "$HOST_IF" --enforce --user "$RUN_AS" --auth-log "$WORK/auth.log" --access-log "$WORK/access.log" \
-    --inline-check "$WORK/inline.sock" --inline-user nobody --config-dir "$WORK/config" --db "$WORK/db/engine.db" --state-dir "$WORK/state" \
+    --inline-check "$WORK/inline.sock" --inline-user nobody --web-root "$WORK/www" --config-dir "$WORK/config" --db "$WORK/db/engine.db" --state-dir "$WORK/state" \
     </dev/null >"$WORK/engine.log" 2>&1 &
 ENGINE_PID=$!
 BG_PIDS+=("$ENGINE_PID")
@@ -323,14 +333,55 @@ for _ in $(seq 1 12); do tcp_ok "$SSH_CHECKER" "$SSH_PORT" || true; done
 sleep 2
 if [[ -z $(alerts_for "$SSH_CHECKER") ]]; then pass "port checks raise nothing"; else fail "port checks raised: $(alerts_for "$SSH_CHECKER")"; fi
 
+echo "== 4b. the break-in watch"
+if id www-data >/dev/null 2>&1; then
+    # A fake PHP-FPM (a copy of sh under that name) running as www-data
+    # starts a shell, as a webshell would: the engine kills the shell.
+    FPM_DIR=$(mktemp -d /tmp/xe-fpm.XXXXXX)
+    chmod 755 "$FPM_DIR"
+    cp /bin/sh "$FPM_DIR/php-fpm8.3"
+    runuser -u www-data -- "$FPM_DIR/php-fpm8.3" -c 'sh -c "sleep 30; true"; echo "shell ended: $?"' \
+        >"$WORK/fpm.out" 2>&1 &
+    if wait_for 15 grep -q "shell ended: 137" "$WORK/fpm.out" && [[ $(rule_alerts HOST_WEB_SHELL) -ge 1 ]]; then
+        pass "a shell started by the web server's account is caught and killed (HOST_WEB_SHELL)"
+    else
+        fail "web shell: $(cat "$WORK/fpm.out") alerts=$(rule_alerts HOST_WEB_SHELL)"
+    fi
+    # PHP's mail() starts sendmail through sh: left alone.
+    runuser -u www-data -- "$FPM_DIR/php-fpm8.3" -c 'sh -c "/usr/sbin/sendmail -t -i 2>/dev/null; sleep 1; true"; echo "mail: $?"' \
+        >"$WORK/fpm-mail.out" 2>&1
+    if grep -q "mail: 0" "$WORK/fpm-mail.out"; then pass "PHP's mail() shell is left alone"; else fail "mail(): $(cat "$WORK/fpm-mail.out")"; fi
+    rm -rf "$FPM_DIR"
+else
+    echo "  (no www-data account: the web shell check is skipped)"
+fi
+# A webshell written into the web root, then requested: the file is
+# reported and the address that asked for it blocked.
+printf '<?php @eval($_POST["p"]); ?>\n' >"$WORK/www/upd.php"
+if wait_for 10 test "$(rule_alerts HOST_WEBSHELL_FILE)" -ge 1; then
+    pass "a webshell dropped in the web root is reported (HOST_WEBSHELL_FILE)"
+else
+    fail "no HOST_WEBSHELL_FILE"
+fi
+SHELL_USER=10.202.1.140
+ip netns exec "$NS" curl -s -o /dev/null -m 3 --interface "$SHELL_USER" -d 'p=system("id");' \
+    "http://$HOST_IP:$WEB_PORT/upd.php" || true
+if wait_for 10 has_alert HOST_WEBSHELL_USED "$SHELL_USER"; then
+    pass "the address requesting it is blocked (HOST_WEBSHELL_USED)"
+else
+    fail "no HOST_WEBSHELL_USED for $SHELL_USER: $(alerts_for "$SHELL_USER")"
+fi
+rm -f "$WORK/www/upd.php"
+
 echo "== 5. the engine's privileges"
 status=/proc/$ENGINE_PID/status
 uid=$(awk '/^Uid:/ {print $2}' "$status")
 cap=$(awk '/^CapEff:/ {print $2}' "$status")
 nnp=$(awk '/^NoNewPrivs:/ {print $2}' "$status")
 sec=$(awk '/^Seccomp:/ {print $2}' "$status")
-if [[ $uid == "$(id -u "$RUN_AS")" && $cap == 0000000000000000 && $nnp == 1 && $sec == 2 ]]; then
-    pass "the engine runs as $RUN_AS with no capabilities, no new privileges and seccomp"
+# Only CAP_KILL (bit 5), kept for the break-in watch's kill step.
+if [[ $uid == "$(id -u "$RUN_AS")" && $cap == 0000000000000020 && $nnp == 1 && $sec == 2 ]]; then
+    pass "the engine runs as $RUN_AS with only CAP_KILL, no new privileges and seccomp"
 else
     fail "engine uid=$uid CapEff=$cap NoNewPrivs=$nnp Seccomp=$sec"
 fi

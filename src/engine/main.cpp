@@ -43,6 +43,7 @@
 #include "engine_log.h"
 #include "event_sink.h"
 #include "host_info.h"
+#include "host_watch.h"
 #include "http_detector.h"
 #include "inline_check.h"
 #include "kernel_events.h"
@@ -169,20 +170,33 @@ std::vector<std::string> build_never_block(const Options& o, const std::vector<s
 // --user switches to that user keeping only CAP_DAC_READ_SEARCH (auth and
 // web logs are usually root-only; it can read them without being able to
 // change anything). Files a root run left behind go to that user first.
-bool drop_privileges(const Options& o, const PreflightResult& pre, const std::vector<packs::Pack>& enabled_packs) {
+//
+// The break-in watch adds CAP_KILL while it watches processes: its kill
+// step stops another account's process. It never keeps
+// CAP_DAC_READ_SEARCH for itself; files it then can't read are reported as
+// changed without the details.
+bool drop_privileges(const Options& o, const PreflightResult& pre, const std::vector<packs::Pack>& enabled_packs,
+                     const HostWatch* host) {
+    const bool kill = host && host->processes_watched();
     if (!pre.drop_target) {
-        capdrop::drop_bounding_except({});
-        capdrop::drop_all_capabilities("[engine]");
+        if (kill) {
+            capdrop::drop_bounding_except({CAP_KILL});
+            capdrop::drop_capabilities_to({CAP_KILL}, "[engine]");
+        } else {
+            capdrop::drop_bounding_except({});
+            capdrop::drop_all_capabilities("[engine]");
+        }
         return true;
     }
     for (const std::string& p : {o.db_path, o.db_path + "-wal", o.db_path + "-shm", o.state_dir}) {
         if (p.empty()) continue;
         if (auto e = privdrop::chown_tree(p, *pre.drop_target); !e.empty()) log_warn("chown " + e);
     }
-    if (auto e = privdrop::drop_to(*pre.drop_target, {CAP_DAC_READ_SEARCH}, "[engine]"); !e.empty()) {
+    if (auto e = privdrop::drop_to(*pre.drop_target, {CAP_DAC_READ_SEARCH, CAP_KILL}, "[engine]"); !e.empty()) {
         std::cerr << "FAIL: could not switch to user " << o.run_as << ": " << e << "\n";
         return false;
     }
+    capdrop::drop_if_not_needed(CAP_KILL, [kill] { return !kill; });
     // CAP_DAC_READ_SEARCH lets the engine read any file. Keep it only if the
     // user can't read a log without it (each log, and its folder, which is
     // listed to follow rotation).
@@ -204,7 +218,8 @@ bool drop_privileges(const Options& o, const PreflightResult& pre, const std::ve
         return unreadable.empty();
     });
     if (dropped) {
-        log_info("all logs readable as " + o.run_as + ": no capabilities kept");
+        log_info("all logs readable as " + o.run_as + ": " +
+                 (kill ? "only CAP_KILL kept (the break-in watch's kill step)" : "no capabilities kept"));
     } else {
         std::string list;
         for (const auto& p : unreadable) list += (list.empty() ? "" : ", ") + p;
@@ -321,7 +336,22 @@ int run_engine(const Options& o) {
             }
         }
 
-        if (!drop_privileges(o, pre, enabled_packs)) return 1;
+        // The break-in watch (host_watch.h): its process-event socket and
+        // file watches need root, so they are opened now. Events go to the
+        // rules once they are set up (host_events, below).
+        std::function<void(const Event&)> host_events;
+        std::unique_ptr<HostWatch> host;
+        if (o.host_watch) {
+            HostWatch::Options ho;
+            ho.web_users = o.inline_users;
+            ho.web_roots = o.web_roots.empty() ? HostWatch::default_web_roots() : o.web_roots;
+            host = std::make_unique<HostWatch>(ho, [&host_events](const Event& e) {
+                if (host_events) host_events(e);
+            });
+            diag << "Break-in:  " << host->describe() << "\n";
+        }
+
+        if (!drop_privileges(o, pre, enabled_packs, host.get())) return 1;
         if (auto e = syscall_filter::install(); !e.empty()) log_warn("system call filter not installed: " + e);
 
         // --- Detection and response ----------------------------------------
@@ -371,14 +401,49 @@ int run_engine(const Options& o) {
         // A successful SSH login protects its address from automatic
         // blocks for a day (login_trust.h), before any rule sees it.
         LoginTrust login_trust;
-        EventCallback on_event = [&sink, &login_trust, &runner](const Event& e) {
+        EventCallback on_event = [&sink, &login_trust, &runner, &host](const Event& e) {
             if (auto who = login_trust.observe(e)) {
                 runner.trust(*who, LoginTrust::kTrustFor);
                 xlog::info("TRUST", *who + " logged in over SSH: no automatic blocks for it for 24 h",
                            {{"ip", *who}});
             }
             sink(e);
+            // A web request for a webshell the break-in watch found: the
+            // address using it (HOST_WEBSHELL_USED).
+            if (host && e.type.rfind("http_", 0) == 0 && !e.src_ip.empty() && host->any_webshells()) {
+                if (const std::string file = host->webshell_for(e.target); !file.empty()) {
+                    Event used = e;
+                    used.type = "host_webshell_used";
+                    used.source = "host";
+                    used.detail = "requested " + file;
+                    used.severity = 5;
+                    used.persist = true;
+                    used.score = 1;
+                    sink(used);
+                }
+            }
         };
+        // The break-in watch's kill step: in detect mode only says what it
+        // would kill.
+        runner.set_kill([&enforce_mode, &storage](const Alert& a) -> std::string {
+            if (!enforce_mode) {
+                print_log("[DETECTED]", "would kill process " + std::to_string(a.pid) + " (" + a.rule + ", detect mode)",
+                          "\x1b[34m", {{"rule", a.rule}, {"pid", std::to_string(a.pid)}});
+                storage.insert_action({get_iso_time_str(), "", "detected", a.rule + " kill " + std::to_string(a.pid)});
+                return "detected: would kill " + std::to_string(a.pid);
+            }
+            const std::string r = HostWatch::kill_process(a.pid, a.pid_start);
+            print_log(r.rfind("killed", 0) == 0 ? "[KILLED]" : "[KILL]", r + " (" + a.rule + ")", "\x1b[31m",
+                      {{"rule", a.rule}, {"pid", std::to_string(a.pid)}, {"result", r}});
+            return r;
+        });
+        std::jthread host_procs, host_files, host_socks;
+        if (host) {
+            host_events = on_event;
+            host_procs = std::jthread{[&host](std::stop_token st) { host->run_processes(st); }};
+            host_files = std::jthread{[&host](std::stop_token st) { host->run_files(st); }};
+            host_socks = std::jthread{[&host](std::stop_token st) { host->run_sockets(st); }};
+        }
 
         // --- Readers and monitors (each on its own thread) -------------------
         SshDetector ssh{o.auth_log, on_event, o.state_dir};
