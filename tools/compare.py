@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""xdp-engine, fail2ban and CrowdSec against the same SSH attacks.
+"""xdp-engine against fail2ban, fail2ban-rs, reaction, CrowdSec and Inner
+Warden, on the same SSH attacks.
 
-    make && sudo tools/compare.py [--runs N] [--lines N] [--tools engine,fail2ban,crowdsec,crowdsec-1s]
+    make && sudo tools/compare.py [--runs N] [--lines N] [--tools engine,fail2ban,...]
+    sudo tools/install_rivals.sh      # fail2ban-rs, reaction, Inner Warden into /opt/xe-rivals
 
 Each tool runs on its own, with its own copy of its settings, reading a
 private log file, on a virtual network (a veth pair and a namespace) like
@@ -21,15 +23,25 @@ tools/bench.sh's. Two measurements per tool:
 
 Settings are each tool's defaults where they matter: fail2ban's sshd jail
 (maxretry 5, backend auto, which uses inotify when pyinotify is
-installed) banning with nftables-allports; CrowdSec's sshd collection with
-the nftables firewall bouncer and its default 10 s update_frequency, and
-again with 1 s; xdp-engine as installed (XDP). Addresses
-come from 198.18.0.0/15, which no tool allow-lists by default.
+installed) banning with nftables-allports; fail2ban-rs's sshd jail from
+its default config (max_retry 5 in 10 minutes), nftables, all ports;
+reaction with the SSH filter from its README (3 tries in 6 hours) banning
+into an nftables set; CrowdSec's sshd collection with the nftables
+firewall bouncer and its default 10 s update_frequency, and again with
+1 s; Inner Warden's sensor (auth log collector, ssh_bruteforce detector:
+8 in 5 minutes) and agent, which blocks only when its AI decides to: here
+a local Ollama model (--ollama-model), with its block-ip-nftables skill;
+xdp-engine as installed (XDP). Addresses come from 198.18.0.0/15, which no
+tool allow-lists by default (Inner Warden skips private and documentation
+addresses, not these). Inner Warden's CPU time and memory include
+Ollama's, which does its deciding.
 
 Needs root, iproute2, nft, a built tree for xdp-engine, fail2ban-server
-for fail2ban, crowdsec + cscli + crowdsec-firewall-bouncer for CrowdSec.
-Tools that aren't installed are skipped. Refuses to run while xdp-engine's
-services have an XDP program pinned.
+for fail2ban, crowdsec + cscli + crowdsec-firewall-bouncer for CrowdSec;
+fail2ban-rs, reaction and Inner Warden from PATH or /opt/xe-rivals/bin
+(tools/install_rivals.sh), Ollama with a model for Inner Warden. Tools that
+aren't installed are skipped. Refuses to run while xdp-engine's services
+have an XDP program pinned.
 """
 import argparse
 import os
@@ -49,6 +61,19 @@ HOST_IP = "198.51.100.1"
 PROBE_PORT = 8099
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PIN = "/sys/fs/bpf/xdp_engine/link_xdp_firewall"
+RIVALS = "/opt/xe-rivals/bin"  # tools/install_rivals.sh
+OLLAMA = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
+if not OLLAMA.startswith("http"):
+    OLLAMA = "http://" + OLLAMA
+
+
+def find_bin(name):
+    """A program from PATH, or from /opt/xe-rivals/bin."""
+    found = shutil.which(name)
+    if found:
+        return found
+    p = os.path.join(RIVALS, name)
+    return p if os.access(p, os.X_OK) else None
 
 
 def run(*args, check=True, quiet=False, **kw):
@@ -245,10 +270,13 @@ class Tool:
         os.chmod(self.log, 0o644)
         self.procs = []
 
-    def spawn(self, args, name, env=None):
+    # How long the time-to-block runs wait before calling an attack missed.
+    block_limit = 60
+
+    def spawn(self, args, name, env=None, cwd=None):
         f = open(os.path.join(self.work, f"{name}.out"), "w")
         p = subprocess.Popen(args, stdout=f, stderr=subprocess.STDOUT, env={**os.environ, **(env or {})},
-                             start_new_session=True)
+                             start_new_session=True, cwd=cwd)
         self.procs.append(p)
         return p
 
@@ -357,6 +385,225 @@ class Fail2ban(Tool):
 
     def cleanup(self):
         run("nft", "delete", "table", "inet", "f2b-table", check=False, quiet=True)
+
+
+class Fail2banRs(Tool):
+    key, name = "fail2ban-rs", "fail2ban-rs"
+
+    @staticmethod
+    def available():
+        return find_bin("fail2ban-rs")
+
+    def version(self):
+        return out(find_bin("fail2ban-rs"), "--version").splitlines()[0] + " (nftables, all ports)"
+
+    def start(self):
+        self.conf = os.path.join(self.work, "config.toml")
+        self.sockp = os.path.join(self.work, "f2brs.sock")
+        # Its default sshd jail, reading our log, banning on every port.
+        with open(self.conf, "w") as f:
+            f.write(f"""[global]
+state_file = "{self.work}/state.bin"
+socket_path = "{self.sockp}"
+
+[jail.sshd]
+enabled = true
+log_path = "{self.log}"
+date_format = "syslog"
+filter = [
+    'sshd\\[\\d+\\]: Failed password for .* from <HOST>',
+    'sshd\\[\\d+\\]: Invalid user .* from <HOST>',
+    'sshd\\[\\d+\\]: Connection closed by authenticating user .* <HOST>',
+]
+port = []
+protocol = "tcp"
+max_retry = 5
+find_time = "10m"
+ban_time = "1h"
+backend = "nftables"
+ignoreip = ["127.0.0.1/8", "::1/128"]
+ignoreself = true
+""")
+        b = find_bin("fail2ban-rs")
+        self.spawn([b, "-c", self.conf, "run"], "fail2ban-rs")
+        wait_for(lambda: run(b, "-c", self.conf, "status", check=False, quiet=True).returncode == 0, 30, "fail2ban-rs")
+        time.sleep(1)
+
+    def cleanup(self):
+        run("nft", "delete", "table", "inet", "fail2ban-rs", check=False, quiet=True)
+
+
+class Reaction(Tool):
+    key, name = "reaction", "reaction"
+    table = "xe-cmp-reaction"
+
+    @staticmethod
+    def available():
+        return find_bin("reaction")
+
+    def version(self):
+        return out(find_bin("reaction"), "--version").splitlines()[0] + " (tail -F, nftables set)"
+
+    def start(self):
+        nft = os.path.join(self.work, "setup.nft")
+        with open(nft, "w") as f:
+            f.write(f"""table inet {self.table} {{
+    set ban4 {{ type ipv4_addr; }}
+    chain input {{ type filter hook input priority -10; ip saddr @ban4 drop; }}
+}}
+""")
+        # The SSH filter from reaction's README (3 tries in 6 hours, unban
+        # after 48 hours), banning into an nftables set.
+        conf = os.path.join(self.work, "reaction.yml")
+        with open(conf, "w") as f:
+            f.write(f"""patterns:
+  ip:
+    type: ip
+    ignore:
+      - 127.0.0.1
+      - ::1
+start:
+  - ['nft', '-f', '{nft}']
+stop:
+  - ['nft', 'delete', 'table', 'inet', '{self.table}']
+streams:
+  ssh:
+    cmd: ['tail', '-Fn0', '{self.log}']
+    filters:
+      failedlogin:
+        regex:
+          - 'authentication failure;.*rhost=<ip>'
+          - 'Failed password for .* from <ip>'
+          - 'Invalid user .* from <ip>'
+        retry: 3
+        retryperiod: '6h'
+        actions:
+          ban:
+            cmd: ['nft', 'add', 'element', 'inet', '{self.table}', 'ban4', '{{ <ip> }}']
+            ipv4only: true
+          unban:
+            cmd: ['nft', 'delete', 'element', 'inet', '{self.table}', 'ban4', '{{ <ip> }}']
+            after: '48h'
+            ipv4only: true
+""")
+        os.chmod(conf, 0o600)
+        b = find_bin("reaction")
+        args = [b, "start", "-c", conf]
+        # Its control socket in our folder, where its version takes one.
+        if "--socket" in out(b, "start", "--help"):
+            args += ["--socket", os.path.join(self.work, "reaction.sock")]
+        self.spawn(args, "reaction", cwd=self.work)
+        wait_for(lambda: run("nft", "list", "table", "inet", self.table, check=False, quiet=True).returncode == 0,
+                 30, "reaction's table")
+        time.sleep(1)
+
+    def cleanup(self):
+        run("nft", "delete", "table", "inet", self.table, check=False, quiet=True)
+
+
+def ollama_models():
+    """The models the local Ollama has, or [] when it isn't running."""
+    import json
+    import urllib.request
+    try:
+        with urllib.request.urlopen(OLLAMA + "/api/tags", timeout=3) as r:
+            return [m["name"] for m in json.load(r).get("models", [])]
+    except Exception:
+        return []
+
+
+class InnerWarden(Tool):
+    key, name = "innerwarden", "Inner Warden"
+    block_limit = 180  # an AI call per attack
+    model = ""
+
+    @staticmethod
+    def available():
+        return find_bin("innerwarden-sensor") and find_bin("innerwarden-agent") and ollama_models()
+
+    def version(self):
+        v = out(find_bin("innerwarden-agent"), "--version").splitlines()
+        return (v[0] if v else "?") + f" (AI: Ollama {self.model}; nftables)"
+
+    def pids(self):
+        # Ollama does the deciding: its time and memory count too.
+        mine = super().pids()
+        o = out("pgrep", "-x", "ollama").split()
+        return mine + [int(x) for x in o if x.isdigit()]
+
+    def start(self):
+        import json
+        import urllib.request
+        models = ollama_models()
+        self.model = self.model or (models[0] if models else "")
+        if not self.model:
+            raise RuntimeError(f"no Ollama model at {OLLAMA}")
+        # Its block-ip-nftables skill adds to the set blacklist of table inet
+        # filter, which must exist and drop: made here, removed after.
+        self.made_table = run("nft", "list", "table", "inet", "filter", check=False, quiet=True).returncode != 0
+        if not self.made_table and run("nft", "list", "set", "inet", "filter", "blacklist", check=False,
+                                       quiet=True).returncode == 0:
+            raise RuntimeError("table inet filter already has a set blacklist (yours?); not touching it")
+        must("nft", "add", "table", "inet", "filter")
+        must("nft", "add", "set", "inet", "filter", "blacklist", "{ type ipv4_addr; }")
+        must("nft", "add", "chain", "inet", "filter", "xe-cmp-iw",
+             "{ type filter hook input priority -10; }")
+        must("nft", "add", "rule", "inet", "filter", "xe-cmp-iw", "ip", "saddr", "@blacklist", "drop")
+        data = os.path.join(self.work, "data")
+        os.makedirs(data, exist_ok=True)
+        sensor = os.path.join(self.work, "sensor.toml")
+        with open(sensor, "w") as f:
+            f.write(f"""[agent]
+host_id = "xe-cmp"
+
+[output]
+data_dir = "{data}"
+write_events = true
+
+[collectors.auth_log]
+enabled = true
+path = "{self.log}"
+
+[detectors.ssh_bruteforce]
+enabled = true
+threshold = 8
+window_seconds = 300
+""")
+        agent = os.path.join(self.work, "agent.toml")
+        with open(agent, "w") as f:
+            f.write(f"""[ai]
+enabled = true
+provider = "ollama"
+model = "{self.model}"
+base_url = "{OLLAMA}"
+
+[responder]
+enabled = true
+dry_run = false
+block_backend = "nftables"
+allowed_skills = ["block-ip-nftables"]
+""")
+        # Loaded into memory first, as the other tools are started first.
+        req = urllib.request.Request(OLLAMA + "/api/generate", method="POST",
+                                     data=json.dumps({"model": self.model, "prompt": "ok", "stream": False,
+                                                      "keep_alive": "30m"}).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=300) as r:
+            r.read()
+        self.spawn([find_bin("innerwarden-sensor"), "--config", sensor], "sensor")
+        self.spawn([find_bin("innerwarden-agent"), "--data-dir", data, "--config", agent], "agent",
+                   {"OLLAMA_BASE_URL": OLLAMA})
+        time.sleep(3)
+        for p in self.procs:
+            if p.poll() is not None:
+                raise RuntimeError("Inner Warden stopped at start")
+
+    def cleanup(self):
+        if getattr(self, "made_table", False):
+            run("nft", "delete", "table", "inet", "filter", check=False, quiet=True)
+        else:
+            run("nft", "delete", "chain", "inet", "filter", "xe-cmp-iw", check=False, quiet=True)
+            run("nft", "delete", "set", "inet", "filter", "blacklist", check=False, quiet=True)
 
 
 class CrowdSec(Tool):
@@ -503,7 +750,7 @@ def measure(tool, runs, lines, addr, work):
         for _ in range(runs):
             time.sleep(random.uniform(0, 2))  # not in step with anything a tool polls
             src = next(addr)
-            t = probe(tool.log, src, attack_lines(src), 60, work)
+            t = probe(tool.log, src, attack_lines(src), tool.block_limit, work)
             if isinstance(t, tuple):
                 times.append(t[0])
             else:
@@ -576,9 +823,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--runs", type=int, default=10)
     ap.add_argument("--lines", type=int, default=100000)
-    ap.add_argument("--tools", default="engine,fail2ban,crowdsec,crowdsec-1s",
+    ap.add_argument("--tools", default="engine,fail2ban,fail2ban-rs,reaction,crowdsec,crowdsec-1s,innerwarden",
                     help="crowdsec runs its firewall bouncer with the default update_frequency (10s), "
                          "crowdsec-1s with 1s")
+    ap.add_argument("--ollama-model", default="", help="the model Inner Warden asks (default: Ollama's first)")
     a = ap.parse_args()
     if os.geteuid() != 0:
         sys.exit("run as root")
@@ -592,16 +840,23 @@ def main():
     work = tempfile.mkdtemp(prefix="xe-cmp.")
     os.chmod(work, 0o755)
     wanted = [x.strip() for x in a.tools.split(",") if x.strip()]
+    InnerWarden.model = a.ollama_model
     makers = {"engine": (Engine, lambda: Engine(work)), "fail2ban": (Fail2ban, lambda: Fail2ban(work)),
+              "fail2ban-rs": (Fail2banRs, lambda: Fail2banRs(work)), "reaction": (Reaction, lambda: Reaction(work)),
+              "innerwarden": (InnerWarden, lambda: InnerWarden(work)),
               "crowdsec": (CrowdSec, lambda: CrowdSec(work, "10s")),
               "crowdsec-1s": (CrowdSec, lambda: CrowdSec(work, "1s", "crowdsec-1s"))}
     tools = []
     for k in wanted:
+        if k not in makers:
+            sys.exit(f"unknown tool {k} (known: {', '.join(makers)})")
         cls, make = makers[k]
         if cls.available():
             tools.append(make())
         else:
-            print(f"skipping {cls.name}: not installed", file=sys.stderr)
+            why = "Ollama isn't running or has no model" if cls is InnerWarden and find_bin("innerwarden-agent") \
+                else "not installed (tools/install_rivals.sh)"
+            print(f"skipping {cls.name}: {why}", file=sys.stderr)
     # A new attacker address for every measurement, each in its own /24
     # (xdp-engine caps automatic blocks per /24).
     n = len(tools) * (a.runs + 1)

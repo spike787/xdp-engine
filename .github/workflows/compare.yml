@@ -1,7 +1,9 @@
-name: Compare with fail2ban and CrowdSec
+name: Compare with fail2ban, fail2ban-rs, reaction and CrowdSec
 
 # tools/compare.py on a GitHub runner, with the current CrowdSec release
-# from CrowdSec's own repository and Ubuntu's fail2ban. Runs when the
+# from CrowdSec's own repository, Ubuntu's fail2ban, and fail2ban-rs and
+# reaction from tools/install_rivals.sh. Inner Warden needs a local AI
+# model (Ollama) to block, so it is measured on a laptop, not here. Runs when the
 # comparison itself changes, or by hand (Actions > this workflow > Run).
 # The tables end up in the run's summary and as an artifact.
 
@@ -16,7 +18,7 @@ on:
         default: "100000"
   pull_request:
     branches: [ "master" ]
-    paths: [ "tools/compare.py", ".github/workflows/compare.yml" ]
+    paths: [ "tools/compare.py", "tools/install_rivals.sh", ".github/workflows/compare.yml" ]
 
 permissions:
   contents: read
@@ -54,6 +56,13 @@ jobs:
         sudo nft delete table ip crowdsec 2>/dev/null || true
         sudo nft delete table ip6 crowdsec6 2>/dev/null || true
         sudo nft delete table inet f2b-table 2>/dev/null || true
+    - name: Install fail2ban-rs and reaction
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        for t in fail2ban-rs reaction; do
+          sudo -E tools/install_rivals.sh "$t" || echo "::warning::$t didn't install; compare.py skips it"
+        done
     - name: Compare
       run: |
         sudo tools/compare.py --runs "${{ inputs.runs || '20' }}" --lines "${{ inputs.lines || '100000' }}" | tee compare.md
