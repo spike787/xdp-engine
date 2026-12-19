@@ -14,7 +14,7 @@ tools/bench.sh's. Two measurements per tool:
      written to the log at once (more than any of the tools needs), and the
      attacker tries to connect every 0.3 ms or so; the time is from the
      write to the first refused connection. --runs times, a new address each.
-  2. A heavy log. --lines failed logins from many addresses, at most 4 each
+  2. A heavy log. --lines failed logins from many addresses, 2 each
      (under every tool's threshold, so nothing is blocked), then one attack
      burst. Measured: the time from writing the first line until the
      attacker is blocked (so the tool has read everything), the CPU time
@@ -771,9 +771,10 @@ def measure(tool, runs, lines, addr, work):
                     print(f"  {tool.name}: probe said {t}", file=sys.stderr)
         result["times"], result["lost"] = times, lost
 
-        # The heavy log: under every threshold, then one attack.
+        # The heavy log: under every threshold (reaction's README filter
+        # bans at 3), then one attack.
         bulk, s = [], stamp()
-        per_ip = 4
+        per_ip = 2
         for i in range(lines // per_ip):
             ip = f"198.19.{(i // 250) % 250 + 1}.{i % 250 + 1}" if i < 62500 else f"198.18.{200 + (i - 62500) // 250 % 50}.{i % 250 + 1}"
             user = f"u{i}"
