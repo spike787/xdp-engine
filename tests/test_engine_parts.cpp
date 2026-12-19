@@ -53,6 +53,13 @@ TEST(EngineOptions, DefaultsAndFlags) {
     EXPECT_FALSE(o->auth_log.empty());  // a file or "journald", whichever this host has
     EXPECT_DOUBLE_EQ(o->surge_min_syn_pps, 300);
     EXPECT_DOUBLE_EQ(o->surge_min_udp_pps, 250);
+    EXPECT_EQ(o->json_log, "");
+    EXPECT_FALSE(o->json_log_events);
+
+    o = parse({"lo", "--json-log", "/var/log/xdp-engine/events.json", "--json-log-events"});
+    ASSERT_TRUE(o);
+    EXPECT_EQ(o->json_log, "/var/log/xdp-engine/events.json");
+    EXPECT_TRUE(o->json_log_events);
 
     o = parse({"lo", "--enforce", "--db", "/var/lib/x/e.db", "--user", "xdp-engine", "--auth-log", "journald",
                "--dns-log", "/var/log/named/query.log", "--config-dir", "/etc/x", "--log-format", "json", "--log-level", "debug",

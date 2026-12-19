@@ -279,6 +279,7 @@ install:
 	install -m 0755 deploy/preremove.sh $(DESTDIR)$(PREFIX)/preremove
 	install -m 0644 deploy/xdp-engine.env $(DESTDIR)$(PREFIX)/xdp-engine.env.template
 	install -m 0644 VERSION $(DESTDIR)$(PREFIX)/VERSION
+	install -m 0644 deploy/logrotate/xdp-engine $(DESTDIR)$(PREFIX)/logrotate.conf
 	install -m 0644 deploy/nginx/xdp-engine.conf $(DESTDIR)$(PREFIX)/nginx/
 	install -m 0644 deploy/selinux/xdp_engine_nginx.cil $(DESTDIR)$(PREFIX)/selinux/
 	find dashboard -maxdepth 1 -type f \( -name '*.html' -o -name '*.css' -o -name '*.js' \) \

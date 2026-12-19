@@ -201,6 +201,7 @@ can also run on another host. More: [architecture](docs/ARCHITECTURE.md),
 - [Blocklists and providers](docs/lists.md): Spamhaus DROP, FireHOL, your own lists; who owns an address
 - [Enforcement](docs/enforcement.md): bouncer-xdp, bouncer-nft, privileges, services
 - [Local API](docs/local-api.md): decisions, evidence export, Prometheus metrics
+- [Integrations](docs/integrations.md): Telegram and email alerts, a JSON log for Elastic or Splunk, rules for some countries
 - [Installing](docs/install.md): packages, `xdp-engine setup`, checking a download, building packages
 - [Benchmarks](docs/benchmarks.md): drop cost against iptables and nftables, block latency
 - [Accuracy](docs/accuracy.md): catch rates and false alarms on public data, rule samples

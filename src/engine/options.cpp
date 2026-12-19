@@ -97,6 +97,10 @@ std::optional<Options> parse_options(const std::vector<std::string>& args, std::
             o.dns_log = args[++i];
         } else if (arg == "--db" && has_value) {
             o.db_path = args[++i];
+        } else if (arg == "--json-log" && has_value) {
+            o.json_log = args[++i];
+        } else if (arg == "--json-log-events") {
+            o.json_log_events = true;
         } else if (arg == "--config-dir" && has_value) {
             o.config_dir = args[++i];
         } else if (arg == "--user" && has_value) {
@@ -135,7 +139,7 @@ void print_usage(const char* argv0) {
               << " <iface> [--enforce] [--no-xdp] [--allow IP|RANGE]... [--never-block IP|RANGE]... [--trusted-proxy IP|RANGE]... "
                  "[--auth-log P|journald] "
                  "[--access-log P] [--inline-check SOCKET|auto|off] [--inline-user NAME]... [--host-watch on|off] [--web-root DIR]... [--dns-log P] [--surge-min-syn N] [--surge-min-udp N] [--state-dir D] [--db FILE] [--db-max-mb N] [--ipv6-prefix N] "
-                 "[--config-dir D] [--user NAME] [--log-level L] [--log-format text|json]\n";
+                 "[--config-dir D] [--user NAME] [--log-level L] [--log-format text|json] [--json-log FILE [--json-log-events]]\n";
     std::cerr << "       sudo " << argv0 << " cleanup <iface>\n";
     std::cerr << "       sudo " << argv0 << " report [DB]   (report.md next to the database)\n";
     std::cerr << "       " << argv0 << " init-db [FILE]\n";

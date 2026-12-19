@@ -1,0 +1,12 @@
+# The engine's JSON log (--json-log /var/log/xdp-engine/events.json).
+# The engine notices the file was moved and starts a new one.
+/var/log/xdp-engine/*.json {
+    daily
+    rotate 14
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0640 xdp-engine xdp-engine-data
+    su xdp-engine xdp-engine-data
+}

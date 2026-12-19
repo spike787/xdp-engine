@@ -52,6 +52,7 @@
 #include "log_detectors.h"
 #include "login_trust.h"
 #include "logger.h"
+#include "json_log.h"
 #include "notifier.h"
 #include "options.h"
 #include "packs.h"
@@ -303,11 +304,22 @@ int run_engine(const Options& o) {
     const char* mode_str = o.enforce ? "ENFORCE" : "DETECT";
     try {
         // --- Setup, as root -------------------------------------------------
+        // Before storage: it's told of every action until it closes.
+        std::unique_ptr<jsonlog::Writer> json_log;
         Storage storage{o.db_path};
         {
             RetentionPolicy retention;
             retention.max_bytes = static_cast<int64_t>(o.db_max_mb * 1024 * 1024);
             storage.set_retention(retention);
+        }
+        // --json-log: alerts and actions as ECS JSON lines.
+        if (!o.json_log.empty()) {
+            json_log = std::make_unique<jsonlog::Writer>(o.json_log, o.json_log_events);
+            if (const std::string why = json_log->open_now(); !why.empty()) {
+                throw std::runtime_error("--json-log: can't open " + why);
+            }
+            storage.set_action_observer([j = json_log.get()](const ActionRecord& a) { j->action(a); });
+            log_info("JSON log: " + o.json_log + (o.json_log_events ? " (alerts, actions and events)" : " (alerts and actions)"));
         }
         storage.insert_action({get_iso_time_str(), "", "mode_change", mode_str});
         struct timespec init_ts;
@@ -399,6 +411,7 @@ int run_engine(const Options& o) {
         RiskBook risk{[&storage](const RiskRow& r) { storage.save_risk(r); }};
         risk.load(storage.load_risk(evtime::now_ms() - RetentionPolicy{}.offenders_ms, RiskBook::kMaxTracked));
         sink.set_risk(&risk);
+        sink.set_json_log(json_log.get());
         // Blocklists and the provider database (lists.h): downloaded once a
         // day by their own thread; in enforce mode the lists go to the
         // bouncers through local-api's /lists. Never what is allowlisted
@@ -553,7 +566,18 @@ int run_engine(const Options& o) {
                 {"webhooks_sent", notifier.sent()},
                 {"webhooks_failed", notifier.failed()},
                 {"webhooks_dropped", notifier.dropped()},
+                {"alerts_severity_low", sink.alerts_of_severity(1)},
+                {"alerts_severity_medium", sink.alerts_of_severity(2)},
+                {"alerts_severity_high", sink.alerts_of_severity(3)},
+                {"alerts_severity_critical", sink.alerts_of_severity(4)},
+                {"json_log_lines", json_log ? json_log->lines() : 0},
+                {"json_log_failed", json_log ? json_log->failed() : 0},
             };
+            for (const auto& c : notifier.channel_stats()) {
+                all.push_back({c.name + "_sent", c.sent});
+                all.push_back({c.name + "_failed", c.failed});
+                all.push_back({c.name + "_held", c.held});
+            }
             for (auto& c : inputs.counters()) all.push_back(std::move(c));
             return all;
         }};

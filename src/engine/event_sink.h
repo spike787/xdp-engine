@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "event.h"
+#include "json_log.h"
 #include "playbook_runner.h"
 #include "risk.h"
 #include "rule_engine.h"
@@ -60,6 +61,8 @@ public:
     // Every alert also adds to its address's risk score; a cross-service
     // event it produces is handled like any other event.
     void set_risk(RiskBook* risk) { risk_ = risk; }
+    // Alerts (and, if it asks, stored events) also go to this JSON log.
+    void set_json_log(jsonlog::Writer* j) { json_ = j; }
 
     // Events with persist=false (one per HTTP request, say) only feed the
     // rules; the rest are logged and stored first.
@@ -72,14 +75,20 @@ public:
     // Forgeable events and alerts over the per-minute budget: not stored.
     std::uint64_t events_not_stored() const { return event_budget_.refused(); }
     std::uint64_t alerts_not_stored() const { return alert_budget_.refused(); }
+    // Alerts acted on, by severity: low, medium, high, critical.
+    std::uint64_t alerts_of_severity(int rank) const {
+        return rank >= 1 && rank <= 4 ? by_severity_[rank - 1].load(std::memory_order_relaxed) : 0;
+    }
 
 private:
     std::atomic<std::uint64_t> events_{0}, alerts_{0}, rule_ns_{0};
+    std::atomic<std::uint64_t> by_severity_[4]{};
     void run_rules(const Event& e);
     RuleEngine& rules_;
     PlaybookRunner& runner_;
     Storage& storage_;
     RiskBook* risk_ = nullptr;
+    jsonlog::Writer* json_ = nullptr;
     MinuteBudget event_budget_{"events", kSpoofableEventsPerMinute};
     MinuteBudget alert_budget_{"alerts", kSpoofableAlertsPerMinute};
 };

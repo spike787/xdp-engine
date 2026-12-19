@@ -103,6 +103,9 @@ popup. From another machine, use an SSH tunnel (`ssh -L
 - `--log-level debug|info|warn|error` and `--log-format text|json`. Every
   line is flushed as it's written; with `json`, stdout is one JSON object
   per line and the startup checks go to stderr.
+- `--json-log FILE` (and `--json-log-events`): alerts and actions (and
+  every stored event) as Elastic Common Schema JSON lines, for a SIEM
+  ([integrations](integrations.md#json-log-for-a-siem)).
 - `./build/engine --check-config [DIR]` checks `rules.yaml`,
   `playbooks.yaml` and the parsers (no root needed) and prints each
   rule's block lengths.

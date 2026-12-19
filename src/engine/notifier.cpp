@@ -10,12 +10,15 @@
 #include <ctime>
 #include <nlohmann/json.hpp>
 
+#include "engine_log.h"
 #include "logger.h"
 
 NotifierConfig notifier_config_from_env() {
     NotifierConfig c;
     if (const char* u = std::getenv("NOTIFY_WEBHOOK_URL")) c.url = u;
     if (const char* s = std::getenv("NOTIFY_WEBHOOK_SECRET")) c.secret = s;
+    c.telegram = notify::Telegram::from_env();
+    c.email = notify::Email::from_env();
     return c;
 }
 
@@ -65,13 +68,46 @@ std::string webhook_payload(const Alert& alert) {
     return j.dump();
 }
 
-Notifier::Notifier(NotifierConfig config) : config_(std::move(config)) {
+notify::Message alert_message(const Alert& a, const std::string& host) {
+    notify::Message m;
+    const bool block = a.action == "block";
+    m.subject = "[xdp-engine] " + a.rule + " " + a.who() + " (" + a.severity + ")";
+    m.text = std::string(block ? "Blocked: " : "Alert: ") + a.rule + "\n";
+    if (!a.src_ip.empty()) m.text += "From: " + a.src_ip + "\n";
+    if (!a.user.empty()) m.text += "User: " + a.user + "\n";
+    m.text += "Severity: " + a.severity + "\n";
+    if (block) m.text += "Blocked for: " + std::to_string(a.block_seconds) + " s\n";
+    if (!a.mitre.empty()) m.text += "MITRE ATT&CK: " + a.mitre + "\n";
+    if (!a.detail.empty()) m.text += "Detail: " + a.detail + "\n";
+    m.text += "Host: " + host + "\nTime: " + (a.ts_iso.empty() ? get_iso_time_str() : a.ts_iso) + "\n";
+    if (!a.src_ip.empty()) m.text += "\nMore: engine-cli why " + a.src_ip;
+    return m;
+}
+
+Notifier::Notifier(NotifierConfig config) : config_(std::move(config)), host_(notify::host_name()) {
+    static const bool curl_ready = curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK;
+    if (!config_.telegram.token.empty() || !config_.telegram.chat.empty()) {
+        if (const std::string why = notify::Telegram::check(config_.telegram); !why.empty()) {
+            xlog::error("NOTIFY", why + "; Telegram messages are off");
+        } else if (curl_ready) {
+            channels_.push_back(std::make_unique<notify::Telegram>(config_.telegram));
+            xlog::info("NOTIFY", "Telegram messages on (alerts of severity " + config_.telegram.min_severity +
+                                     " and up)");
+        }
+    }
+    if (!config_.email.url.empty() || !config_.email.to.empty()) {
+        if (const std::string why = notify::Email::check(config_.email); !why.empty()) {
+            xlog::error("NOTIFY", why + "; email alerts are off");
+        } else if (curl_ready) {
+            channels_.push_back(std::make_unique<notify::Email>(config_.email));
+            xlog::info("NOTIFY", "email alerts on (severity " + config_.email.min_severity + " and up)");
+        }
+    }
     if (config_.url.empty()) return;
     if (const std::string why = check_webhook_url(config_.url); !why.empty()) {
         xlog::error("NOTIFY", why + "; webhook notifications are off");
         return;
     }
-    static const bool curl_ready = curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK;
     if (!curl_ready) {
         xlog::error("NOTIFY", "curl could not be initialised; webhook notifications are off");
         return;
@@ -95,12 +131,23 @@ void Notifier::notify(const Alert& alert) {
                              (alert.action == "block" ? ", BlockDuration=" + std::to_string(alert.block_seconds) + "s"
                                                       : ", alert only"),
                {{"rule", alert.rule}, {"ip", alert.src_ip}, {"severity", alert.severity}});
+    if (!channels_.empty()) {
+        const notify::Message m = alert_message(alert, host_);
+        for (auto& c : channels_) c->offer(alert.severity, m);
+    }
     if (!worker_.joinable()) return;
     enqueue(webhook_payload(alert));
 }
 
+std::vector<notify::ChannelStats> Notifier::channel_stats() const {
+    std::vector<notify::ChannelStats> out;
+    for (const auto& c : channels_) out.push_back(c->stats());
+    return out;
+}
+
 void Notifier::notify_text(const std::string& kind, const std::string& text,
                            const std::vector<std::pair<std::string, std::string>>& fields) {
+    for (auto& c : channels_) c->offer("", {"[xdp-engine] " + kind + " on " + host_, text + "\nHost: " + host_});
     if (!worker_.joinable()) return;
     nlohmann::json body{{"text", text}, {"kind", kind}};
     for (const auto& [k, v] : fields) body[k] = v;

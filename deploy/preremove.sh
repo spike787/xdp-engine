@@ -12,6 +12,7 @@
 #                nginx still reloads once the snippet is gone
 #   sockets      removed
 #   SELinux      the policy module removed
+#   logrotate    /etc/logrotate.d/xdp-engine removed
 #
 # The database, settings, users and groups stay (uninstall.sh --purge, or
 # removing the deb with --purge, removes those).
@@ -54,6 +55,8 @@ if [[ -x $setup_cmd ]]; then
 fi
 
 rm -f /run/xdp_engine.sock /run/xdp_engine-inline.sock
+# Logs in /var/log/xdp-engine stay.
+rm -f /etc/logrotate.d/xdp-engine
 if command -v semodule >/dev/null 2>&1 && semodule -l 2>/dev/null | grep -qx xdp_engine_nginx; then
     semodule -r xdp_engine_nginx >/dev/null 2>&1 || true
 fi

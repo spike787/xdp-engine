@@ -48,6 +48,9 @@ struct MetricsSummary {
     long long active_decisions = 0; // storage.get_active_decisions().size()
     long long alerts_total = 0;     // alerts ever recorded (pruning doesn't lower it)
     long long events_total = 0;     // events ever recorded (pruning doesn't lower it)
+    // Address ranges from public blocklists, by list (lists.yaml; only
+    // in enforce mode are they stored and sent to the bouncers).
+    std::vector<std::pair<std::string, long long>> list_ranges;
     // The engine's own counters since it last started (engine_counters
     // table), and when it last wrote them (0: never).
     std::vector<std::pair<std::string, std::uint64_t>> engine_counters;
@@ -74,8 +77,30 @@ inline const std::vector<std::pair<std::string, std::string>>& engine_counter_he
         {"webhooks_sent", "Webhook notifications delivered."},
         {"webhooks_failed", "Webhook notifications given up on after every attempt."},
         {"webhooks_dropped", "Webhook notifications dropped because the queue was full."},
+        {"telegram_sent", "Telegram messages delivered."},
+        {"telegram_failed", "Telegram messages given up on after every attempt."},
+        {"telegram_held", "Alerts not sent to Telegram because of its per-minute limit."},
+        {"email_sent", "Alert emails delivered."},
+        {"email_failed", "Alert emails given up on after every attempt."},
+        {"email_held", "Alerts not emailed because of the per-hour limit."},
+        {"json_log_lines", "Lines written to the JSON log (--json-log)."},
+        {"json_log_failed", "Lines the JSON log could not write."},
     };
     return help;
+}
+
+// A label value: backslash, quote and newline escaped.
+inline std::string prom_label(const std::string& v) {
+    std::string out;
+    for (char c : v) {
+        if (c == '\\' || c == '"') out += '\\';
+        if (c == '\n') {
+            out += "\\n";
+            continue;
+        }
+        out += c;
+    }
+    return out;
 }
 
 // Builds the full GET /metrics response body in Prometheus's classic text
@@ -97,6 +122,30 @@ inline std::string format_prometheus_metrics(const MetricsSummary& m) {
     out << "# HELP xdp_engine_decisions_active Decisions currently serving an active block (see GET /decisions).\n"
         << "# TYPE xdp_engine_decisions_active gauge\n"
         << "xdp_engine_decisions_active " << m.active_decisions << "\n";
+
+    if (!m.list_ranges.empty()) {
+        out << "# HELP xdp_engine_list_ranges Address ranges from a public blocklist that the bouncers block.\n"
+            << "# TYPE xdp_engine_list_ranges gauge\n";
+        for (const auto& [list, n] : m.list_ranges) {
+            out << "xdp_engine_list_ranges{list=\"" << prom_label(list) << "\"} " << n << "\n";
+        }
+    }
+
+    // Alerts by severity, since the engine started.
+    {
+        bool header = false;
+        for (const char* sev : {"low", "medium", "high", "critical"}) {
+            for (const auto& [name, value] : m.engine_counters) {
+                if (name != std::string("alerts_severity_") + sev) continue;
+                if (!header) {
+                    out << "# HELP xdp_engine_alerts_by_severity_total Alerts the rules raised, by severity, since the engine started.\n"
+                        << "# TYPE xdp_engine_alerts_by_severity_total counter\n";
+                    header = true;
+                }
+                out << "xdp_engine_alerts_by_severity_total{severity=\"" << sev << "\"} " << value << "\n";
+            }
+        }
+    }
 
     // The engine's own counters: reset when it restarts, as Prometheus
     // counters may.

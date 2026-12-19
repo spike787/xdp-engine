@@ -30,8 +30,9 @@ RestartSec=2
 # needed). CAP_NET_ADMIN also subscribes to the kernel's process events.
 CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_FOWNER CAP_BPF CAP_CHOWN CAP_SETUID CAP_SETGID CAP_SETPCAP CAP_NET_ADMIN CAP_KILL
 ProtectSystem=strict
-# /run for the control socket, /tmp for "engine-cli export".
-ReadWritePaths=/var/lib/xdp-engine /run /tmp
+# /run for the control socket, /tmp for "engine-cli export", and the JSON
+# log's folder if there is one (--json-log).
+ReadWritePaths=/var/lib/xdp-engine /run /tmp -/var/log/xdp-engine
 # read-only, not yes: the break-in watch reads ~/.ssh/authorized_keys.
 ProtectHome=read-only
 PrivateDevices=yes

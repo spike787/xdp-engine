@@ -10,6 +10,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -132,6 +133,9 @@ public:
     std::map<std::string, int> alert_counts(int64_t since_ms);
     void insert_alert(const Alert& a);
     void insert_action(const ActionRecord& act);
+    // Also told of every action recorded (the engine's JSON log). Set
+    // before other threads use this Storage.
+    void set_action_observer(std::function<void(const ActionRecord&)> f) { action_observer_ = std::move(f); }
 
     // Blocks until every row queued so far is written. Reads call it first,
     // so the same process always sees its own writes.
@@ -212,6 +216,7 @@ public:
     MetricsSummary get_metrics_summary();
 
 private:
+    std::function<void(const ActionRecord&)> action_observer_;
     using QueuedRow = std::variant<Event, Alert, ActionRecord>;
 
     void open_db(const std::string& db_path, int flags);

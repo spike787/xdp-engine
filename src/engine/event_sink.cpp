@@ -79,6 +79,9 @@ void EventSink::run_rules(const Event& e) {
     for (auto& a : alerts) {
         // Forgeable alerts past the budget: no log line, no playbook, no row.
         if (a.spoofable && !alert_budget_.take(a.rule, evtime::now_ms())) continue;
+        if (const int rank = jsonlog::severity_number(a.severity)) {
+            by_severity_[rank - 1].fetch_add(1, std::memory_order_relaxed);
+        }
         print_log("[ALERT]", a.rule + " " + a.who() + " (" + a.severity + ", action " + a.action + ")" +
                                  (a.detail.empty() ? "" : ": " + a.detail),
                   "\x1b[35m",
@@ -86,6 +89,7 @@ void EventSink::run_rules(const Event& e) {
                    {"mitre", a.mitre}, {"event_ts", a.ts_iso}});
         runner_.execute(a);
         storage_.insert_alert(a);
+        if (json_) json_->alert(a);
         if (risk_) {
             if (auto cross = risk_->add(a, evtime::now_ms())) (*this)(*cross);
         }
@@ -105,5 +109,6 @@ void EventSink::operator()(const Event& e) {
         xlog::debug("EVENT", e.type + " from " + e.src_ip, ef);
     }
     storage_.insert_event(e);
+    if (json_) json_->event(e);
     run_rules(e);
 }

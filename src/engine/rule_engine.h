@@ -123,6 +123,11 @@ struct RuleDef {
     //              for sendmail is not a webshell)
     std::vector<std::string> unless_regex;
     std::vector<std::shared_ptr<const RE2>> unless_re;
+    //   country / not_country   only sources whose network is registered
+    //              in one of these countries / in none of them (ISO codes;
+    //              the provider database must be on: with it off, or the
+    //              country unknown, the event doesn't count)
+    std::vector<std::string> countries, not_countries;
     int64_t cooldown_ms = 0;
     //   reset_on   event types that clear this key's count (a successful
     //              login ends a run of a user's typos)

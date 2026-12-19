@@ -185,6 +185,15 @@ restarts, as Prometheus counters may:
 | `rule_state_overflow` | times the rules had no room to track another source |
 | `http_lines_oversized`, `http_lines_unparsed`, `http_lines_proxy_unattributed` | web log lines skipped, and why |
 | `webhooks_sent`, `webhooks_failed`, `webhooks_dropped` | webhook notifications |
+| `telegram_sent`, `telegram_failed`, `telegram_held` | Telegram messages (held: over the per-minute limit) |
+| `email_sent`, `email_failed`, `email_held` | alert emails (held: over the per-hour limit) |
+| `json_log_lines`, `json_log_failed` | lines written to the JSON log (`--json-log`) |
+
+Alerts are also counted by severity,
+`xdp_engine_alerts_by_severity_total{severity="low|medium|high|critical"}`,
+and `xdp_engine_list_ranges{list="..."}` is how many ranges of each
+public blocklist the bouncers are blocking (enforce mode;
+[lists](lists.md)).
 
 `xdp_engine_counters_timestamp_seconds` says when they were last written.
 

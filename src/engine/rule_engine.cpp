@@ -70,7 +70,7 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
         "mitre", "action", "block_seconds", "approval", "patterns", "spoofable", "group_by", "distinct",
         "detail_contains", "status", "cooldown_seconds", "reset_on", "sum", "max_blocks_per_minute",
         "skip_static", "ratio_of", "min_ratio", "simulate", "ignore_domains", "alert_each", "method", "path", "unless",
-        "query"};
+        "query", "country", "not_country"};
     static const std::unordered_set<std::string> severities = {"low", "medium", "high", "critical"};
 
     std::vector<std::string> errors;
@@ -188,6 +188,21 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
                         r.unless_re.push_back(re);
                     }
                 }
+                for (const char* key : {"country", "not_country"}) {
+                    if (!node[key]) continue;
+                    const auto list = node[key].IsSequence() ? node[key].as<std::vector<std::string>>()
+                                                             : std::vector<std::string>{node[key].as<std::string>()};
+                    auto& into = std::string(key) == "country" ? r.countries : r.not_countries;
+                    for (const auto& c : list) {
+                        const std::uint16_t code = AsnDb::encode_cc(c);
+                        if (!code) {
+                            err(std::string(key) + ": \"" + c + "\" is not a two-letter country code (US, DE, ...)");
+                            continue;
+                        }
+                        into.push_back(AsnDb::decode_cc(code));
+                    }
+                }
+                if (!r.countries.empty() && !r.not_countries.empty()) err("use country or not_country, not both");
                 if (node["status"]) {
                     r.status = node["status"].IsSequence() ? node["status"].as<std::vector<int>>()
                                                            : std::vector<int>{node["status"].as<int>()};
@@ -235,6 +250,7 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
                     err("http_scanner rule needs patterns (User-Agent substrings of scanning tools)");
                 }
             } else if (r.type == "sequence") {
+                if (node["country"] || node["not_country"]) err("country and not_country are for threshold rules");
                 if (!node["steps"]) err("sequence rule needs steps");
                 else {
                     r.steps = node["steps"].as<std::vector<std::string>>();
@@ -515,6 +531,17 @@ std::vector<Alert> RuleEngine::process(const Event& in) {
                             [&](const auto& re) { return RE2::PartialMatch(e.detail, *re); })) {
                 continue;
             }
+            // country / not_country: only addresses whose network's country
+            // is known (the provider database is on and has it).
+            if (!rule.countries.empty() || !rule.not_countries.empty()) {
+                const std::string cc = providers_ ? providers_->country_of(e.src_ip) : "";
+                if (cc.empty()) continue;
+                const auto in = [&cc](const std::vector<std::string>& v) {
+                    return std::find(v.begin(), v.end(), cc) != v.end();
+                };
+                if (!rule.countries.empty() && !in(rule.countries)) continue;
+                if (!rule.not_countries.empty() && in(rule.not_countries)) continue;
+            }
             const std::string key = field_of(e, rule.group_by);
             if (key.empty() && rule.group_by == "asn") continue;
             if (rule.cooldown_ms > 0) {
@@ -770,6 +797,10 @@ std::string state_shape(const RuleDef& r) {
     for (int st : r.status) s += std::to_string(st) + ",";
     s += "|" + r.path_regex + "|" + r.query_regex + "|";
     for (const auto& u : r.unless_regex) s += u + ",";
+    s += "|";
+    for (const auto& c : r.countries) s += c + ",";
+    s += "!";
+    for (const auto& c : r.not_countries) s += c + ",";
     s += "|";
     for (const auto& m : r.methods) s += m + ",";
     s += "|";

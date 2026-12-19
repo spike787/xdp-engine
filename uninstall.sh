@@ -7,7 +7,7 @@
 #                                inline check (deploy/preremove.sh); keeps
 #                                the database (/var/lib/xdp-engine) and
 #                                settings (/etc/xdp-engine) for a later install
-#   sudo ./uninstall.sh --purge  also the database, settings, users and groups
+#   sudo ./uninstall.sh --purge  also the database, settings, the JSON log, users and groups
 set -euo pipefail
 
 PREFIX=/opt/xdp-engine
@@ -42,7 +42,7 @@ done
 
 if [[ $purge == yes ]]; then
     echo "Removing data, settings, users and groups..."
-    rm -rf "$DATA" "$CONF"
+    rm -rf "$DATA" "$CONF" /var/log/xdp-engine
     for u in xdp-engine xdp-engine-api xdp-engine-bouncer; do
         id "$u" >/dev/null 2>&1 && userdel "$u" 2>/dev/null
     done

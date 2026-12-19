@@ -11,7 +11,9 @@
 #                     xdp-engine-api, xdp-engine-bouncer (one per service),
 #                     group xdp-engine (people who may use engine-cli),
 #                     group xdp-engine-data (may read the database)
-#   folders           /var/lib/xdp-engine (data), /etc/xdp-engine (settings)
+#   folders           /var/lib/xdp-engine (data), /etc/xdp-engine (settings),
+#                     /var/log/xdp-engine (the JSON log, if you turn it on)
+#   logrotate         /etc/logrotate.d/xdp-engine, for that log
 #   settings file     /etc/xdp-engine/xdp-engine.env with the interface of
 #                     the default route and new random tokens
 #   SELinux           the policy module that lets nginx ask the engine
@@ -60,6 +62,12 @@ chmod -R g-w,o-rwx "$DATA"
 chmod 2750 "$DATA"
 if [[ -d $DATA/exports ]]; then chmod 2750 "$DATA/exports"; fi
 install -d -m 0700 -o "$SVC_USER" -g "$DATA_GROUP" "$DATA/state"
+
+# The JSON log's folder (--json-log), and its rotation.
+install -d -m 2750 -o "$SVC_USER" -g "$DATA_GROUP" /var/log/xdp-engine
+if [[ -d /etc/logrotate.d && -f $PREFIX/logrotate.conf ]]; then
+    install -m 0644 -o root -g root "$PREFIX/logrotate.conf" /etc/logrotate.d/xdp-engine
+fi
 
 # Settings anyone on the host may read (the engine reads them after
 # switching user); only the .env file, which holds tokens, is private.
