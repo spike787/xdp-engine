@@ -199,6 +199,7 @@ can also run on another host. More: [architecture](docs/ARCHITECTURE.md),
 - [Tuning](docs/tuning.md): turning rules off, simulating them, ignoring some events
 - [The break-in watch](docs/break-in.md): what it catches on the host, and what it can't
 - [Blocklists and providers](docs/lists.md): Spamhaus DROP, FireHOL, your own lists; who owns an address
+- [How it compares](docs/comparison.md): XDP packet filters (XDP-Firewall, xdp-filter, xFW, FlowSentryX) and eBPF HIDS (ehids-agent, Hades)
 - [Enforcement](docs/enforcement.md): bouncer-xdp, bouncer-nft, privileges, services
 - [Local API](docs/local-api.md): decisions, evidence export, Prometheus metrics
 - [Installing](docs/install.md): packages, `xdp-engine setup`, checking a download, building packages
