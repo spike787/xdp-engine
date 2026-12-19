@@ -39,6 +39,7 @@ BODY_ATTACKER=10.202.0.7
 PLAIN_POSTER=10.202.0.8
 SSH_PROBER=10.202.0.9
 SSH_CHECKER=10.202.0.10
+SHELL_USER=10.202.0.11   # requests a webshell the break-in watch found
 WEB_PORT=8080
 SSH_PORT=2222
 API_PORT=18089
@@ -131,7 +132,7 @@ ip link set "$PEER_IF" netns "$NS"
 ip addr add "$HOST_IP/16" dev "$HOST_IF"
 ip link set "$HOST_IF" up
 ip netns exec "$NS" ip link set lo up
-for a in "$SSH_GUESSER" "$SSH_USER" "$SSH_LUCKY" "$LONG_LINE" "$HEADER_ATTACKER" "$BODY_ATTACKER" "$PLAIN_POSTER" "$SSH_PROBER" "$SSH_CHECKER"; do ip netns exec "$NS" ip addr add "$a/16" dev "$PEER_IF"; done
+for a in "$SSH_GUESSER" "$SSH_USER" "$SSH_LUCKY" "$LONG_LINE" "$HEADER_ATTACKER" "$BODY_ATTACKER" "$PLAIN_POSTER" "$SSH_PROBER" "$SSH_CHECKER" "$SHELL_USER"; do ip netns exec "$NS" ip addr add "$a/16" dev "$PEER_IF"; done
 for i in $(seq 1 120); do
     ip netns exec "$NS" ip addr add "10.202.1.$i/16" dev "$PEER_IF"
     ip netns exec "$NS" ip addr add "10.202.2.$i/16" dev "$PEER_IF"
@@ -363,7 +364,6 @@ if wait_for 10 test "$(rule_alerts HOST_WEBSHELL_FILE)" -ge 1; then
 else
     fail "no HOST_WEBSHELL_FILE"
 fi
-SHELL_USER=10.202.1.140
 ip netns exec "$NS" curl -s -o /dev/null -m 3 --interface "$SHELL_USER" -d 'p=system("id");' \
     "http://$HOST_IP:$WEB_PORT/upd.php" || true
 if wait_for 10 has_alert HOST_WEBSHELL_USED "$SHELL_USER"; then
