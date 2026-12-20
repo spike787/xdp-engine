@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.0.1 (2026-12-20)
+
+- **The one-line installer works on Ubuntu and Debian.** GitHub stores a
+  `~` in a file name as `.`, so 2.0.0's `get.sh` found no deb
+  (`2.0.0-1~ubuntu24.04`), and its `SHA256SUMS` listed names the
+  downloads didn't have. The release now names the files as GitHub
+  publishes them before writing `SHA256SUMS`, and `get.sh` accepts either
+  form (so `--version 2.0.0` works too). Fedora was not affected.
+
 ## 2.0.0 (2026-12-20)
 
 What started as fail2ban-style blocking in XDP now also sees inside web

@@ -45,6 +45,9 @@ jobs:
     - name: Checksums
       run: |
         cp get.sh dist/
+        # GitHub would store "~" (1.0-1~ubuntu24.04) as "."; name the files
+        # as they will be published, so SHA256SUMS matches the downloads.
+        for f in dist/*~*; do [ -e "$f" ] && mv -- "$f" "${f//\~/.}"; done
         cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
     - uses: actions/attest-build-provenance@v2
       with:
