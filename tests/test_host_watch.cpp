@@ -531,20 +531,19 @@ TEST(HostWatchTest, RootByWayOfAWebAccount) {
     fake_proc(s, 207, "bash", 1000, 1, "bash");
     Collector c;
     HostWatch w{options(s), c.cb()};
-    for (int pid : {200, 201, 203, 204, 205}) w.on_exec(pid);
-    w.on_uid(206, kWebUid, 0);  // setuid(0) worked for a web process
-    w.on_uid(207, 1000, 0);
-    w.on_uid(206, kWebUid, kWebUid);
+    // An admin's `sudo -u www-data php`: the program runs as the web
+    // account, started by root (sudo). Not root by way of the web account.
+    fake_setuid(s, 70, "sudo", 1000, 0, 1);
+    fake_proc(s, 208, "php", kWebUid, 70, "php x.php");
+    for (int pid : {200, 201, 203, 204, 205, 206, 207, 208}) w.on_exec(pid);
     w.on_exec(200);  // the same process again: once
     const auto r = c.of("host_web_root");
-    ASSERT_EQ(r.size(), 3u);
+    ASSERT_EQ(r.size(), 2u);
     EXPECT_EQ(r[0].pid, 200);
     EXPECT_NE(r[0].detail.find("root by way of " + std::to_string(kWebUid) + ": sudo (pid 200)"), std::string::npos)
         << r[0].detail;
     EXPECT_EQ(r[1].pid, 201);
     EXPECT_NE(r[1].detail.find("started by a process of " + std::to_string(kWebUid)), std::string::npos) << r[1].detail;
-    EXPECT_EQ(r[2].pid, 206);
-    EXPECT_NE(r[2].detail.find("switched to root"), std::string::npos);
 }
 
 TEST(HostWatchTest, ProgramsRunFromMemory) {

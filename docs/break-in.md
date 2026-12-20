@@ -19,7 +19,7 @@ off.
 | `HOST_SSH_KEY` (high) | a key was added to `~/.ssh/authorized_keys` of root or anyone under `/home` | alerts |
 | `HOST_CRON` (medium) | a cron job was written (`/etc/crontab`, `/etc/cron.d`, `/etc/cron.{hourly,daily,weekly,monthly}`, the cron spool) | alerts |
 | `HOST_WEB_CRON` (critical) | the same, for the web server's account | alerts |
-| `HOST_WEB_ROOT` (critical) | root by way of the web server's account: it ran a set-user-ID program as root (`sudo`, `su`, `pkexec`), switched to root (`setuid(0)`), or one of its processes started a program running as root, which is what a kernel exploit's shell looks like | alerts |
+| `HOST_WEB_ROOT` (critical) | root by way of the web server's account: it ran a set-user-ID program as root (`sudo`, `su`, `pkexec`), or one of its processes started a program running as root, which is what a kernel exploit's shell looks like | alerts |
 | `HOST_MEMFD_EXEC` (critical) | the web server's account ran a program from memory (`memfd_create` and `fexecve`, or `execve("/proc/self/fd/N")`): fileless malware, nothing on disk to find | kills the process |
 | `HOST_KERNEL_MODULE` (high) | a kernel module loaded, after the engine started, that is unsigned or built outside the kernel tree (taint letters `E`, `O`, `F`, `P`): how rootkits get into the kernel | alerts |
 
@@ -41,9 +41,11 @@ replaces them.
   first 512 KB are read.
 - **Sockets:** `/proc/net/tcp` and `tcp6` every 5 seconds. Each
   connection is reported once.
-- **Root:** the process events also report user ID changes. At each
-  program start the engine compares the real and effective user IDs in
-  `/proc/PID/status`, and the parent's.
+- **Root:** at each program start the engine compares the real and
+  effective user IDs in `/proc/PID/status`, and the parent's. User ID
+  changes on their own are not used: root dropping to a web account
+  (`sudo -u nginx ...`, a service starting its workers) passes through
+  "real nginx, effective root" on the way.
 - **Programs run from memory:** after it drops root, the engine can't read
   another account's `/proc/PID/exe`, so it goes by the name the kernel
   gives such a program: `memfd:NAME` (`fexecve`), or just a number

@@ -760,8 +760,8 @@
   action: alert
 
 # Root by way of the web server's account: it ran a set-user-ID program
-# (sudo, su, pkexec), switched to root, or one of its processes started a
-# program running as root (what a kernel exploit's shell looks like).
+# (sudo, su, pkexec), or one of its processes started a program running as
+# root (what a kernel exploit's shell looks like).
 - name: HOST_WEB_ROOT
   type: threshold
   match_type: host_web_root

@@ -142,14 +142,13 @@ public:
                 const auto* m = static_cast<const cn_msg*>(NLMSG_DATA(h));
                 if (m->len < sizeof(proc_event)) continue;
                 const auto* e = reinterpret_cast<const proc_event*>(m->data);
-                // PROC_EVENT_EXEC and PROC_EVENT_UID (their names moved
-                // between kernel headers)
-                const unsigned what = static_cast<unsigned>(e->what);
-                if (what == 0x00000002u) {
-                    on_exec(e->event_data.exec.process_tgid);
-                } else if (what == 0x00000004u) {
-                    on_uid(e->event_data.id.process_tgid, e->event_data.id.r.ruid, e->event_data.id.e.euid);
-                }
+                // PROC_EVENT_EXEC (its name moved between kernel headers).
+                // User ID changes (PROC_EVENT_UID) are left out: root
+                // dropping to a web account (sudo -u nginx, a service
+                // starting) passes through "real nginx, effective root" on
+                // the way, and a web account can only reach root that way
+                // from a set-user-ID program, which its start already shows.
+                if (static_cast<unsigned>(e->what) == 0x00000002u) on_exec(e->event_data.exec.process_tgid);
             }
         }
     }
@@ -267,17 +266,6 @@ public:
         if (auto server = hostcheck::web_shell(p, ancestors, web_uids_)) {
             emit("host_web_shell", "", user_name(p.uid), *server + " started " + shown(p), pid, start, 5);
         }
-    }
-
-    // A process changed its user IDs (setuid and the like), as the
-    // process-event thread sees it (tests).
-    void on_uid(int pid, unsigned ruid, unsigned euid) {
-        if (euid != 0 || !web_uids_.count(ruid)) return;
-        hostcheck::Proc p;
-        if (!read_proc(pid, p) || hostcheck::harmless_setuid_helper(p.comm)) return;
-        uint64_t start = 0;
-        read_start(opt_.proc_root, pid, start);
-        web_root(pid, start, ruid, shown(p) + " switched to root");
     }
 
     // A module loaded (from the uevent thread; tests). Its taint letters
