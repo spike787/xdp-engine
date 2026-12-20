@@ -557,7 +557,7 @@ struct pkt_info {
     __u8 have_l4;          /* the transport header was in the packet */
     __u8 tcp_flags;
     __u8 icmp_type;
-    __u8 pad;
+    __u8 chain_too_long;   /* IPv6: more extension headers than MAX_EXT_HDRS */
 };
 
 struct {
@@ -567,7 +567,7 @@ struct {
     __type(value, struct pkt_info);
 } scratch SEC(".maps");
 
-/* Everything after the parsing and the allow / block lists: detection,
+/* Everything after the parsing: the allow and block lists, detection,
  * port blocks, slow-downs and the port filter, and the verdict. A function
  * of its own (not inlined, not static), so the verifier checks it once
  * instead of once for every path through the header parsing - the IPv6
@@ -578,7 +578,6 @@ __noinline int after_parse(void)
     struct pkt_info *pi = bpf_map_lookup_elem(&scratch, &zero);
     if (!pi)
         return XDP_PASS;
-    __u64 now = bpf_ktime_get_ns();
     struct addr16 key = pi->key;
     struct addr16 src = pi->src;
     __u32 kf = pi->key_flags;
@@ -586,6 +585,46 @@ __noinline int after_parse(void)
     __u16 dport = 0;
     int new_conn = 0;
     __u32 pidx = 0;
+
+    if (proto == IPPROTO_TCP) bump_proto(0);
+    else if (proto == IPPROTO_UDP) bump_proto(1);
+    else if (proto == IPPROTO_ICMP || proto == IPPROTO_ICMPV6) bump_proto(2);
+    else bump_proto(3);
+
+    /* ---- allowlist first, then blocklist (longest matching prefix) ---- */
+    struct lpm_key lk = {.prefixlen = 128};
+    lk.addr[0] = src.w[0];
+    lk.addr[1] = src.w[1];
+    lk.addr[2] = src.w[2];
+    lk.addr[3] = src.w[3];
+    if (bpf_map_lookup_elem(&allowed_ips, &lk)) {
+        bump(1);
+        return XDP_PASS;
+    }
+    __u64 now = bpf_ktime_get_ns();
+    struct block_record *rec = bpf_map_lookup_elem(&blocked_ips, &lk);
+    if (rec && (rec->expires_at_ns == 0 || now <= rec->expires_at_ns)) {
+        bump(0);
+        /* The first drop of an entry counts and reports at once. After
+         * that, `hits` moves in steps of HITS_STEP, one write per
+         * HITS_STEP drops on a CPU, and each step reports (the event budget
+         * and user space thin these out further). */
+        __u64 *tick = bpf_map_lookup_elem(&drop_ticks, &zero);
+        if (rec->hits == 0) {
+            if (__sync_fetch_and_add(&rec->hits, 1) == 0)
+                emit(&src, REASON_BLOCKLIST, 1, 0, now);
+        } else if (tick && (++(*tick) % HITS_STEP) == 0) {
+            __u64 hits = __sync_fetch_and_add(&rec->hits, HITS_STEP) + HITS_STEP;
+            emit(&src, REASON_BLOCKLIST, hits, 0, now);
+        }
+        return XDP_DROP;
+    }
+    /* An expired entry passes; bouncer-xdp deletes it. */
+
+    if (pi->chain_too_long) {
+        bump(0);
+        return XDP_DROP;
+    }
 
     if (pi->first_fragment && pi->have_l4) {
         if (proto == IPPROTO_TCP) {
@@ -615,11 +654,6 @@ __noinline int after_parse(void)
         }
     }
 
-    struct lpm_key lk = {.prefixlen = 128};
-    lk.addr[0] = src.w[0];
-    lk.addr[1] = src.w[1];
-    lk.addr[2] = src.w[2];
-    lk.addr[3] = src.w[3];
     if (limit_or(LIMIT_SCOPED, 0) && scoped_drop(&lk, proto, dport, now)) {
         bump(0);
         return XDP_DROP;
@@ -734,48 +768,8 @@ int xdp_firewall(struct xdp_md *ctx)
         return XDP_PASS;   /* ARP and the like */
     }
 
-    if (l4proto == IPPROTO_TCP) bump_proto(0);
-    else if (l4proto == IPPROTO_UDP) bump_proto(1);
-    else if (l4proto == IPPROTO_ICMP || l4proto == IPPROTO_ICMPV6) bump_proto(2);
-    else bump_proto(3);
-
-    /* ---- allowlist first, then blocklist (longest matching prefix) ---- */
-    struct lpm_key lk = {.prefixlen = 128};
-    lk.addr[0] = src.w[0];
-    lk.addr[1] = src.w[1];
-    lk.addr[2] = src.w[2];
-    lk.addr[3] = src.w[3];
-    if (bpf_map_lookup_elem(&allowed_ips, &lk)) {
-        bump(1);
-        return XDP_PASS;
-    }
-    __u64 now = bpf_ktime_get_ns();
-    struct block_record *rec = bpf_map_lookup_elem(&blocked_ips, &lk);
-    if (rec && (rec->expires_at_ns == 0 || now <= rec->expires_at_ns)) {
-        bump(0);
-        /* The first drop of an entry counts and reports at once. After
-         * that, `hits` moves in steps of HITS_STEP, one write per
-         * HITS_STEP drops on a CPU, and each step reports (the event budget
-         * and user space thin these out further). */
-        __u32 zero = 0;
-        __u64 *tick = bpf_map_lookup_elem(&drop_ticks, &zero);
-        if (rec->hits == 0) {
-            if (__sync_fetch_and_add(&rec->hits, 1) == 0)
-                emit(&src, REASON_BLOCKLIST, 1, 0, now);
-        } else if (tick && (++(*tick) % HITS_STEP) == 0) {
-            __u64 hits = __sync_fetch_and_add(&rec->hits, HITS_STEP) + HITS_STEP;
-            emit(&src, REASON_BLOCKLIST, hits, 0, now);
-        }
-        return XDP_DROP;
-    }
-    /* An expired entry passes; bouncer-xdp deletes it. */
-
-    if (chain_too_long) {
-        bump(0);
-        return XDP_DROP;
-    }
-
-    /* ---- the rest (after_parse): what the transport header says ---- */
+    /* ---- the rest (after_parse): the source and what the transport
+     * header says, through the per-CPU scratch slot ---- */
     __u32 zero = 0;
     struct pkt_info *pi = bpf_map_lookup_elem(&scratch, &zero);
     if (!pi) {
@@ -788,6 +782,7 @@ int xdp_firewall(struct xdp_md *ctx)
     pi->dhash = dhash;
     pi->l4proto = l4proto;
     pi->first_fragment = first_fragment;
+    pi->chain_too_long = chain_too_long;
     pi->have_l4 = 0;
     pi->dport = 0;
     pi->tcp_flags = 0;
