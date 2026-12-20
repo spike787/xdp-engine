@@ -25,8 +25,8 @@ GRAFANA_PORT=13000
 TOKEN=grafana-check-token
 PIN=/sys/fs/bpf/xdp_engine/link_xdp_firewall
 PROBE=(python3 tests/integration/net_probe.py)
-PROMETHEUS_IMAGE=${PROMETHEUS_IMAGE:-prom/prometheus:latest}
-GRAFANA_IMAGE=${GRAFANA_IMAGE:-grafana/grafana-oss:latest}
+PROMETHEUS_IMAGE=${PROMETHEUS_IMAGE:-prom/prometheus:v3.17.0}
+GRAFANA_IMAGE=${GRAFANA_IMAGE:-grafana/grafana-oss:13.0.2}
 
 WORK=""
 BG_PIDS=()

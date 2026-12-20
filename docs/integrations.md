@@ -180,9 +180,10 @@ selector at the top shows one server or all of them.
 - **Prometheus:** `prometheus.yml` there is a scrape job for local-api;
   `/metrics` takes the main token (`LOCAL_API_TOKEN`).
 
-CI checks it (`tests/integration/grafana_check.sh`): Prometheus scrapes a
-live engine and local-api, Grafana loads the dashboard from those files,
-and every panel's query is run through Grafana and must return data.
+CI checks it (`tests/integration/grafana_check.sh`, Prometheus 3.17 and
+Grafana 13.0): Prometheus scrapes a live engine and local-api, Grafana
+loads the dashboard from those files, and every panel's query is run
+through Grafana and must return data.
 
 Two alerting rules worth having:
 
