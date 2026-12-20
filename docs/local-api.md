@@ -135,10 +135,10 @@ directly verified (both TLS directions, both mTLS directions).
 
 ## Prometheus metrics
 
-`GET /metrics` reports the same numbers the live showcase dashboard
-already reads from the shared SQLite DB (see
-[ADR-0005](adr/0005-prometheus-metrics.md)), in Prometheus's text
-exposition format:
+`GET /metrics` reports the same numbers the dashboard shows, from the
+same database (see [ADR-0005](adr/0005-prometheus-metrics.md)), in
+Prometheus's text format. A ready Grafana dashboard:
+[integrations](integrations.md#grafana).
 
 ```bash
 curl -H "Authorization: Bearer your-secret" http://127.0.0.1:8088/metrics

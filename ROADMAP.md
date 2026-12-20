@@ -14,7 +14,7 @@ claim.
 - **Web attacks refused inline:** nginx asks the engine before passing a
   request on, so the first SQL injection gets a 403 (works under SELinux).
 - **Measured against fail2ban and CrowdSec** (`tools/compare.py`,
-  [benchmarks](docs/benchmarks.md#against-fail2ban-and-crowdsec)).
+  [benchmarks](docs/benchmarks.md#against-fail2ban-fail2ban-rs-reaction-crowdsec-and-inner-warden)).
 - **Services tell systemd when they are ready.**
 - **Lock-out protection:** a successful SSH login protects its address for
   a day; manual blocks of protected addresses need `force`; a trial of
@@ -89,15 +89,18 @@ claim.
   account, programs run from memory, unsigned kernel modules
   ([port blocks and the filter](docs/port-blocks-and-filter.md)).
 
+- **Version 2.0.0:** the README around one claim with a comparison
+  table, [SECURITY.md](SECURITY.md), a [changelog](CHANGELOG.md), a
+  [write-up](docs/write-up.md), a Grafana dashboard checked in CI, and
+  the testbench docs brought up to date.
+
 ## Next, in order
 
 ### D. Range: more services
 15. Optional: Sigma community rules.
 
 ### G. Present
-21. Remove leftover scripts and half-features.
-22. README around the claim with a demo recording, an honest comparison
-    page, `SECURITY.md`, a changelog, a `v2.0.0` release, and a write-up.
+22. A demo recording for the README.
 
 ### H. Proof
 23. A month on a public $5 VPS, with weekly reports.

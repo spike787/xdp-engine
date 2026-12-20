@@ -18,10 +18,11 @@
   xdp-engine-bouncer`, or `sudo ./build/bouncer-xdp <iface>`).
 
 **"bouncer-xdp is attached to lo, not wlp8s0" (or similar)**
-- Something else, usually the demo (`testbench/run_demo.sh`), left the
-  XDP program on another interface; all runs share one pin folder.
-  Stop it (`sudo ./testbench/run_demo.sh stop`), then
-  `sudo ./build/bouncer-xdp cleanup lo`, then start the bouncer again.
+- Something else (`testbench/run_demo.sh`, an interrupted test, the
+  multi-host lab) left
+  the XDP program on another interface; all runs share one pin folder.
+  Stop it, then `sudo ./build/bouncer-xdp cleanup lo` (the interface it
+  names), then start the bouncer again.
 
 **`local-api`: "cannot listen on 127.0.0.1:8088"**
 - Another program, often an older `local-api`, holds the port. Find it

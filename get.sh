@@ -7,7 +7,7 @@
 #
 #   curl -fsSL https://github.com/spike787/xdp-engine/releases/latest/download/get.sh | sudo bash
 #   ... | sudo bash -s -- --setup          then runs: xdp-engine setup
-#   ... | sudo bash -s -- --version 1.9.0  a given release
+#   ... | sudo bash -s -- --version 2.0.0  a given release
 #
 # It checks the download against the release's SHA256SUMS, and, when the
 # GitHub CLI is installed and signed in, against the signed record of the
