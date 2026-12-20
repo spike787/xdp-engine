@@ -18,6 +18,7 @@
 
 #include "addr_prefix.h"
 #include "engine_log.h"
+#include "scope.h"
 
 CommandHandler::Next CommandHandler::handle(const std::string& line, const Reply& out, From from) {
     std::istringstream iss{line};
@@ -49,7 +50,8 @@ CommandHandler::Next CommandHandler::handle(const std::string& line, const Reply
         out(reload_ ? reload_() : "reload isn't available here");
     } else if (cmd == "help") {
         out("mode [detect|enforce|enforce trial [MINUTES]|show], block ADDR [SECONDS] [force], unblock ADDR|all, "
-            "why ADDR, risk [ADDR], allow ADDR [force], unallow ADDR, list, stats, inputs, rules, "
+            "block-ports ADDR tcp/22[,udp/53...] [SECONDS] [force], throttle ADDR PACKETS_PER_SECOND [SECONDS] [force], "
+            "why ADDR, risk [ADDR], allow ADDR [force], unallow ADDR, list, stats, filter, inputs, rules, "
             "rule disable|enable|simulate|enforce NAME, ignore RULE|* [ADDR] [path=/x] [user=NAME] [for=7d] "
             "[note=TEXT], ignores, unignore ID, "
             "alerts, approve ID, deny ID, export [events|alerts|all] [PREFIX], lists, providers [DAYS], reload, "
@@ -106,6 +108,79 @@ CommandHandler::Next CommandHandler::handle(const std::string& line, const Reply
         providers(arg, out);
     } else if (cmd == "stats") {
         blocklist_.print_stats(out);
+    } else if (cmd == "filter") {
+        if (!filter_status_) {
+            out("the port filter needs bouncer-xdp");
+        } else {
+            const std::string text = filter_status_();
+            for (std::size_t a = 0, b; a <= text.size(); a = b + 1) {
+                b = text.find('\n', a);
+                if (b == std::string::npos) b = text.size();
+                out(text.substr(a, b - a));
+            }
+        }
+    } else if (cmd == "block-ports" || cmd == "throttle") {
+        // block-ports ADDR PORTS [SECONDS]; throttle ADDR RATE [SECONDS]
+        const bool ports_cmd = cmd == "block-ports";
+        if (!addrpfx::parse(arg) || arg2.empty()) {
+            out(ports_cmd ? "Usage: block-ports ADDR tcp/22[,tcp/2222,udp/53] [SECONDS] [force]"
+                          : "Usage: throttle ADDR PACKETS_PER_SECOND [SECONDS] [force]");
+            return Next::Continue;
+        }
+        if (too_wide(ports_cmd ? "blocking" : "slowing down")) return Next::Continue;
+        if (!blocklist_.scoped_available()) {
+            out(ports_cmd ? "port blocks need bouncer-xdp (use block to block every port)"
+                          : "slow-downs need bouncer-xdp");
+            return Next::Continue;
+        }
+        if (!force) {
+            const std::string why_not = runner_.protection(arg);
+            if (!why_not.empty()) {
+                out("refused: " + *addrpfx::canonical(arg) + " is " + why_not + "; add \"force\" to do it anyway");
+                return Next::Continue;
+            }
+        }
+        std::vector<scope::Port> ports;
+        int rate = 0;
+        if (ports_cmd) {
+            std::string why;
+            auto p = scope::parse_ports(arg2, &why);
+            if (!p || p->empty() || p->size() > scope::kMaxPorts) {
+                out("ports: " + (why.empty() ? "1 to 8 ports, e.g. tcp/22,tcp/2222" : why));
+                return Next::Continue;
+            }
+            ports = *p;
+        } else {
+            try {
+                rate = std::stoi(arg2);
+            } catch (...) {
+                rate = 0;
+            }
+            if (rate < 1 || rate > 1000000) {
+                out("packets per second: 1 to 1000000");
+                return Next::Continue;
+            }
+        }
+        int seconds = 600;
+        if (!arg3.empty() && arg3 != "force") {
+            try {
+                seconds = std::stoi(arg3);
+            } catch (...) {
+                seconds = -1;
+            }
+            if (seconds < 0) {
+                out("error: invalid seconds (0 = no end)");
+                return Next::Continue;
+            }
+        }
+        std::string what;
+        switch (blocklist_.block_scoped(arg, ports, rate, "manual", std::chrono::seconds(seconds), &what)) {
+            case BlockList::Scoped::Recorded: out("ok: " + what); break;
+            case BlockList::Scoped::AlreadyBlocked: out("already blocked on every port"); break;
+            case BlockList::Scoped::KeptPortBlock: out("a port block is in force (" + what + "); unblock it first"); break;
+            case BlockList::Scoped::Refused: out("refused (see log)"); break;
+            case BlockList::Scoped::Failed: out("failed: not recorded (see log)"); break;
+        }
     } else if (cmd == "inputs") {
         if (!inputs_) {
             out("no log inputs");

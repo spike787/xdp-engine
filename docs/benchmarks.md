@@ -26,15 +26,21 @@ an XDP program attached.
 The kernel runs the program a million times on one packet
 (`BPF_PROG_TEST_RUN`) and reports the average. No driver is involved.
 
-Laptop:
+Laptop (i7-13650HX, Linux 7.3):
 
 | Packet | Program time |
 |---|---|
-| TCP from an unblocked source (passed) | 24 ns |
-| TCP SYN from an unblocked source (SYN rate and scan state checked and updated) | 53 ns |
-| From a blocked source, 1 entry (dropped) | 27 ns |
-| From a blocked source, 10,000 entries (dropped) | 35 ns |
-| From a blocked IPv6 /64, 10,000 entries (dropped) | 33 ns |
+| TCP from an unblocked source (passed) | 32 ns |
+| TCP SYN from an unblocked source (SYN rate and scan state checked and updated) | 60 ns |
+| From a blocked source, 1 entry (dropped) | 34 ns |
+| From a blocked source, 10,000 entries (dropped) | 41 ns |
+| From a blocked IPv6 /64, 10,000 entries (dropped) | 36 ns |
+
+These are with the port blocks and the port filter in the program. Before
+them it was 24, 53, 27, 35 and 33 ns: the program now hands what it
+parsed to a second function through a per-CPU slot (so the verifier on
+Linux 7.3 stays well under its limit), which costs about 7 ns a packet.
+The virtual machine's numbers below are from before.
 
 Virtual machine:
 

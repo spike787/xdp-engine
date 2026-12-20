@@ -22,6 +22,7 @@
 #include <nlohmann/json.hpp>
 
 #include "addr_prefix.h"
+#include "scope.h"
 
 struct LapiTlsConfig {
     std::string ca_cert;                // --lapi-ca-cert / LAPI_CA_CERT
@@ -67,7 +68,7 @@ void sleep_until_next_poll(std::chrono::milliseconds wait, KeepRunning keep_runn
 class LapiClient {
 public:
     LapiClient(const std::string& lapi_url, const std::string& token, const LapiTlsConfig& tls)
-        : url_(lapi_url + "/decisions"), lists_url_(lapi_url + "/lists"), auth_("Authorization: Bearer " + token),
+        : url_(lapi_url + "/decisions?scoped=1"), lists_url_(lapi_url + "/lists"), auth_("Authorization: Bearer " + token),
           tls_(tls) {
         static const bool curl_ready = curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK;
         if (!curl_ready) return;
@@ -219,6 +220,8 @@ inline bool parse_decisions(const std::string& body, std::unordered_map<std::str
         std::unordered_map<std::string, long long> parsed;
         for (const auto& d : arr) {
             if (!d.is_object()) continue;
+            // Port blocks and slow-downs are not full blocks (parse_scoped).
+            if (d.contains("action") && d["action"].is_string() && d["action"] != "block") continue;
             auto canon = addrpfx::canonical(d.value("ip", ""));
             if (!canon) continue;
             if (addrpfx::broader_than(*addrpfx::parse(*canon), limits.v4, limits.v6)) {
@@ -238,12 +241,75 @@ inline bool parse_decisions(const std::string& body, std::unordered_map<std::str
     }
 }
 
+// A port block or slow-down to enforce (local-api's /decisions?scoped=1).
+struct ScopedWant {
+    std::vector<scope::Port> ports;   // none with a slow-down: every port
+    std::uint32_t rate = 0;           // 0: a port block
+    long long expires = 0;            // Unix seconds, 0 = permanent
+    bool operator==(const ScopedWant& o) const {
+        return ports == o.ports && rate == o.rate && expires == o.expires;
+    }
+};
+
+// The port blocks and slow-downs in a /decisions answer, by canonical
+// address. One per address: of two, a port block wins over a slow-down,
+// then the later expiry. Bad entries are skipped (too many ports, a port
+// block without ports, a slow-down without a rate, too wide).
+inline std::unordered_map<std::string, ScopedWant> parse_scoped(const std::string& body, PrefixLimits limits = {}) {
+    std::unordered_map<std::string, ScopedWant> out;
+    nlohmann::json arr;
+    try {
+        arr = nlohmann::json::parse(body);
+    } catch (const std::exception&) {
+        return out;
+    }
+    if (!arr.is_array()) return out;
+    for (const auto& d : arr) {
+        if (!d.is_object() || !d.contains("action") || !d["action"].is_string()) continue;
+        const std::string action = d["action"];
+        if (action != scope::kBlockPorts && action != scope::kThrottle) continue;
+        auto key = addrpfx::parse(d.value("ip", ""));
+        if (!key || addrpfx::broader_than(*key, limits.v4, limits.v6)) continue;
+        ScopedWant w;
+        std::string text;
+        if (d.contains("ports") && d["ports"].is_array()) {
+            for (const auto& p : d["ports"]) {
+                if (p.is_string()) text += (text.empty() ? "" : ",") + p.get<std::string>();
+            }
+        }
+        auto ports = scope::parse_ports(text);
+        if (!ports || ports->size() > scope::kMaxPorts) continue;
+        w.ports = *ports;
+        if (action == scope::kThrottle) {
+            const long long r = d.value("rate", 0LL);
+            if (r < 1 || r > 1000000000LL) continue;
+            w.rate = static_cast<std::uint32_t>(r);
+        } else if (w.ports.empty()) {
+            continue;
+        }
+        w.expires = d.value("expires_at_unix", 0LL);
+        const std::string k = addrpfx::format(*key);
+        auto it = out.find(k);
+        if (it == out.end()) {
+            out[k] = w;
+        } else if ((it->second.rate != 0 && w.rate == 0) ||
+                   ((it->second.rate == 0) == (w.rate == 0) && it->second.expires != 0 &&
+                    (w.expires == 0 || w.expires > it->second.expires))) {
+            it->second = w;
+        }
+    }
+    return out;
+}
+
 // Fetches and parses GET /decisions. False on any network, auth or parse
 // failure: the caller then keeps what it enforces (fail static).
 inline bool fetch_decisions(LapiClient& lapi, std::unordered_map<std::string, long long>& out, std::string& error,
-                            PrefixLimits limits = {}, std::vector<std::string>* refused = nullptr) {
+                            PrefixLimits limits = {}, std::vector<std::string>* refused = nullptr,
+                            std::unordered_map<std::string, ScopedWant>* scoped = nullptr) {
     std::string body;
-    return lapi.get_decisions(body, error) && parse_decisions(body, out, error, limits, refused);
+    if (!lapi.get_decisions(body, error) || !parse_decisions(body, out, error, limits, refused)) return false;
+    if (scoped) *scoped = parse_scoped(body, limits);
+    return true;
 }
 
 // GET /lists' JSON -> the ranges to block for good (canonical text),

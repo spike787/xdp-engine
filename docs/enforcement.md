@@ -141,7 +141,8 @@ sudo ./build/bouncer-nft cleanup
 | `--lapi-insecure-skip-verify` | `LAPI_TLS_INSECURE_SKIP_VERIFY=1` | don't check the server certificate (lab only) |
 | `--user NAME` | | switch to this user after setup |
 | `--state-entries N` | | bouncer-xdp only: sources each XDP detector tracks (see above) |
-| `--udp-count-below PORT` | | bouncer-xdp only: UDP scan and flood detection count ports below this (default 32768; 65536 = all) |
+| `--udp-count-below PORT` | | bouncer-xdp only: UDP scan and flood detection count ports below this (default 32768; 65536 = all); the port filter's UDP line too |
+| `--filter FILE` | | bouncer-xdp only: the port filter's settings (default `/etc/xdp-engine/filter.yaml`; missing = off), read again when the file changes ([port filter](port-blocks-and-filter.md#the-port-filter)). `bouncer-xdp check-filter [FILE]` checks a file against what listens here; `suggest-filter` prints a starting one |
 | `--lists-interval SEC` | | how often to ask Local API for the engine's blocklists (`/lists`), 5 to 3600 (default 60); an unchanged answer costs a 304 ([lists](lists.md)) |
 | `--min-prefix4 N` / `--min-prefix6 N` | | refuse decisions wider than /N (defaults 16 and 32), so a bad decision can't cut the host off |
 

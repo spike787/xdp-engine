@@ -53,6 +53,7 @@
 #include "login_trust.h"
 #include "logger.h"
 #include "json_log.h"
+#include "service_ports.h"
 #include "notifier.h"
 #include "options.h"
 #include "packs.h"
@@ -266,6 +267,50 @@ PlaybookRunner::BlockCallback make_block_step(BlockList& blocklist, Storage& sto
     };
 }
 
+// Block steps with `ports:` or `throttle:` (playbook_runner.h). Without
+// bouncer-xdp's scoped_ips map (bouncer-nft, or an older bouncer-xdp) a
+// port block blocks every port, and a slow-down is skipped: nothing else
+// would enforce them.
+PlaybookRunner::ScopedBlockCallback make_scoped_block_step(BlockList& blocklist, Storage& storage,
+                                                          const std::atomic<bool>& enforce) {
+    return [&blocklist, &storage, &enforce](const std::string& ip, const Alert& alert, int seconds,
+                                            const BlockScope& sc, std::string& what) -> int {
+        if (!addrpfx::parse(ip)) return -1;
+        if (blocklist.allowlist_overlap(ip)) return 1;
+        std::vector<scope::Port> ports = sc.service ? svcports::for_service(alert.service) : sc.ports;
+        bool every_port = !sc.rate && ports.empty();  // a service with no known ports
+        if (!every_port && !blocklist.scoped_available()) {
+            if (sc.rate) {
+                what = "slow-down needs bouncer-xdp";
+                return 2;
+            }
+            every_port = true;
+        }
+        const std::string desc = every_port ? "block"
+                                 : sc.rate  ? "throttle " + std::to_string(sc.rate) + "/s" +
+                                                 (ports.empty() ? "" : " " + scope::format_ports(ports))
+                                            : "block " + scope::format_ports(ports);
+        if (!enforce) {
+            print_log("[DETECTED]", "would " + desc + " " + ip + " for " + std::to_string(seconds) + "s (detect mode)",
+                      "\x1b[34m", {{"ip", ip}, {"rule", alert.rule}, {"ttl", std::to_string(seconds)}});
+            storage.insert_action({get_iso_time_str(), ip, "detected", alert.rule});
+            return 1;
+        }
+        if (every_port) return blocklist.block(ip, alert.rule, std::chrono::seconds(seconds), false, false) ? 0 : -1;
+        switch (blocklist.block_scoped(ip, ports, sc.rate, alert.rule, std::chrono::seconds(seconds), &what)) {
+            case BlockList::Scoped::Recorded:
+            case BlockList::Scoped::AlreadyBlocked:
+            case BlockList::Scoped::KeptPortBlock:
+                return 0;
+            case BlockList::Scoped::Refused:
+                return 1;
+            case BlockList::Scoped::Failed:
+                return -1;
+        }
+        return -1;
+    };
+}
+
 int run_engine(const Options& o) {
     // Startup checks and the banner are for a person at a terminal; with
     // JSON logs they go to stderr so stdout stays one JSON object per line.
@@ -382,6 +427,7 @@ int run_engine(const Options& o) {
         BlockList blocklist{maps.allowed_fd(), maps.blocked_fd(), maps.stats_fd(), maps.proto_stats_fd(), allow,
                             &storage};
         blocklist.set_direct_prefix_limits([&maps] { return maps.bouncer_prefix_limits(); });
+        blocklist.set_scoped_map(maps.scoped_fd(), maps.limits_fd());
         if (conn_reset) blocklist.set_on_block([&conn_reset](const lpm_key& k) { conn_reset->reset(k); });
         Notifier notifier;
         PlaybookRunner runner{
@@ -466,6 +512,7 @@ int run_engine(const Options& o) {
         };
         // The break-in watch's kill step: in detect mode only says what it
         // would kill.
+        runner.set_scoped_block(make_scoped_block_step(blocklist, storage, enforce_mode));
         runner.set_kill([&enforce_mode, &storage](const Alert& a) -> std::string {
             if (!enforce_mode) {
                 print_log("[DETECTED]", "would kill process " + std::to_string(a.pid) + " (" + a.rule + ", detect mode)",
@@ -478,12 +525,13 @@ int run_engine(const Options& o) {
                       {{"rule", a.rule}, {"pid", std::to_string(a.pid)}, {"result", r}});
             return r;
         });
-        std::jthread host_procs, host_files, host_socks;
+        std::jthread host_procs, host_files, host_socks, host_mods;
         if (host) {
             host_events = on_event;
             host_procs = std::jthread{[&host](std::stop_token st) { host->run_processes(st); }};
             host_files = std::jthread{[&host](std::stop_token st) { host->run_files(st); }};
             host_socks = std::jthread{[&host](std::stop_token st) { host->run_sockets(st); }};
+            host_mods = std::jthread{[&host](std::stop_token st) { host->run_modules(st); }};
         }
 
         // --- Readers and monitors (each on its own thread) -------------------
@@ -663,6 +711,26 @@ int run_engine(const Options& o) {
         };
         commands.set_reload(reload);
         commands.set_inputs([&inputs] { return inputs.describe(); });
+        if (maps.present()) {
+            commands.set_filter_status([&maps] {
+                const std::uint32_t mode = maps.filter_mode();
+                std::string out = std::string("Port filter: ") +
+                                  (mode == FILTER_ON     ? "on (new connections to closed ports are dropped)"
+                                   : mode == FILTER_TEST ? "test (nothing dropped; counting what would be)"
+                                                         : "off") +
+                                  "  [settings: /etc/xdp-engine/filter.yaml, check: xdp-engine filter]";
+                const auto hits = maps.filter_hits();
+                if (hits.empty()) return out + "\n  nothing " + (mode == FILTER_ON ? "dropped" : "counted") + " yet";
+                out += std::string("\n  ") + (mode == FILTER_TEST ? "would have dropped" : "dropped") +
+                       ", by port:";
+                for (std::size_t i = 0; i < hits.size() && i < 20; i++) {
+                    out += "\n    " + std::string(hits[i].proto == IPPROTO_UDP ? "udp/" : "tcp/") +
+                           std::to_string(hits[i].port) + "  " + std::to_string(hits[i].count);
+                }
+                if (hits.size() > 20) out += "\n    (" + std::to_string(hits.size() - 20) + " more ports)";
+                return out;
+            });
+        }
         // Never-block discovery again every minute: an admin who logs in
         // over SSH later, or a resolver from a new DHCP lease or VPN, is
         // covered too. Entries are only added.

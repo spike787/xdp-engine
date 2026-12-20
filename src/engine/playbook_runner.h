@@ -12,8 +12,20 @@
 #include <deque>
 #include <chrono>
 #include "rule_engine.h"
+#include "scope.h"
 #include "storage.h"
 #include "ban_guard.h"
+
+// What a block step blocks (playbooks.yaml), when not every port:
+//   ports: service          the ports of the service attacked (service_ports.h)
+//   ports: [tcp/22, ...]    these ports (at most 8)
+//   throttle: 20            no block: at most 20 packets a second (to those
+//                           ports, or to every port)
+struct BlockScope {
+    bool service = false;
+    std::vector<scope::Port> ports;
+    int rate = 0;
+};
 
 class PlaybookRunner {
 public:
@@ -26,6 +38,11 @@ public:
     // names; returns what happened ("killed 4242", "would kill ...",
     // "refused: ..."). Unset: the step is skipped.
     using KillCallback = std::function<std::string(const Alert&)>;
+    // A block step with a BlockScope: 0 done (`what` says what is in force),
+    // 1 skipped (detect mode, allowlisted), -1 failed, 2 not possible here
+    // (`what` says why). Unset: such steps block every port.
+    using ScopedBlockCallback = std::function<int(const std::string& ip, const Alert& alert, int seconds,
+                                                  const BlockScope& scope, std::string& what)>;
 
     PlaybookRunner(const std::string& yaml_path, const std::string& known_ips_path,
                    const std::string& blocklist_path,
@@ -44,6 +61,15 @@ public:
     void set_kill(KillCallback cb) {
         std::lock_guard<std::mutex> lock(exec_mutex_);
         kill_cb_ = std::move(cb);
+    }
+    void set_scoped_block(ScopedBlockCallback cb) {
+        std::lock_guard<std::mutex> lock(exec_mutex_);
+        scoped_block_cb_ = std::move(cb);
+    }
+    // The block step's scope for `rule`, if it has one.
+    const BlockScope* scope_of(const std::string& rule) const {
+        auto it = scopes_.find(rule);
+        return it == scopes_.end() ? nullptr : &it->second;
     }
     void approve(int id);
     void deny(int id);
@@ -83,6 +109,11 @@ private:
 
     std::unordered_map<std::string, std::vector<std::string>> playbooks_;
     KillCallback kill_cb_;
+    ScopedBlockCallback scoped_block_cb_;
+    std::unordered_map<std::string, BlockScope> scopes_;
+    // Blocks with the step's scope when it has one. 0 done, 1 skipped, -1
+    // failed, 2 not possible; `what` is what to record ("" = "block").
+    int do_block(const std::string& target, const Alert& alert, int seconds, std::string& what);
     std::function<std::string(const std::string&)> listed_cb_;
     std::unordered_map<std::string, std::vector<int>> ladders_;
     std::unordered_map<std::string, std::string> known_ips_;

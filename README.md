@@ -25,7 +25,7 @@ sudo make demo
 
 It prints what was blocked, then the dashboard address and token. Press
 Enter to remove everything. Needs Linux 5.12 or newer: CI runs the XDP
-program on every LTS kernel from 5.15 to 6.18 and on 7.0. (Ubuntu packages and more:
+program on every LTS kernel from 5.15 to 6.18 and on 7.0 and 7.3. (Ubuntu packages and more:
 [development](docs/development.md).)
 
 ## What it does
@@ -37,7 +37,7 @@ program on every LTS kernel from 5.15 to 6.18 and on 7.0. (Ubuntu packages and m
 | DNS query log | tunnelling, fast and slow | alerts |
 | XDP (packets) | port scans, ping sweeps, SYN and UDP floods | alerts (a packet's source can be forged) |
 | [Rule packs](docs/packs.md), off until turned on | Caddy, Traefik, Apache; WordPress; Postfix, Dovecot; Nextcloud, Gitea, Vaultwarden, Jellyfin; MySQL, PostgreSQL; sudo and su | blocks guessing and probing (sudo: alerts) |
-| [The host itself](docs/break-in.md): processes, web roots, `~/.ssh`, cron, sockets | an attack that worked: the web server's account starting a shell or network tool, miners, webshells dropped in the web root, reverse and bind shells, new SSH keys and cron jobs | kills the shell or miner (never root's), blocks the address using a webshell or a reverse shell's remote end; alerts on the rest |
+| [The host itself](docs/break-in.md): processes, web roots, `~/.ssh`, cron, sockets, kernel modules | an attack that worked: the web server's account starting a shell or network tool, gaining root or running a program from memory, miners, webshells dropped in the web root, reverse and bind shells, new SSH keys and cron jobs, unsigned kernel modules | kills the shell or miner (never root's), blocks the address using a webshell or a reverse shell's remote end; alerts on the rest |
 | [Blocklists and providers](docs/lists.md), off until turned on | Spamhaus DROP, FireHOL level 1 or your own lists, minus private ranges and anything allowlisted; guessing spread over one provider (IPtoASN) | drops listed networks in the kernel; blocks each guessing address |
 | All of the above | one risk score per address; an address two services caught (SSH and web, say) | blocks for a day |
 
@@ -68,7 +68,7 @@ core of an Intel Core i7-13650HX laptop:
 | Cost per dropped packet | 29 µs | 1.6 µs | 0.37 µs |
 | Packets per second one core could drop | 0.03 M | 0.6 M | 2.7 M |
 
-- **The XDP program itself:** 27–35 ns per dropped packet, whether 1 or
+- **The XDP program itself:** 34–41 ns per dropped packet, whether 1 or
   10,000 addresses are blocked.
 - **Block latency, from the 8th failed SSH login written to the log to
   the attacker's packets being dropped:** 0.8 ms (median of 20 runs on
@@ -201,6 +201,7 @@ can also run on another host. More: [architecture](docs/ARCHITECTURE.md),
 - [Blocklists and providers](docs/lists.md): Spamhaus DROP, FireHOL, your own lists; who owns an address
 - [Enforcement](docs/enforcement.md): bouncer-xdp, bouncer-nft, privileges, services
 - [Local API](docs/local-api.md): decisions, evidence export, Prometheus metrics
+- [Port blocks, slow-downs and the port filter](docs/port-blocks-and-filter.md): block only the service attacked, slow an address down, or close every port you don't list
 - [Integrations](docs/integrations.md): Telegram and email alerts, a JSON log for Elastic or Splunk, rules for some countries
 - [Installing](docs/install.md): packages, `xdp-engine setup`, checking a download, building packages
 - [Benchmarks](docs/benchmarks.md): drop cost against iptables and nftables, block latency

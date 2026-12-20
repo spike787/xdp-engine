@@ -168,7 +168,7 @@ $(B)/local-api: $(call objs,$(O),src/api/local_api.cpp src/api/dashboard_api.cpp
 # bouncer-xdp (ADR-0002): loads and attaches the XDP program and keeps the
 # kernel block list in step with Local API.
 $(B)/bouncer-xdp: $(O)/src/bouncers/bouncer_xdp.o $(O)/xdp_prog_embed.o
-	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS) $(LIBBPF_LIBS) -lcurl
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS) $(LIBBPF_LIBS) -lcurl -lyaml-cpp
 
 # bouncer-nft (ADR-0004): the same job with nftables; runs the nft binary.
 $(B)/bouncer-nft: $(O)/src/bouncers/bouncer_nft.o

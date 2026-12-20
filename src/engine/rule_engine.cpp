@@ -40,7 +40,8 @@ const std::vector<std::string>& known_event_types() {
         "risk_cross_service",
         // host_watch.h, the break-in watch
         "host_web_shell", "host_miner", "host_webshell_file", "host_webshell_used", "host_web_outbound",
-        "host_web_listen", "host_ssh_key", "host_cron", "host_web_cron",
+        "host_web_listen", "host_ssh_key", "host_cron", "host_web_cron", "host_web_root", "host_memfd_exec",
+        "host_kernel_module",
     };
     return types;
 }

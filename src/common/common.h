@@ -31,6 +31,46 @@ struct block_record {
     __u64 expires_at_ns; // CLOCK_MONOTONIC (bpf_ktime_get_ns); 0 means permanent
 };
 
+/* scoped_ips: an address or range blocked only on some destination ports,
+ * or slowed down. Same keys as blocked_ips; a full block there wins.
+ *   rate_pps 0  drop packets to `ports`
+ *   rate_pps N  let at most N packets a second through (to `ports`, or to
+ *               any port when ports[0] is 0), the rest dropped */
+#define SCOPE_MAX_PORTS 8
+struct scoped_record {
+    __u64 hits;                     // packets dropped
+    __u64 expires_at_ns;            // CLOCK_MONOTONIC; 0 means permanent
+    __u64 next_ns;                  // throttle: when the next packet is due
+    __u32 rate_pps;
+    __u16 ports[SCOPE_MAX_PORTS];   // host byte order; 0 = unused
+    __u8  protos[SCOPE_MAX_PORTS];  // IPPROTO_TCP or IPPROTO_UDP, per port
+    __u32 pad;
+};
+
+/* The port filter (filter.yaml): what new connections may reach. A new
+ * connection is a TCP SYN without ACK, or UDP to a port below
+ * limits[LIMIT_UDP_COUNT_BELOW] (replies come to higher ports). Each port
+ * has two bits in port_filter (ARRAY of __u64, 32 ports per entry; TCP
+ * ports first, then UDP: bit = proto_index * 65536 + port). */
+#define PORT_CLOSED  0   // dropped while the filter is on
+#define PORT_OPEN    1
+#define PORT_SOURCES 2   // open to the sources in port_sources only
+#define PORT_FILTER_ENTRIES (2 * 65536 / 32)
+
+/* port_sources: LPM trie over protocol, port and source. prefixlen counts
+ * from `proto`: 32 (protocol, zero, port) plus the source's prefix. */
+struct port_src_key {
+    __u32 prefixlen;
+    __u8  proto;       // IPPROTO_TCP or IPPROTO_UDP
+    __u8  zero;
+    __u16 port;        // network byte order
+    __u32 addr[4];     // network byte order, IPv4-mapped for IPv4
+};
+
+#define FILTER_OFF  0
+#define FILTER_ON   1
+#define FILTER_TEST 2   // count what would be dropped, drop nothing
+
 /* Packets per second from one source (rate_state, udp_rate_state), as a
  * sliding window: the count in the current one-second window plus the
  * previous window's count weighted by how much of it still lies within the
@@ -81,7 +121,9 @@ struct drop_event {
  * blocked_ips that the bouncer itself would refuse. */
 #define LIMIT_MIN_PREFIX4    5
 #define LIMIT_MIN_PREFIX6    6
-#define LIMIT_COUNT          7
+#define LIMIT_FILTER         7  // FILTER_OFF / FILTER_ON / FILTER_TEST
+#define LIMIT_SCOPED         8  // non-zero once scoped_ips holds (or held) an entry
+#define LIMIT_COUNT          9
 
 /* Per-CPU packet counters the engine reads every second to spot floods
  * from many (forged) sources, which no per-source counter can see. */

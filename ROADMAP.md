@@ -83,13 +83,16 @@ claim.
   Loki; alerts by severity and blocklist sizes in Prometheus; rules for
   sources from some countries only ([integrations](docs/integrations.md)).
 
+- **Kernel side:** port blocks (only the service attacked) and slow-downs
+  in XDP, a port filter that closes every port you don't list (test mode
+  first), and three more break-in checks: root by way of the web
+  account, programs run from memory, unsigned kernel modules
+  ([port blocks and the filter](docs/port-blocks-and-filter.md)).
+
 ## Next, in order
 
 ### D. Range: more services
 15. Optional: Sigma community rules.
-
-### F. Responses and integrations (optional)
-19. Block only the attacked service, or slow the attacker down.
 
 ### G. Present
 21. Remove leftover scripts and half-features.

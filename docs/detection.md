@@ -263,6 +263,13 @@ in `BanGuardConfig`.
   playbook's block step replaces this for that rule. Approved blocks
   (`approval: true`) use the same ladder and count as an offense.
 - Spoofable rules don't use the ladder; see BanGuard above.
+- `ports:` on the block step blocks only some ports
+  ([details](port-blocks-and-filter.md)): `ports: service` takes the
+  ports of the service attacked (sshd's from `sshd_config`, 80 and 443
+  for the web, ...), or list them: `ports: [tcp/22, tcp/2222]`.
+  `throttle: 20` slows the address down to 20 packets a second instead of
+  blocking it (with `ports:`, on those ports only). Both need bouncer-xdp:
+  without it a port block blocks every port and a slow-down is skipped.
 
 Threshold rules count matching events per source within `window_seconds`
 and fire at `threshold`. Options:

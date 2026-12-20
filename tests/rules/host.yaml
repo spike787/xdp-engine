@@ -99,3 +99,33 @@
     - name: root's job is the medium rule's
       events:
         - {type: host_cron, user: root, detail: "cron job written: /etc/cron.d/x"}
+
+- rule: HOST_WEB_ROOT
+  fires:
+    - name: www-data ran sudo
+      events:
+        - {type: host_web_root, user: www-data, detail: "root by way of www-data: sudo -i (pid 9)"}
+  quiet:
+    - name: another sign is not this one
+      events:
+        - {type: host_web_shell, user: www-data, detail: "php-fpm started sh -c id (pid 9)"}
+
+- rule: HOST_MEMFD_EXEC
+  fires:
+    - name: a program run from memory by www-data
+      events:
+        - {type: host_memfd_exec, user: www-data, detail: "a program run from memory: kworker (pid 8)"}
+  quiet:
+    - name: a miner is the miner rule's
+      events:
+        - {type: host_miner, user: www-data, detail: "a miner started: xmrig (pid 8)"}
+
+- rule: HOST_KERNEL_MODULE
+  fires:
+    - name: an unsigned module
+      events:
+        - {type: host_kernel_module, user: root, detail: "kernel module evil loaded (out of tree, unsigned)"}
+  quiet:
+    - name: a cron job is not a module
+      events:
+        - {type: host_cron, user: root, detail: "cron job written: /etc/cron.d/x"}

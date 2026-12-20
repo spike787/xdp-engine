@@ -57,6 +57,8 @@ public:
 
     // What `inputs` prints: each log being read and whether it works.
     void set_inputs(std::function<std::string()> inputs) { inputs_ = std::move(inputs); }
+    // `filter`: the port filter's mode and what it dropped (xdp_maps.h).
+    void set_filter_status(std::function<std::string()> f) { filter_status_ = std::move(f); }
     // The risk score across services, for `risk` and `why`.
     void set_risk(const RiskBook* risk) { risk_ = risk; }
     // The blocklists and provider database, for `lists`, `providers`, `why`.
@@ -107,6 +109,7 @@ private:
     std::mutex tuning_mutex_;
     std::function<std::string()> reload_;
     std::function<std::string()> inputs_;
+    std::function<std::string()> filter_status_;
     std::mutex trial_mutex_;
     bool trial_ = false;
     std::chrono::steady_clock::time_point trial_start_{}, trial_end_{};

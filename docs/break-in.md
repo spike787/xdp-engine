@@ -19,6 +19,9 @@ off.
 | `HOST_SSH_KEY` (high) | a key was added to `~/.ssh/authorized_keys` of root or anyone under `/home` | alerts |
 | `HOST_CRON` (medium) | a cron job was written (`/etc/crontab`, `/etc/cron.d`, `/etc/cron.{hourly,daily,weekly,monthly}`, the cron spool) | alerts |
 | `HOST_WEB_CRON` (critical) | the same, for the web server's account | alerts |
+| `HOST_WEB_ROOT` (critical) | root by way of the web server's account: it ran a set-user-ID program as root (`sudo`, `su`, `pkexec`), or one of its processes started a program running as root, which is what a kernel exploit's shell looks like | alerts |
+| `HOST_MEMFD_EXEC` (critical) | the web server's account ran a program from memory (`memfd_create` and `fexecve`, or `execve("/proc/self/fd/N")`): fileless malware, nothing on disk to find | kills the process |
+| `HOST_KERNEL_MODULE` (high) | a kernel module loaded, after the engine started, that is unsigned or built outside the kernel tree (taint letters `E`, `O`, `F`, `P`): how rootkits get into the kernel | alerts |
 
 The web server accounts are `www-data`, `nginx`, `apache`, `http`, `_www`,
 `wwwrun`, `lighttpd`, `caddy` and any `--inline-user`. Web roots are
@@ -38,6 +41,17 @@ replaces them.
   first 512 KB are read.
 - **Sockets:** `/proc/net/tcp` and `tcp6` every 5 seconds. Each
   connection is reported once.
+- **Root:** at each program start the engine compares the real and
+  effective user IDs in `/proc/PID/status`, and the parent's. User ID
+  changes on their own are not used: root dropping to a web account
+  (`sudo -u nginx ...`, a service starting its workers) passes through
+  "real nginx, effective root" on the way.
+- **Programs run from memory:** after it drops root, the engine can't read
+  another account's `/proc/PID/exe`, so it goes by the name the kernel
+  gives such a program: `memfd:NAME` (`fexecve`), or just a number
+  (`execve("/proc/self/fd/3")`).
+- **Modules:** the kernel's uevents (`add@/module/NAME`, a netlink socket
+  opened at start), then `/sys/module/NAME/taint`.
 
 ## Killing
 
@@ -67,8 +81,20 @@ the file changed without counting the keys.
   do nothing and don't count.
 - An app server that already listened on a public port when the engine
   started.
+- Programs run from memory and set-user-ID helpers are everyday things on
+  a desktop (KWin, browsers, `fusermount3`), so those two checks only look
+  at the web server's accounts. PAM's `unix_chkpwd`, `ping` and
+  `fusermount` don't count as root by way of a web account.
+- Modules loaded before the engine started (your NVIDIA or VirtualBox
+  driver at boot) aren't reported. One that loads later is, signed by you
+  or not: `engine-cli ignore HOST_KERNEL_MODULE` silences it.
 
 ## What it can't see
+
+- Root gained without a program start or a user ID change in the web
+  account's processes: a kernel exploit that only changes credentials
+  inside the kernel shows up at the next program it starts, not before.
+- A program run from memory and then renamed (`prctl(PR_SET_NAME)`).
 
 - A shell or tool that isn't on the list (a compiled binary named
   something else) under the web server. Its network connections out are
