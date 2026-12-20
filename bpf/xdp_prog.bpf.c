@@ -572,7 +572,7 @@ struct {
  * of its own (not inlined, not static), so the verifier checks it once
  * instead of once for every path through the header parsing - the IPv6
  * extension headers alone make thousands. Its input is in `scratch`. */
-__noinline int after_parse(__u32 unused)
+__noinline int after_parse(void)
 {
     __u32 zero = 0;
     struct pkt_info *pi = bpf_map_lookup_elem(&scratch, &zero);
@@ -814,7 +814,7 @@ int xdp_firewall(struct xdp_md *ctx)
             }
         }
     }
-    return after_parse(0);
+    return after_parse();
 }
 
 char LICENSE[] SEC("license") = "GPL";
