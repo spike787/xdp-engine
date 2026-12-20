@@ -525,12 +525,13 @@ int run_engine(const Options& o) {
                       {{"rule", a.rule}, {"pid", std::to_string(a.pid)}, {"result", r}});
             return r;
         });
-        std::jthread host_procs, host_files, host_socks;
+        std::jthread host_procs, host_files, host_socks, host_mods;
         if (host) {
             host_events = on_event;
             host_procs = std::jthread{[&host](std::stop_token st) { host->run_processes(st); }};
             host_files = std::jthread{[&host](std::stop_token st) { host->run_files(st); }};
             host_socks = std::jthread{[&host](std::stop_token st) { host->run_sockets(st); }};
+            host_mods = std::jthread{[&host](std::stop_token st) { host->run_modules(st); }};
         }
 
         // --- Readers and monitors (each on its own thread) -------------------

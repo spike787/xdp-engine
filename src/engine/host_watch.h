@@ -12,6 +12,12 @@
 //   sockets    /proc/net/tcp and tcp6 every few seconds: the web server's
 //              account listening on a public address, or connected out to
 //              an unusual port
+//   modules    the kernel's uevents: a module loaded that is unsigned or
+//              built outside the kernel tree (what rootkits are)
+//
+// Process checks that look at more than the program's name are limited to
+// the web server's accounts: on a desktop, programs run from memory and
+// set-user-ID helpers are everyday things.
 //
 // It also remembers the webshells it found, so the address that then
 // requests one can be blocked (EventSink asks webshell_for()), and kills a
@@ -87,6 +93,7 @@ public:
             }
         }
         open_proc_events();
+        open_uevents();
         inotify_fd_ = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
         if (inotify_fd_ < 0) {
             files_note_ = std::string("inotify: ") + std::strerror(errno);
@@ -100,6 +107,7 @@ public:
 
     ~HostWatch() {
         if (nl_fd_ >= 0) close(nl_fd_);
+        if (uevent_fd_ >= 0) close(uevent_fd_);
         if (inotify_fd_ >= 0) close(inotify_fd_);
     }
 
@@ -111,7 +119,8 @@ public:
         std::ostringstream s;
         s << "processes " << (nl_fd_ >= 0 ? "yes" : "no (" + proc_note_ + ")");
         s << "; files " << (inotify_fd_ >= 0 ? std::to_string(watches_.size()) + " folders" : "no (" + files_note_ + ")");
-        s << "; sockets yes; web accounts " << web_uids_.size();
+        s << "; sockets yes; modules " << (uevent_fd_ >= 0 ? "yes" : "no (" + module_note_ + ")");
+        s << "; web accounts " << web_uids_.size();
         return s.str();
     }
     bool processes_watched() const { return nl_fd_ >= 0; }
@@ -133,8 +142,14 @@ public:
                 const auto* m = static_cast<const cn_msg*>(NLMSG_DATA(h));
                 if (m->len < sizeof(proc_event)) continue;
                 const auto* e = reinterpret_cast<const proc_event*>(m->data);
-                // PROC_EVENT_EXEC (its name moved between kernel headers)
-                if (static_cast<unsigned>(e->what) == 0x00000002u) on_exec(e->event_data.exec.process_tgid);
+                // PROC_EVENT_EXEC and PROC_EVENT_UID (their names moved
+                // between kernel headers)
+                const unsigned what = static_cast<unsigned>(e->what);
+                if (what == 0x00000002u) {
+                    on_exec(e->event_data.exec.process_tgid);
+                } else if (what == 0x00000004u) {
+                    on_uid(e->event_data.id.process_tgid, e->event_data.id.r.ruid, e->event_data.id.e.euid);
+                }
             }
         }
     }
@@ -152,6 +167,21 @@ public:
                 off += static_cast<ssize_t>(sizeof(inotify_event) + ev->len);
                 on_file_event(*ev);
             }
+        }
+    }
+
+    // Kernel uevents: "add@/module/NAME" when a module loads.
+    void run_modules(std::stop_token st) {
+        if (uevent_fd_ < 0) return;
+        std::vector<char> buf(16 * 1024);
+        while (!st.stop_requested()) {
+            pollfd p{uevent_fd_, POLLIN, 0};
+            if (poll(&p, 1, 500) <= 0) continue;
+            const ssize_t n = recv(uevent_fd_, buf.data(), buf.size() - 1, 0);
+            if (n <= 0) continue;
+            buf[static_cast<std::size_t>(n)] = '\0';
+            const std::string head(buf.data());
+            if (head.rfind("add@/module/", 0) == 0) on_module(head.substr(12));
         }
     }
 
@@ -206,6 +236,25 @@ public:
             emit("host_miner", "", user_name(p.uid), "a miner started: " + shown(p), pid, start, 5);
             return;
         }
+        // A web account's program run from memory: fileless malware.
+        if (web_uids_.count(p.uid) && hostcheck::ran_from_memory(p.comm)) {
+            emit("host_memfd_exec", "", user_name(p.uid), "a program run from memory: " + shown(p), pid, start, 5);
+        }
+        // Root by way of a web account: a web account ran a set-user-ID
+        // program (sudo, su, pkexec), or a web account's process started
+        // one that runs as root (a kernel exploit's shell).
+        unsigned ruid = 0, euid = 0;
+        if (read_uids(opt_.proc_root, pid, ruid, euid) && euid == 0 && !hostcheck::harmless_setuid_helper(p.comm)) {
+            const unsigned ppid = parent_of(pid);
+            unsigned pruid = 0, peuid = 0;
+            const bool web_parent = ppid > 1 && read_uids(opt_.proc_root, static_cast<int>(ppid), pruid, peuid) &&
+                                    web_uids_.count(pruid);
+            if (web_uids_.count(ruid) || web_parent) {
+                const unsigned web = web_uids_.count(ruid) ? ruid : pruid;
+                web_root(pid, start, web, shown(p) + (web_uids_.count(ruid) ? "" : ", started by a process of " +
+                                                                                      user_name(pruid)));
+            }
+        }
         if (!hostcheck::is_attacker_tool(p.comm) || !web_uids_.count(p.uid)) return;
         std::vector<hostcheck::Proc> ancestors;
         unsigned ppid = parent_of(pid);
@@ -218,6 +267,29 @@ public:
         if (auto server = hostcheck::web_shell(p, ancestors, web_uids_)) {
             emit("host_web_shell", "", user_name(p.uid), *server + " started " + shown(p), pid, start, 5);
         }
+    }
+
+    // A process changed its user IDs (setuid and the like), as the
+    // process-event thread sees it (tests).
+    void on_uid(int pid, unsigned ruid, unsigned euid) {
+        if (euid != 0 || !web_uids_.count(ruid)) return;
+        hostcheck::Proc p;
+        if (!read_proc(pid, p) || hostcheck::harmless_setuid_helper(p.comm)) return;
+        uint64_t start = 0;
+        read_start(opt_.proc_root, pid, start);
+        web_root(pid, start, ruid, shown(p) + " switched to root");
+    }
+
+    // A module loaded (from the uevent thread; tests). Its taint letters
+    // say whether it is unsigned or from outside the kernel tree.
+    void on_module(const std::string& name) {
+        if (name.empty() || name.find('/') != std::string::npos) return;
+        std::ifstream in(opt_.root + "/sys/module/" + name + "/taint");
+        std::string taint;
+        std::getline(in, taint);
+        const std::string what = hostcheck::module_taint(taint);
+        if (what.empty()) return;
+        emit("host_kernel_module", "", "root", "kernel module " + name + " loaded (" + what + ")", 0, 0, 4);
     }
 
     // One file written, as the inotify thread sees it (tests).
@@ -501,7 +573,43 @@ private:
         emit(web ? "host_web_cron" : "host_cron", "", who, "cron job written: " + path, 0, 0, web ? 5 : 3);
     }
 
+    void open_uevents() {
+        uevent_fd_ = socket(PF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC, NETLINK_KOBJECT_UEVENT);
+        if (uevent_fd_ < 0) {
+            module_note_ = std::string("uevents: ") + std::strerror(errno);
+            return;
+        }
+        sockaddr_nl a{};
+        a.nl_family = AF_NETLINK;
+        a.nl_groups = 1;  // the kernel's own uevents, not udev's
+        if (bind(uevent_fd_, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0) {
+            module_note_ = std::string("uevents: ") + std::strerror(errno);
+            close(uevent_fd_);
+            uevent_fd_ = -1;
+        }
+    }
+
+    // Once per process: the web account, and what happened.
+    void web_root(int pid, uint64_t start, unsigned web_uid, const std::string& what) {
+        if (!rooted_.insert({pid, start}).second) return;
+        if (rooted_.size() > 4096) rooted_.clear();
+        emit("host_web_root", "", user_name(web_uid), "root by way of " + user_name(web_uid) + ": " + what, pid, start,
+             5);
+    }
+
     // --- /proc ------------------------------------------------------------
+
+    // Real and effective user IDs (the first two numbers of Uid:).
+    static bool read_uids(const std::string& root, int pid, unsigned& ruid, unsigned& euid) {
+        std::ifstream in(root + "/" + std::to_string(pid) + "/status");
+        std::string line;
+        while (std::getline(in, line)) {
+            if (line.rfind("Uid:", 0) != 0) continue;
+            std::istringstream w(line.substr(4));
+            return static_cast<bool>(w >> ruid >> euid);
+        }
+        return false;
+    }
 
     static bool read_uid_ppid(const std::string& root, int pid, unsigned& uid, unsigned* ppid) {
         std::ifstream in(root + "/" + std::to_string(pid) + "/status");
@@ -589,8 +697,9 @@ private:
     Options opt_;
     EventCallback cb_;
     std::set<unsigned> web_uids_;
-    int nl_fd_ = -1, inotify_fd_ = -1, etc_wd_ = -1;
-    std::string proc_note_, files_note_, crontab_file_;
+    int nl_fd_ = -1, inotify_fd_ = -1, etc_wd_ = -1, uevent_fd_ = -1;
+    std::string proc_note_, files_note_, crontab_file_, module_note_;
+    std::set<std::pair<int, uint64_t>> rooted_;
     std::unordered_map<int, std::string> watches_;
     std::vector<std::pair<std::string, Kind>> trees_;
     bool warned_full_ = false;

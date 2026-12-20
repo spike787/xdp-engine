@@ -491,3 +491,106 @@ TEST(HostRules, KillStep) {
     ASSERT_GE(records.size(), 2u);
     EXPECT_EQ(records[0].action, "killed");
 }
+
+// --- root by way of a web account, programs run from memory, modules -------
+
+namespace {
+// A process whose real and effective user IDs differ (a set-user-ID program).
+void fake_setuid(const Scratch& s, int pid, const std::string& comm, unsigned ruid, unsigned euid, int ppid) {
+    fake_proc(s, pid, comm, ruid, ppid, comm);
+    s.write("proc/" + std::to_string(pid) + "/status",
+            "Name:\t" + comm + "\nPPid:\t" + std::to_string(ppid) + "\nUid:\t" + std::to_string(ruid) + "\t" +
+                std::to_string(euid) + "\t" + std::to_string(euid) + "\t" + std::to_string(euid) + "\n");
+}
+}  // namespace
+
+TEST(HostChecks, RanFromMemoryAndModuleTaint) {
+    EXPECT_TRUE(hostcheck::ran_from_memory("memfd:x"));
+    EXPECT_TRUE(hostcheck::ran_from_memory("memfd:"));
+    EXPECT_TRUE(hostcheck::ran_from_memory("3"));
+    EXPECT_FALSE(hostcheck::ran_from_memory("php-fpm"));
+    EXPECT_FALSE(hostcheck::ran_from_memory("7z"));
+    EXPECT_FALSE(hostcheck::ran_from_memory(""));
+    EXPECT_EQ(hostcheck::module_taint("OE"), "out of tree, unsigned");
+    EXPECT_EQ(hostcheck::module_taint("POE"), "out of tree, unsigned, proprietary");
+    EXPECT_EQ(hostcheck::module_taint(""), "");
+    EXPECT_EQ(hostcheck::module_taint("X"), "");
+}
+
+TEST(HostWatchTest, RootByWayOfAWebAccount) {
+    Scratch s;
+    fake_proc(s, 50, "php-fpm8.3", kWebUid, 1, "php-fpm: pool www");
+    fake_setuid(s, 200, "sudo", kWebUid, 0, 50);       // the web account ran sudo
+    fake_proc(s, 202, "exploit", kWebUid, 50, "./exploit");
+    fake_proc(s, 201, "sh", 0, 202, "sh");              // a root shell under a web process
+    fake_setuid(s, 203, "unix_chkpwd", kWebUid, 0, 50);  // PAM's password check
+    fake_setuid(s, 204, "sudo", 1000, 0, 1);            // an admin's sudo
+    fake_proc(s, 60, "sudo", 0, 1, "sudo -i");
+    fake_proc(s, 205, "sh", 0, 60, "sh");               // root under root
+    fake_proc(s, 206, "php", kWebUid, 50, "php x.php");
+    fake_proc(s, 207, "bash", 1000, 1, "bash");
+    Collector c;
+    HostWatch w{options(s), c.cb()};
+    for (int pid : {200, 201, 203, 204, 205}) w.on_exec(pid);
+    w.on_uid(206, kWebUid, 0);  // setuid(0) worked for a web process
+    w.on_uid(207, 1000, 0);
+    w.on_uid(206, kWebUid, kWebUid);
+    w.on_exec(200);  // the same process again: once
+    const auto r = c.of("host_web_root");
+    ASSERT_EQ(r.size(), 3u);
+    EXPECT_EQ(r[0].pid, 200);
+    EXPECT_NE(r[0].detail.find("root by way of " + std::to_string(kWebUid) + ": sudo (pid 200)"), std::string::npos)
+        << r[0].detail;
+    EXPECT_EQ(r[1].pid, 201);
+    EXPECT_NE(r[1].detail.find("started by a process of " + std::to_string(kWebUid)), std::string::npos) << r[1].detail;
+    EXPECT_EQ(r[2].pid, 206);
+    EXPECT_NE(r[2].detail.find("switched to root"), std::string::npos);
+}
+
+TEST(HostWatchTest, ProgramsRunFromMemory) {
+    Scratch s;
+    fake_proc(s, 300, "memfd:x", kWebUid, 1, "kworker");
+    fake_proc(s, 301, "3", kWebUid, 1, "kworker");
+    fake_proc(s, 302, "memfd:kwin", 1000, 1, "kwin");  // a desktop's own: not a web account
+    fake_proc(s, 303, "php", kWebUid, 1, "php");
+    Collector c;
+    HostWatch w{options(s), c.cb()};
+    for (int pid : {300, 301, 302, 303}) w.on_exec(pid);
+    const auto m = c.of("host_memfd_exec");
+    ASSERT_EQ(m.size(), 2u);
+    EXPECT_EQ(m[0].pid, 300);
+    EXPECT_EQ(m[1].pid, 301);
+}
+
+TEST(HostWatchTest, UnsignedKernelModules) {
+    Scratch s;
+    s.write("sys/module/evil/taint", "OE\n");
+    s.write("sys/module/ext4/taint", "\n");
+    Collector c;
+    HostWatch w{options(s), c.cb()};
+    w.on_module("evil");
+    w.on_module("ext4");
+    w.on_module("../../etc");
+    w.on_module("gone");
+    const auto m = c.of("host_kernel_module");
+    ASSERT_EQ(m.size(), 1u);
+    EXPECT_EQ(m[0].detail, "kernel module evil loaded (out of tree, unsigned)");
+    EXPECT_EQ(m[0].user, "root");
+}
+
+TEST(HostRules, RootMemoryAndModules) {
+    RuleEngine rules("config/rules.yaml");
+    auto a = rules.process(host_event("host_web_root", "www-data", "root by way of www-data: sudo (pid 9)", 9));
+    ASSERT_EQ(a.size(), 1u);
+    EXPECT_EQ(a[0].rule, "HOST_WEB_ROOT");
+    EXPECT_EQ(a[0].severity, "critical");
+    auto m = rules.process(host_event("host_memfd_exec", "www-data", "a program run from memory: x (pid 8)", 8));
+    ASSERT_EQ(m.size(), 1u);
+    EXPECT_EQ(m[0].rule, "HOST_MEMFD_EXEC");
+    auto k = rules.process(host_event("host_kernel_module", "root", "kernel module evil loaded (unsigned)"));
+    ASSERT_EQ(k.size(), 1u);
+    EXPECT_EQ(k[0].rule, "HOST_KERNEL_MODULE");
+    EXPECT_EQ(k[0].severity, "high");
+    EXPECT_EQ(rules.process(host_event("host_kernel_module", "root", "kernel module other loaded (unsigned)")).size(),
+              1u);
+}

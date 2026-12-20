@@ -90,6 +90,35 @@ inline std::optional<std::string> web_shell(const Proc& p, const std::vector<Pro
     return std::nullopt;
 }
 
+// A program run from memory (fileless): fexecve() of a memfd shows as
+// "memfd:NAME", execve("/proc/self/fd/N") as just the number.
+inline bool ran_from_memory(std::string_view comm) {
+    if (comm.rfind("memfd:", 0) == 0) return true;
+    return !comm.empty() && comm.size() <= 4 && comm.find_first_not_of("0123456789") == std::string_view::npos;
+}
+
+// Set-user-ID helpers a web account may run as root without that meaning
+// anything (PAM's password check, ping on old systems, FUSE mounts).
+inline bool harmless_setuid_helper(std::string_view comm) {
+    for (const char* h : {"unix_chkpwd", "ping", "ping6", "fusermount", "fusermount3"}) {
+        if (comm == h) return true;
+    }
+    return false;
+}
+
+// Kernel module taint letters (/sys/module/NAME/taint) that matter: built
+// outside the kernel tree (O), unsigned (E), forced in (F), proprietary (P).
+// Returns them as words, "" if none.
+inline std::string module_taint(std::string_view taint) {
+    std::string out;
+    auto add = [&](const char* w) { out += (out.empty() ? "" : ", ") + std::string(w); };
+    if (taint.find('O') != std::string_view::npos) add("out of tree");
+    if (taint.find('E') != std::string_view::npos) add("unsigned");
+    if (taint.find('F') != std::string_view::npos) add("forced");
+    if (taint.find('P') != std::string_view::npos) add("proprietary");
+    return out;
+}
+
 // Script files a web server would run.
 inline bool is_script(std::string_view path) {
     const auto dot = path.rfind('.');

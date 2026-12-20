@@ -758,3 +758,41 @@
   severity: critical
   mitre: T1053.003
   action: alert
+
+# Root by way of the web server's account: it ran a set-user-ID program
+# (sudo, su, pkexec), switched to root, or one of its processes started a
+# program running as root (what a kernel exploit's shell looks like).
+- name: HOST_WEB_ROOT
+  type: threshold
+  match_type: host_web_root
+  group_by: user
+  threshold: 1
+  window_seconds: 60
+  severity: critical
+  mitre: T1068
+  action: alert
+
+# The web server's account ran a program from memory (memfd_create and
+# fexecve): fileless malware, nothing on disk to find.
+- name: HOST_MEMFD_EXEC
+  type: threshold
+  match_type: host_memfd_exec
+  group_by: user
+  threshold: 1
+  window_seconds: 60
+  severity: critical
+  mitre: T1620
+  action: alert
+
+# A kernel module loaded that is unsigned or built outside the kernel tree,
+# after the engine started: how rootkits get into the kernel. Your own
+# out-of-tree drivers (NVIDIA, VirtualBox) count too when they load.
+- name: HOST_KERNEL_MODULE
+  type: threshold
+  match_type: host_kernel_module
+  group_by: user
+  threshold: 1
+  window_seconds: 60
+  severity: high
+  mitre: T1547.006
+  action: alert

@@ -236,3 +236,13 @@ HOST_CRON:
 HOST_WEB_CRON:
   - step: notify
   - step: record
+HOST_WEB_ROOT:
+  - step: notify
+  - step: record
+HOST_MEMFD_EXEC:
+  - step: kill
+  - step: notify
+  - step: record
+HOST_KERNEL_MODULE:
+  - step: notify
+  - step: record
