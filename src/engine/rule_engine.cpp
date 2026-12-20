@@ -839,6 +839,19 @@ std::size_t RuleEngine::adopt_rules(const RuleEngine& fresh) {
     return started_empty;
 }
 
+std::vector<std::string> RuleEngine::forget_block_cooldowns(const std::string& name) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<std::string> dropped;
+    for (const auto& rule : rules_) {
+        if (rule.action != "block" || (!name.empty() && rule.name != name)) continue;
+        auto c = cooldowns_.find(rule.name);
+        if (c == cooldowns_.end()) continue;
+        if (!c->second.empty()) dropped.push_back(rule.name);
+        cooldowns_.erase(c);
+    }
+    return dropped;
+}
+
 void RuleEngine::reset_state() {
     std::lock_guard<std::mutex> lock(mutex_);
     windows_.clear();

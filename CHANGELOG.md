@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Switching blocking on blocks an attacker who carries on.** An alert
+  made in detect mode starts the rule's cooldown (5 minutes for the web
+  rules), and the same attacker's next attempts were counted but not
+  alerted on, so `mode enforce` left them unblocked until it ran out. The
+  cooldowns of the rules that block now end when blocking is switched on,
+  and when a simulated rule is enforced again.
+- **`sudo make demo` prints as it goes.** make held each job's output
+  until the job ended, so the demo looked frozen until Enter was pressed.
+
 ## 2.0.1 (2026-12-20)
 
 - **The one-line installer works on Ubuntu and Debian.** GitHub stores a

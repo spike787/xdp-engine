@@ -213,6 +213,18 @@ int PlaybookRunner::ladder_seconds(const Alert& alert, int offense_count) const 
     return static_cast<int>(std::min<long long>(secs, 30LL * 24 * 3600));
 }
 
+void PlaybookRunner::forget_runs(const std::vector<std::string>& rules) {
+    if (rules.empty()) return;
+    std::lock_guard<std::mutex> lock(exec_mutex_);
+    for (auto r = last_run_.begin(); r != last_run_.end();) {
+        const bool match = std::any_of(rules.begin(), rules.end(), [&](const std::string& name) {
+            return r->first.size() > name.size() && r->first.compare(0, name.size(), name) == 0 &&
+                   r->first[name.size()] == ':';
+        });
+        r = match ? last_run_.erase(r) : std::next(r);
+    }
+}
+
 void PlaybookRunner::execute(Alert& alert) {
     std::lock_guard<std::mutex> lock(exec_mutex_);
     auto it = playbooks_.find(alert.rule);

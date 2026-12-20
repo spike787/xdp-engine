@@ -373,3 +373,85 @@ TEST(Tuning, CommandsChangeRulesAndKeepThem) {
     nowhere.handle("rule disable SSH_PROBE", [&](const std::string& s) { out += s; });
     EXPECT_NE(out.find("--state-dir"), std::string::npos);
 }
+
+// An alert made in detect mode (or with the rule simulated) blocked nothing,
+// so its cooldown ends when blocking is switched on: an attacker who carries
+// on is blocked at its next attempt, not up to cooldown_seconds later.
+TEST(Tuning, SwitchingToEnforceEndsBlockCooldowns) {
+    const std::string db = scratch("cooldown.db");
+    std::filesystem::remove(db);
+    Storage storage(db);
+    BlockList blocklist(-1, -1, -1, -1, {}, &storage);
+    PlaybookRunner runner("config/playbooks.yaml", "/dev/null", "/dev/null", nullptr, nullptr, nullptr, nullptr,
+                          nullptr);
+    std::atomic<bool> enforce{false}, running{true};
+    CommandHandler commands(storage, blocklist, runner, enforce, running, [] { return 200; }, scratch("exports"));
+    const std::string rules_file = write(scratch("cooldown-rules.yaml"), R"(
+- name: GUESS
+  type: threshold
+  match_type: ssh_failed
+  threshold: 3
+  window_seconds: 60
+  cooldown_seconds: 300
+  severity: high
+  mitre: T1110
+  action: block
+  block_seconds: 600
+- name: GUESS_NOTE
+  type: threshold
+  match_type: ssh_failed
+  threshold: 3
+  window_seconds: 60
+  cooldown_seconds: 300
+  severity: low
+  mitre: T1110
+  action: alert
+)");
+    RuleEngine rules(rules_file);
+    const std::string file = scratch("cooldown-tuning.yaml");
+    std::filesystem::remove(file);
+    commands.set_tuning(&rules, file);
+    auto run = [&](const std::string& line) {
+        std::string all;
+        commands.handle(line, [&](const std::string& s) { all += s + "\n"; });
+        return all;
+    };
+    int64_t t = kT0;
+    auto attack = [&] {
+        std::vector<std::string> fired;
+        for (int i = 0; i < 3; i++) {
+            Event e;
+            e.type = "ssh_failed";
+            e.src_ip = "203.0.113.70";
+            e.user = "root";
+            e.event_time_ms = t += 1000;
+            for (const auto& a : rules.process(e)) fired.push_back(a.rule);
+        }
+        return fired;
+    };
+    using V = std::vector<std::string>;
+    EXPECT_EQ(attack(), (V{"GUESS", "GUESS_NOTE"}));  // detect mode: alerts only
+    EXPECT_EQ(attack(), V{});                         // both cooling down
+    run("mode enforce");
+    EXPECT_EQ(attack(), V{"GUESS"});  // the blocking rule fires again; the note stays quiet
+    EXPECT_EQ(attack(), V{});
+    run("mode enforce");  // already enforcing: the new cooldown stays
+    EXPECT_EQ(attack(), V{});
+
+    // A rule simulated meanwhile, then enforced again, likewise.
+    t += 400000;
+    EXPECT_NE(run("rule simulate GUESS").find("only records"), std::string::npos);
+    EXPECT_EQ(attack(), (V{"GUESS", "GUESS_NOTE"}));
+    EXPECT_EQ(attack(), V{});
+    run("rule enforce GUESS");
+    EXPECT_EQ(attack(), V{"GUESS"});
+    run("rule enforce GUESS");  // wasn't simulated: nothing changes
+    EXPECT_EQ(attack(), V{});
+
+    // Back to detect and on again: the same.
+    run("mode detect");
+    t += 400000;
+    EXPECT_EQ(attack(), (V{"GUESS", "GUESS_NOTE"}));
+    run("mode enforce trial 5");
+    EXPECT_EQ(attack(), V{"GUESS"});
+}
