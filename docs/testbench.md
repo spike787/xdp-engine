@@ -1,68 +1,36 @@
 # Attack testbench
 
-`docs/testing.md` already has ad hoc, one-off commands for a person to run
-by hand against a real deployed box. This is different: `testbench/` is
-scripted and repeatable, captures a measured pass/fail per scenario
-instead of "go look at the dashboard," and reports the scenarios
-expected to partially evade detection honestly, rather than a testbench
-that quietly only demonstrates the wins.
+Ten scripted attacks against xdp-engine, each with a pass or fail result,
+including the ones it is expected to miss. `testbench/` holds the
+scripts; [testing](testing.md) has one-off commands to try by hand.
 
-## Two closed detection gaps, found while building this
+| # | Attack | How it runs | What the engine does today |
+|---|---|---|---|
+| 1 | SSH password guessing | log replay | `SSH_BRUTE_FORCE`, `SSH_BRUTE_FORCE_ACCOUNT`: blocks |
+| 2 | Credential stuffing, spread over 25 addresses with 1–2 tries each | log replay | `SSH_CREDENTIAL_STUFFING` alerts (no single address to block); `SSH_BRUTE_FORCE_SUBNET` blocks the /24 |
+| 3 | SQL injection | log replay | `HTTP_SQLI`: blocks |
+| 4 | Path traversal | log replay | `HTTP_TRAVERSAL`: blocks |
+| 5 | Port scan | packets, isolated lab | `PORT_SCAN` alerts (a packet's source can be forged, so it doesn't block) |
+| 6 | Port scan, then SSH guessing from the same address | packets and a log line, isolated lab | `SCAN_THEN_BRUTE` alerts; the guessing itself blocks |
+| 7 | SYN flood from one source | packets, isolated lab | dropped in XDP by the per-source SYN limit (200/s), no decision needed |
+| 8 | Web scanner and recon | log replay | `HTTP_SCANNER`, `HTTP_RECON`: block |
+| 9 | Ping sweep | packets, isolated lab | `ICMP_SWEEP` alerts |
+| 10 | SYN flood from many forged sources | packets, isolated lab | `TRAFFIC_SURGE` alerts when the host's total jumps; each source is also held to the per-source limit |
 
-Three of the ten scenarios had no way to produce a real result before this
-work, independent of writing any traffic generator — the rules to detect
-them either didn't exist or were silently mislabeling things:
+## Log replay (1, 2, 3, 4, 8)
 
-1. **`http_scanner` was a valid rule-engine match type with no rule ever
-   using it.** `HttpClassifier` (`http_classifier.h`) already builds its
-   scanner-pattern list generically from any rule declaring
-   `match_type: http_scanner` — the classification logic was already
-   correct and already wired into `HttpDetector`/`replay-cli`, just with
-   nothing in `rules.yaml` to feed it. Added `HTTP_SCANNER`, matching
-   known vulnerability-scanner User-Agents (`sqlmap`, `nikto`, `nmap`,
-   `masscan`, `gobuster`, `dirbuster`, `wpscan`, `acunetix`, `nessus`,
-   `zgrab`), mapped to `T1595.002` (Active Scanning: Vulnerability
-   Scanning).
-2. **`port_scan` only ever participated as a step inside `SCAN_THEN_BRUTE`.**
-   A port scan with no follow-up brute-force attempt — scenario 5, on its
-   own — generated no alert and no block at all, even though
-   `bouncer-xdp`'s kernel-side `scan_state` detector was already correctly
-   flagging it (`REASON_PORTSCAN` ring-buffer events were reaching
-   `engine` and being persisted to the `events` table, just never matched
-   against any rule). Added a standalone `PORT_SCAN` rule, deliberately
-   lower severity than `SCAN_THEN_BRUTE` — a scan alone is a weaker signal
-   than a scan followed by an actual exploitation attempt, which stays the
-   stronger of the two.
-3. **The old `HTTP_ATTACK` rule mixed SQLi and traversal patterns under
-   `match_type: http_sqli`** — every path-traversal hit (`\.\./`, `%2e%2e`)
-   was being classified, labeled, and alerted on as SQLi. Split into
-   `HTTP_SQLI` and `HTTP_TRAVERSAL` (`http_traversal` was already a valid
-   match type — `rule_engine.cpp`'s own sequence-step validator has always
-   accepted it — just, like `http_scanner`, never actually fed by a rule).
+```bash
+make replay-cli
+./testbench/run_log_scenarios.sh
+```
 
-All three verified directly against the real `rules.yaml` (not a test
-fixture) with a standalone harness exercising `RuleEngine::process()` and
-`HttpClassifier::classify()` before any scenario script was written — see
-the commit for that harness's output. `make test`: 95/95, unaffected
-(`tests/test_replay_core.cpp` uses its own embedded YAML fixture, not the
-real `rules.yaml`).
-
-## Results: scenarios 1, 2, 3, 4, 8 (log replay)
-
-Run via `./testbench/run_log_scenarios.sh`, which regenerates the log
-fixtures (`testbench/generate_logs.sh`) and feeds each through
-`build/replay-cli` — pure userspace, the exact `LogParser` →
-`HttpClassifier` → `RuleEngine` path the live `engine` uses, no root or
-kernel involved. The log lines are written by `generate_logs.sh` in
-exactly the format the parsers expect, so these results show the rules
-fire on well-formed lines; they don't show that every line real sshd or
-nginx writes parses (the parser tests and fuzzers cover more shapes):
+No root and no kernel: `testbench/generate_logs.sh` writes the log lines
+and `build/replay-cli` feeds them through the same parser, classifier and
+rule engine the engine uses. Today's output:
 
 ```
-=== Attack testbench: log-replay scenarios (1,2,3,4,8) ===
-
 [1] SSH brute force: DETECTED (SSH_BRUTE_FORCE,SSH_BRUTE_FORCE_ACCOUNT)
-[2] Credential stuffing (distributed/slow): DETECTED (SSH_CREDENTIAL_STUFFING)
+[2] Credential stuffing (distributed/slow): DETECTED (SSH_BRUTE_FORCE_SUBNET,SSH_CREDENTIAL_STUFFING)
 [3] SQL injection: DETECTED (HTTP_SQLI)
 [4] Path traversal: DETECTED (HTTP_TRAVERSAL)
 [8] Web recon/scanner: DETECTED (HTTP_RECON,HTTP_SCANNER)
@@ -70,102 +38,42 @@ nginx writes parses (the parser tests and fuzzers cover more shapes):
 === 5/5 scenarios behaved as documented ===
 ```
 
-### Scenario 2 — credential stuffing
+The lines are written in exactly the format the parsers expect, so this
+shows the rules fire on well-formed lines. Real sshd and nginx logs are
+covered elsewhere: the parser tests, the fuzzers, real services in CI
+(`tests/integration/real_services.sh`) and public logs
+([accuracy](accuracy.md)).
 
-25 different source IPs each make only 1–2 attempts, so no single IP comes
-near `SSH_BRUTE_FORCE`'s per-source threshold. `SSH_CREDENTIAL_STUFFING`
-looks at all sources together instead: 10 or more different IPs failing
-logins for accounts that don't exist ("invalid user") within 10 minutes.
-It alerts but doesn't block, because there is no single address to block.
-Ordinary users who mistype a password fail on accounts that do exist, so
-they don't count towards it.
+## Packets (5, 6, 7, 9, 10)
 
-## Scenarios 5, 6, 7, 9, 10 (real packets, isolated lab)
-
-**Status: confirmed on real hardware**, via the 4-terminal walkthrough in
+These need the XDP program and real packets, so they run in the
+isolated multi-host lab: `tools/multihost_lab.sh` builds network
+namespaces joined by veth pairs, and
 [testbench/lab_scenarios/README.md](../testbench/lab_scenarios/README.md)
-(`tools/multihost_lab.sh`'s `host-xdp` node, `bouncer-xdp` + `engine` +
-`local-api` all live, real packets on real veth interfaces). This run is
-exactly why this half of the testbench isn't skipped in favor of trusting
-the log-replay results alone — see the bug below, which no log-replay or
-sandbox run could have caught.
+walks through each. Run them only there, never against a public address.
 
-| # | Scenario | Result |
-|---|---|---|
-| 5 | Port scan | `PORT_SCAN` fired → decision created → `bouncer-xdp` enforced it in-kernel. Confirmed twice: once via `engine-cli list` showing `[enforced]`, once via a live `ping` going from 100% delivered to 100% packet loss the moment the block took effect, with `[DROPPING]` counting each dropped packet |
-| 6 | Scan-then-brute | Completing the sequence (scan, then a matching `ssh_failed` line) fired `SCAN_THEN_BRUTE`, escalated the offense count, extended the block to 3600s, and ran the `notify` step |
-| 7 | Volumetric SYN flood | Confirmed dropped by the in-kernel SYN rate limiter (`rate_state`) independent of the blocklist path — first run was confounded by a pre-existing block on the same source, so it was re-run after manually unblocking that IP; `[FLOOD] SYN rate limit exceeded` + `[DROPPING]` fired with no decision ever created (`engine-cli list` stayed `<none>` throughout, as expected for a purely in-kernel, non-persistent defense) |
-| 9 | ICMP sweep | `ICMP_SWEEP` fired on the 3rd ping within the window; the 4th ping (sent moments later by the same script) came back 100% packet loss in the same run — enforcement visibly caught up mid-scenario. Offense count reached 3, escalating the block to 86400s, the third rung of the ladder (`block_seconds` x 1, 6, 144) |
-| 10 | Spoofed-source distributed flood | Ran, but didn't demonstrate the expected gap this time — see below |
+Parts of this are also checked on every pull request, without the lab:
+CI's end-to-end test sends forged SYN scans through a veth pair
+(`PORT_SCAN` must fire, and no block may follow), and the in-kernel tests
+(`tools/xdp_prog_test.cpp`, on seven kernels) check the scan, sweep, flood
+and SYN-limit logic packet by packet.
 
-### A real bug this run found: `playbooks.yaml` never followed `rules.yaml`'s split
+What the last lab run showed:
 
-The first real-hardware pass of scenario 5 alerted correctly
-(`PORT_SCAN` showed up in `engine-cli alerts`) but never produced a
-decision — `engine-cli list` stayed `<none>` through three repeated scans,
-including after explicitly switching to `ENFORCE` mode. The cause:
-`PlaybookRunner::execute()` (`playbook_runner.cpp`) looks up a playbook by
-exact `alert.rule` name and silently returns if none is found — and
-`playbooks.yaml` still only had entries for `SSH_BRUTE_FORCE`, the
-now-dead `HTTP_ATTACK`, and `SCAN_THEN_BRUTE` from before this session's
-`rules.yaml` split. `PORT_SCAN`, `ICMP_SWEEP`, `HTTP_SQLI`,
-`HTTP_TRAVERSAL`, and `HTTP_SCANNER` all alerted correctly and silently
-never reached `block_cb` — no decision, no enforcement, no error message,
-just an empty active-blocks list that looked identical to "nothing
-happened yet."
+- **7:** the SYN limit dropped the flood with no decision created
+  (`engine-cli list` stayed empty).
+- **10:** the flood generator (`tools/bench_flood.c`) sends millions of
+  packets a second per thread, so even split over 8 forged sources each
+  one was far over the per-source limit and was dropped. A flood spread
+  over enough sources to stay under 200/s each would get through the
+  per-source limit; that is what `TRAFFIC_SURGE` (the whole host's SYN and
+  UDP totals against their usual level) is for, and it alerts rather than
+  blocks, since such a flood has no source to block.
 
-Fixed by adding the missing playbook entries (removing the now-unused
-`HTTP_ATTACK` one) and verified in isolation with a standalone harness
-linking `playbook_runner.cpp` directly before re-testing on real
-hardware — all 7 rule names now reach `block_cb`. This is a second,
-independent instance of the same root cause as the "two closed detection
-gaps" above: `rules.yaml` grew new rule names this session, and a sibling
-config file that has to stay in lockstep with it wasn't updated to match.
-Nothing currently enforces that these two files' rule-name sets agree —
-worth a lightweight startup check in its own right, not fixed here.
+## What it doesn't cover
 
-A second, unrelated setup mistake surfaced alongside it: the lab
-walkthrough originally pointed `local-api` at a different SQLite file than
-the one `engine` used (at the time hardcoded as `engine.db`; it now
-takes `--db FILE`) — two processes faithfully serving two different databases,
-`bouncer-xdp` polling the one `engine` never wrote to. Not a code bug;
-fixed in the walkthrough by pointing `local-api` at the same `engine.db`
-file (already safe for concurrent multi-process access — `storage.cpp`
-sets `PRAGMA journal_mode=WAL` and a `busy_timeout` for exactly this).
-
-### Scenario 10 — this run didn't actually demonstrate the expected gap
-
-`rate_state` (the kernel-side SYN rate limiter) is per-source-IP keyed,
-same as `scan_state`/`icmp_state`/`blocked_ips`/`allowed_ips` (ADR-0008's
-scope), so a flood spread thin
-across many spoofed sources should evade it by staying under each
-source's individual threshold. In this run, all 8 spoofed sources
-(`203.0.113.11`–`.18`) individually tripped `[FLOOD] SYN rate limit
-exceeded` and got dropped — `build/bench_flood`'s raw-socket generator
-produces several million packets/sec *per thread*, so even split 8 ways
-each spoofed source's share still landed far above the 200/s per-IP
-threshold. The limiter held up fine against this particular flood shape;
-it did not demonstrate the theoretical evasion case. Demonstrating that
-for real would need either many more spoofed sources or a generator that
-can be throttled to a controlled per-source rate — `bench_flood` wasn't
-built for the latter, and spinning up dozens-to-hundreds of parallel
-instances for the former is a heavier lab change than this PR's scope.
-The gap itself is still real; this run just didn't happen to exercise it.
-
-Since then the kernel also counts SYN and UDP packets for the whole host,
-and a surge detector alerts (`TRAFFIC_SURGE`) when the total jumps well
-above its learned baseline, which covers a flood spread too thin for the
-per-source limit. It alerts without blocking, since a spread-out flood has
-no single source to block. See [Detection internals](detection.md).
-
-## What this testbench deliberately does not do
-
-- **No new correlation engine for scenario 2 or a cross-source counter for
-  scenario 10.** Both would be real, substantial features (fleet-wide
-  per-target-username correlation; a global or coarser-grained rate
-  counter alongside the per-source one) — scoped out of this PR
-  deliberately, not quietly skipped.
-- **No IPv6 scenarios.** When this testbench was run, the bouncers
-  enforced IPv4 only. They now handle IPv6 and ranges
-  ([ADR-0014](adr/0014-ipv6-and-ranges.md)), but the 10 scenarios above
-  haven't been re-run over IPv6.
+- IPv6 scenarios: the engine handles IPv6 (and counts an attacker by its
+  /64), and the unit, in-kernel and end-to-end tests cover it, but these
+  ten haven't been rewritten for IPv6.
+- A large labeled dataset is a separate tool:
+  [testbench/dataset/README.md](../testbench/dataset/README.md).

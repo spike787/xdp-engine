@@ -1,0 +1,8 @@
+# Grafana: the Prometheus that scrapes xdp-engine.
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: xdp-engine-prometheus
+    type: prometheus
+    access: proxy
+    url: http://127.0.0.1:9090

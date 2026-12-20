@@ -1,6 +1,6 @@
 # Running by hand
 
-As services, `install.sh` does all of this (see the [README](../README.md#install-as-a-service)).
+As services, `install.sh` does all of this (see the [README](../README.md#install)).
 The engine and `bouncer-xdp` tell systemd when they are ready, so
 `systemctl start` or `restart` returns only once the bouncer is attached
 and `engine-cli` can reach the engine.

@@ -164,6 +164,27 @@ local-api's `GET /metrics` has served the engine's numbers for a while
 | `xdp_engine_email_sent_total`, `_failed_total`, `_held_total` | emails |
 | `xdp_engine_json_log_lines_total`, `xdp_engine_json_log_failed_total` | the JSON log |
 
+### Grafana
+
+A ready dashboard is in `deploy/grafana/xdp-engine.json` (installed in
+`/opt/xdp-engine/grafana/`): mode, blocks, alerts by severity, packets
+dropped and passed in XDP, each log input, notifications. A **Host**
+selector at the top shows one server or all of them.
+
+- **Import it by hand:** Grafana, Dashboards, New, Import, upload the
+  file, pick your Prometheus.
+- **Or provision it:** copy `provisioning/datasources/xdp-engine.yaml`
+  and `provisioning/dashboards/xdp-engine.yaml` into Grafana's
+  provisioning folder (`/etc/grafana/provisioning/`), and
+  `xdp-engine.json` into `/var/lib/grafana/dashboards/xdp-engine/`.
+- **Prometheus:** `prometheus.yml` there is a scrape job for local-api;
+  `/metrics` takes the main token (`LOCAL_API_TOKEN`).
+
+CI checks it (`tests/integration/grafana_check.sh`, Prometheus 3.17 and
+Grafana 13.0): Prometheus scrapes a live engine and local-api, Grafana
+loads the dashboard from those files, and every panel's query is run
+through Grafana and must return data.
+
 Two alerting rules worth having:
 
 ```yaml

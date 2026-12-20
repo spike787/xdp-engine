@@ -167,10 +167,8 @@ void Storage::prepare_statements() {
         "  FROM decisions"
         ") WHERE rn = 1 AND action = 'block' AND (expires_at_unix = 0 OR expires_at_unix > ?)"));
 
-    // Same latest-row-wins query the live dashboard already uses
-    // (dashboard/app.py) - GET /metrics reports the same numbers the
-    // showcase UI shows, not a second, potentially-drifting source of
-    // truth for the same data.
+    // The newest metrics row: GET /metrics and the dashboard report the
+    // same numbers.
     get_latest_metrics_stmt_.reset(prepare(
         "SELECT ts, dropped, passed, tcp, udp, icmp, other, syn_limit, engine_mode "
         "FROM metrics ORDER BY ts DESC, rowid DESC LIMIT 1"));
