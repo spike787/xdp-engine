@@ -71,6 +71,43 @@ struct {
     __type(value, struct block_record);   /* drop counter + expiry */
 } blocked_ips SEC(".maps");
 
+/* Port blocks and slow-downs (struct scoped_record). Looked up only once
+ * limits[LIMIT_SCOPED] says there has been an entry, so hosts that never
+ * use them pay nothing. */
+struct {
+    __uint(type, BPF_MAP_TYPE_LPM_TRIE);
+    __uint(max_entries, 65536);
+    __uint(map_flags, BPF_F_NO_PREALLOC);
+    __type(key, struct lpm_key);
+    __type(value, struct scoped_record);
+} scoped_ips SEC(".maps");
+
+/* The port filter: two bits per port (PORT_*), see common.h */
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, PORT_FILTER_ENTRIES);
+    __type(key, __u32);
+    __type(value, __u64);
+} port_filter SEC(".maps");
+
+/* Sources allowed on a PORT_SOURCES port */
+struct {
+    __uint(type, BPF_MAP_TYPE_LPM_TRIE);
+    __uint(max_entries, 16384);
+    __uint(map_flags, BPF_F_NO_PREALLOC);
+    __type(key, struct port_src_key);
+    __type(value, __u8);
+} port_sources SEC(".maps");
+
+/* New connections the filter dropped (or, in test mode, would have), per
+ * port: key = proto_index << 16 | port */
+struct {
+    __uint(type, BPF_MAP_TYPE_PERCPU_HASH);
+    __uint(max_entries, 4096);
+    __type(key, __u32);
+    __type(value, __u64);
+} filter_hits SEC(".maps");
+
 /* global counters, one slot per CPU: 0 = dropped, 1 = passed */
 struct {
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
@@ -417,6 +454,89 @@ static __always_inline int record_tcp(const struct addr16 *key, __u32 flags, con
     return 1;
 }
 
+/* Counts a drop in a scoped entry: the first at once, then in steps of
+ * HITS_STEP per CPU, as for blocked_ips. */
+static __always_inline void scoped_hit(struct scoped_record *r)
+{
+    __u32 zero = 0;
+    __u64 *tick = bpf_map_lookup_elem(&drop_ticks, &zero);
+    if (r->hits == 0)
+        __sync_fetch_and_add(&r->hits, 1);
+    else if (tick && (++(*tick) % HITS_STEP) == 0)
+        __sync_fetch_and_add(&r->hits, HITS_STEP);
+}
+
+/* Whether a scoped entry drops this packet: a port block on its port, or
+ * a slow-down over its rate. `dport` is 0 when the packet has no port
+ * (other protocols, later fragments): a port block passes it. */
+static __always_inline int scoped_drop(const struct lpm_key *lk, __u8 proto, __u16 dport, __u64 now)
+{
+    struct scoped_record *r = bpf_map_lookup_elem(&scoped_ips, lk);
+    if (!r || (r->expires_at_ns && now > r->expires_at_ns))
+        return 0;
+    int match = r->ports[0] == 0;   /* no ports: every packet */
+    if (!match && dport) {
+#pragma unroll
+        for (int i = 0; i < SCOPE_MAX_PORTS; i++) {
+            if (r->ports[i] == dport && r->protos[i] == proto)
+                match = 1;
+        }
+    }
+    if (!match)
+        return 0;
+    __u32 rate = r->rate_pps;
+    if (rate == 0) {
+        scoped_hit(r);
+        return 1;
+    }
+    /* At most `rate` packets a second, in bursts of up to a second's
+     * worth (GCRA: next_ns is when the next packet is due). CPUs race on
+     * next_ns; a few extra packets may pass, none is wrongly held. */
+    __u64 interval = NS_PER_SEC / rate;
+    __u64 due = r->next_ns;
+    if (due < now)
+        due = now;
+    if (due - now > NS_PER_SEC) {
+        scoped_hit(r);
+        return 1;
+    }
+    r->next_ns = due + interval;
+    return 0;
+}
+
+/* Whether the port filter drops this new connection (FILTER_ON), and
+ * count it either way. pidx: 0 TCP, 1 UDP. */
+static __always_inline int filter_drop(const struct lpm_key *lk, __u32 pidx, __u8 proto, __u16 dport, __u32 mode)
+{
+    __u32 bit = pidx * 65536 + dport;
+    __u32 idx = bit >> 5;
+    __u64 *w = bpf_map_lookup_elem(&port_filter, &idx);
+    __u32 state = w ? (__u32)((*w >> ((bit & 31) * 2)) & 3) : PORT_CLOSED;
+    if (state == PORT_OPEN)
+        return 0;
+    if (state == PORT_SOURCES) {
+        struct port_src_key k = {};
+        k.prefixlen = 160;
+        k.proto = proto;
+        k.port = bpf_htons(dport);
+        k.addr[0] = lk->addr[0];
+        k.addr[1] = lk->addr[1];
+        k.addr[2] = lk->addr[2];
+        k.addr[3] = lk->addr[3];
+        if (bpf_map_lookup_elem(&port_sources, &k))
+            return 0;
+    }
+    __u32 hk = pidx << 16 | dport;
+    __u64 *c = bpf_map_lookup_elem(&filter_hits, &hk);
+    if (c) {
+        (*c)++;
+    } else {
+        __u64 one = 1;
+        bpf_map_update_elem(&filter_hits, &hk, &one, BPF_NOEXIST);
+    }
+    return mode == FILTER_ON;
+}
+
 SEC("xdp")
 int xdp_firewall(struct xdp_md *ctx)
 {
@@ -557,17 +677,31 @@ int xdp_firewall(struct xdp_md *ctx)
         return XDP_DROP;
     }
 
+    /* Port blocks and slow-downs: once any has been set. */
+    __u32 scoped_on = limit_or(LIMIT_SCOPED, 0);
+
     /* ---- detection: first fragments only (later ones carry no L4 header) ---- */
     if (!first_fragment) {
+        if (scoped_on && scoped_drop(&lk, l4proto, 0, now)) {
+            bump(0);
+            return XDP_DROP;
+        }
         bump(1);
         return XDP_PASS;
     }
 
+    __u16 dport = 0;
+    int new_conn = 0;   /* a new connection, for the port filter */
+    __u32 pidx = 0;
     if (l4proto == IPPROTO_TCP) {
         struct tcphdr *tcp = l4;
-        if ((void *)(tcp + 1) <= data_end && record_tcp(&key, key_flags, &src, tcp, now)) {
-            bump(0);
-            return XDP_DROP;
+        if ((void *)(tcp + 1) <= data_end) {
+            if (record_tcp(&key, key_flags, &src, tcp, now)) {
+                bump(0);
+                return XDP_DROP;
+            }
+            dport = bpf_ntohs(tcp->dest);
+            new_conn = tcp->syn && !tcp->ack;
         }
     } else if (l4proto == IPPROTO_UDP) {
         /* UDP to an ephemeral port (32768+, Linux's default client range) is
@@ -577,9 +711,12 @@ int xdp_firewall(struct xdp_md *ctx)
          * counts every port. */
         struct udphdr *udp = l4;
         if ((void *)(udp + 1) <= data_end) {
-            __u32 dport = bpf_ntohs(udp->dest);
-            if (dport < limit_or(LIMIT_UDP_COUNT_BELOW, 32768))
+            dport = bpf_ntohs(udp->dest);
+            pidx = 1;
+            if (dport < limit_or(LIMIT_UDP_COUNT_BELOW, 32768)) {
                 record_udp(&key, key_flags, &src, dport, now);
+                new_conn = 1;
+            }
         }
     } else if (l4proto == IPPROTO_ICMP || l4proto == IPPROTO_ICMPV6) {
         /* Only echo requests count: replies, errors and IPv6 neighbour
@@ -589,6 +726,20 @@ int xdp_firewall(struct xdp_md *ctx)
             ((l4proto == IPPROTO_ICMP && icmp->type == ICMP_ECHO) ||
              (l4proto == IPPROTO_ICMPV6 && icmp->type == ICMPV6_ECHO_REQUEST)))
             record_echo(&key, key_flags, dhash, now);
+    }
+
+    if (scoped_on && scoped_drop(&lk, l4proto, dport, now)) {
+        bump(0);
+        return XDP_DROP;
+    }
+
+    /* ---- the port filter: new TCP and UDP connections only ---- */
+    if (new_conn) {
+        __u32 mode = limit_or(LIMIT_FILTER, FILTER_OFF);
+        if (mode != FILTER_OFF && filter_drop(&lk, pidx, l4proto, dport, mode)) {
+            bump(0);
+            return XDP_DROP;
+        }
     }
 
     bump(1);

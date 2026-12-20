@@ -980,6 +980,186 @@ int main(int argc, char** argv) {
         check(sink.by_reason[REASON_UDPFLOOD] == 1, "a UDP flood event still gets through while scans are capped");
     }
 
+    // --- port blocks and slow-downs (scoped_ips) ---
+    {
+        int scoped_fd = bpf_object__find_map_fd_by_name(obj, "scoped_ips");
+        int limits_fd = bpf_object__find_map_fd_by_name(obj, "limits");
+        timespec ts{};
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        const std::uint64_t now_ns =
+            static_cast<std::uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<std::uint64_t>(ts.tv_nsec);
+        scoped_record ssh{};
+        ssh.ports[0] = 22;
+        ssh.protos[0] = IPPROTO_TCP;
+        ssh.ports[1] = 2222;
+        ssh.protos[1] = IPPROTO_TCP;
+        lpm_key k = pk("203.0.113.30");
+        bpf_map_update_elem(scoped_fd, &k, &ssh, BPF_ANY);
+        PktOpts o; o.src = "203.0.113.30"; o.dport = 22;
+        check(run(prog_fd, make_pkt(o)) == kXdpPass, "port block written but LIMIT_SCOPED unset: not looked up");
+        std::uint32_t idx = LIMIT_SCOPED, one = 1;
+        bpf_map_update_elem(limits_fd, &idx, &one, BPF_ANY);
+        o.tcp_flags = 0x10;  // ACK: an open connection is cut too
+        check(run(prog_fd, make_pkt(o)) == kXdpDrop, "port block tcp/22: ACK to 22 dropped");
+        o.dport = 2222;
+        check(run(prog_fd, make_pkt(o)) == kXdpDrop, "port block: its second port dropped");
+        o.dport = 80;
+        check(run(prog_fd, make_pkt(o)) == kXdpPass, "port block tcp/22: tcp/80 passes");
+        PktOpts u; u.src = "203.0.113.30"; u.proto = 17; u.dport = 22;
+        check(run(prog_fd, make_pkt(u)) == kXdpPass, "port block tcp/22: udp/22 passes");
+        PktOpts frag; frag.src = "203.0.113.30"; frag.frag_off = 100;
+        check(run(prog_fd, make_pkt(frag)) == kXdpPass, "port block: a later fragment (no port) passes");
+        scoped_record got{};
+        bpf_map_lookup_elem(scoped_fd, &k, &got);
+        check(got.hits >= 1, "port block: drops counted in hits");
+
+        // IPv6 /64
+        scoped_record web{};
+        web.ports[0] = 443;
+        web.protos[0] = IPPROTO_TCP;
+        lpm_key k6 = pk("2001:db8:30:1::/64");
+        bpf_map_update_elem(scoped_fd, &k6, &web, BPF_ANY);
+        Pkt6Opts p6; p6.src = "2001:db8:30:1::77"; p6.dport = 443;
+        check(run(prog_fd, make_pkt6(p6)) == kXdpDrop, "port block on an IPv6 /64: tcp/443 dropped");
+        p6.dport = 22;
+        check(run(prog_fd, make_pkt6(p6)) == kXdpPass, "port block on an IPv6 /64: tcp/22 passes");
+
+        // expired
+        scoped_record old = ssh;
+        old.expires_at_ns = now_ns - 1000000000ULL;
+        lpm_key ke = pk("203.0.113.31");
+        bpf_map_update_elem(scoped_fd, &ke, &old, BPF_ANY);
+        PktOpts oe; oe.src = "203.0.113.31"; oe.dport = 22; oe.tcp_flags = 0x10;
+        check(run(prog_fd, make_pkt(oe)) == kXdpPass, "an expired port block passes");
+
+        // a full block still wins
+        int blocked_fd = bpf_object__find_map_fd_by_name(obj, "blocked_ips");
+        block_record br{};
+        bpf_map_update_elem(blocked_fd, &k, &br, BPF_ANY);
+        o.dport = 80;
+        check(run(prog_fd, make_pkt(o)) == kXdpDrop, "full block and port block: tcp/80 dropped too");
+        bpf_map_delete_elem(blocked_fd, &k);
+
+        // slow-down: 20 packets a second, every port
+        scoped_record slow{};
+        slow.rate_pps = 20;
+        lpm_key kt = pk("203.0.113.32");
+        bpf_map_update_elem(scoped_fd, &kt, &slow, BPF_ANY);
+        PktOpts t; t.src = "203.0.113.32"; t.tcp_flags = 0x10;
+        int passed = 0;
+        for (int i = 0; i < 200; i++) passed += run(prog_fd, make_pkt(t)) == kXdpPass;
+        check(passed >= 20 && passed <= 30,
+              "slow-down to 20/s: about a second's worth passes at once (" + std::to_string(passed) + " of 200)");
+        PktOpts t2; t2.src = "203.0.113.33"; t2.tcp_flags = 0x10;
+        int passed2 = 0;
+        for (int i = 0; i < 200; i++) passed2 += run(prog_fd, make_pkt(t2)) == kXdpPass;
+        check(passed2 == 200, "another source isn't slowed");
+
+        // slow-down on one port only
+        scoped_record slow80{};
+        slow80.rate_pps = 5;
+        slow80.ports[0] = 80;
+        slow80.protos[0] = IPPROTO_TCP;
+        lpm_key k80 = pk("203.0.113.34");
+        bpf_map_update_elem(scoped_fd, &k80, &slow80, BPF_ANY);
+        PktOpts s80; s80.src = "203.0.113.34"; s80.tcp_flags = 0x10; s80.dport = 80;
+        int p80 = 0, p443 = 0;
+        for (int i = 0; i < 100; i++) p80 += run(prog_fd, make_pkt(s80)) == kXdpPass;
+        s80.dport = 443;
+        for (int i = 0; i < 100; i++) p443 += run(prog_fd, make_pkt(s80)) == kXdpPass;
+        check(p80 >= 5 && p80 <= 10 && p443 == 100,
+              "slow-down on tcp/80: 80 slowed (" + std::to_string(p80) + "), 443 not (" + std::to_string(p443) + ")");
+    }
+
+    // --- the port filter ---
+    {
+        int limits_fd = bpf_object__find_map_fd_by_name(obj, "limits");
+        int filter_fd = bpf_object__find_map_fd_by_name(obj, "port_filter");
+        int sources_fd = bpf_object__find_map_fd_by_name(obj, "port_sources");
+        int hits_fd = bpf_object__find_map_fd_by_name(obj, "filter_hits");
+        int allowed_fd = bpf_object__find_map_fd_by_name(obj, "allowed_ips");
+        auto set_port = [&](int pidx, std::uint16_t port, std::uint64_t state) {
+            const std::uint32_t bit = static_cast<std::uint32_t>(pidx) * 65536 + port;
+            std::uint32_t idx = bit >> 5;
+            std::uint64_t w = 0;
+            bpf_map_lookup_elem(filter_fd, &idx, &w);
+            w &= ~(3ULL << ((bit & 31) * 2));
+            w |= state << ((bit & 31) * 2);
+            bpf_map_update_elem(filter_fd, &idx, &w, BPF_ANY);
+        };
+        auto add_source = [&](std::uint8_t proto, std::uint16_t port, const char* range) {
+            lpm_key a = pk(range);
+            port_src_key key{};
+            key.prefixlen = 32 + a.prefixlen;
+            key.proto = proto;
+            key.port = htons(port);
+            std::memcpy(key.addr, a.addr, 16);
+            std::uint8_t v = 1;
+            bpf_map_update_elem(sources_fd, &key, &v, BPF_ANY);
+        };
+        auto hits = [&](int pidx, std::uint16_t port) {
+            return sum_percpu(hits_fd, static_cast<std::uint32_t>(pidx) << 16 | port, ncpus);
+        };
+        auto set_mode = [&](std::uint32_t mode) {
+            std::uint32_t idx = LIMIT_FILTER;
+            bpf_map_update_elem(limits_fd, &idx, &mode, BPF_ANY);
+        };
+        set_port(0, 80, PORT_OPEN);
+        set_port(0, 22, PORT_SOURCES);
+        set_port(1, 51820, PORT_OPEN);
+        add_source(IPPROTO_TCP, 22, "10.1.0.0/16");
+        add_source(IPPROTO_TCP, 22, "2001:db8:aa::/48");
+
+        PktOpts syn; syn.src = "198.51.100.40"; syn.dport = 443;
+        check(run(prog_fd, make_pkt(syn)) == kXdpPass, "filter off: SYN to a closed port passes");
+        set_mode(FILTER_ON);
+        check(run(prog_fd, make_pkt(syn)) == kXdpDrop, "filter on: SYN to tcp/443 (closed) dropped");
+        check(hits(0, 443) == 1, "and counted for tcp/443");
+        syn.dport = 80;
+        check(run(prog_fd, make_pkt(syn)) == kXdpPass, "filter on: SYN to tcp/80 (open) passes");
+        PktOpts ack; ack.src = "198.51.100.40"; ack.dport = 443; ack.tcp_flags = 0x10;
+        check(run(prog_fd, make_pkt(ack)) == kXdpPass, "filter on: an ACK to a closed port passes (not a new connection)");
+        PktOpts synack; synack.src = "198.51.100.40"; synack.dport = 443; synack.tcp_flags = 0x12;
+        check(run(prog_fd, make_pkt(synack)) == kXdpPass, "filter on: a SYN+ACK (reply to our connection) passes");
+        syn.dport = 22;
+        check(run(prog_fd, make_pkt(syn)) == kXdpDrop, "filter on: SYN to tcp/22 from outside its sources dropped");
+        PktOpts lan; lan.src = "10.1.2.3"; lan.dport = 22;
+        check(run(prog_fd, make_pkt(lan)) == kXdpPass, "filter on: SYN to tcp/22 from 10.1.0.0/16 passes");
+        Pkt6Opts s6; s6.src = "2001:db8:aa:5::1"; s6.dport = 22;
+        check(run(prog_fd, make_pkt6(s6)) == kXdpPass, "filter on: SYN to tcp/22 from an allowed IPv6 range passes");
+        s6.src = "2001:db8:bb::1";
+        check(run(prog_fd, make_pkt6(s6)) == kXdpDrop, "filter on: SYN to tcp/22 from another IPv6 range dropped");
+        PktOpts udp; udp.src = "198.51.100.40"; udp.proto = 17; udp.dport = 53;
+        check(run(prog_fd, make_pkt(udp)) == kXdpDrop, "filter on: UDP to udp/53 (closed) dropped");
+        udp.dport = 40000;
+        check(run(prog_fd, make_pkt(udp)) == kXdpPass, "filter on: UDP to an ephemeral port (a reply) passes");
+        udp.dport = 51820;
+        check(run(prog_fd, make_pkt(udp)) == kXdpPass, "filter on: udp/51820, above the UDP line, passes as a reply");
+        // the line moved up, as for WireGuard: every UDP port is filtered
+        std::uint32_t below = LIMIT_UDP_COUNT_BELOW, all = 65536;
+        bpf_map_update_elem(limits_fd, &below, &all, BPF_ANY);
+        check(run(prog_fd, make_pkt(udp)) == kXdpPass, "with the UDP line at 65536: udp/51820 (open) passes");
+        udp.dport = 40000;
+        check(run(prog_fd, make_pkt(udp)) == kXdpDrop, "with the UDP line at 65536: udp/40000 (closed) dropped");
+        std::uint32_t dflt = 0;
+        bpf_map_update_elem(limits_fd, &below, &dflt, BPF_ANY);
+        PktOpts ping; ping.src = "198.51.100.40"; ping.proto = 1;
+        check(run(prog_fd, make_pkt(ping)) == kXdpPass, "filter on: ICMP passes");
+
+        lpm_key admin = pk("198.51.100.41");
+        std::uint8_t yes = 1;
+        bpf_map_update_elem(allowed_fd, &admin, &yes, BPF_ANY);
+        PktOpts adm; adm.src = "198.51.100.41"; adm.dport = 443;
+        check(run(prog_fd, make_pkt(adm)) == kXdpPass, "filter on: an allowlisted source reaches a closed port");
+        bpf_map_delete_elem(allowed_fd, &admin);
+
+        set_mode(FILTER_TEST);
+        syn.dport = 8443;
+        check(run(prog_fd, make_pkt(syn)) == kXdpPass, "filter test mode: SYN to a closed port passes");
+        check(hits(0, 8443) == 1, "and is counted as would-drop");
+        set_mode(FILTER_OFF);
+    }
+
     ring_buffer__free(rb);
 
     bpf_object__close(obj);
