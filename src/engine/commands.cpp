@@ -471,7 +471,10 @@ void CommandHandler::unblock_all(const Reply& out) {
 // dashboard's mode badge reads) and answers.
 void CommandHandler::set_mode(bool enforce, const Reply& out) {
     const char* name = enforce ? "ENFORCE" : "DETECT";
-    enforce_mode_ = enforce;
+    const bool was_enforcing = enforce_mode_.exchange(enforce);
+    // Alerts from before the switch blocked nothing: their cooldowns end
+    // now, so an attacker who carries on is blocked at its next attempt.
+    if (enforce && !was_enforcing && rules_) runner_.forget_runs(rules_->forget_block_cooldowns());
     storage_.insert_action({get_iso_time_str(), "", "mode_change", name});
     auto [d, p, t, u, ic, o] = blocklist_.get_stats();
     struct timespec ts;
@@ -593,6 +596,8 @@ void CommandHandler::rule_command(const std::string& verb, const std::string& na
         out("no rule named " + name + " (engine-cli rules lists them)");
         return;
     }
+    const auto before = rules_->tuning();
+    const bool was_simulated = before && before->simulate.count(name) > 0;
     const bool ok = change_tuning(
         [&](Tuning& t) {
             if (verb == "disable") t.disabled.insert(name);
@@ -602,6 +607,8 @@ void CommandHandler::rule_command(const std::string& verb, const std::string& na
         },
         out);
     if (!ok) return;
+    // Its alerts while simulated blocked nothing (see set_mode).
+    if (verb == "enforce" && was_simulated) runner_.forget_runs(rules_->forget_block_cooldowns(name));
     if (verb == "disable") out(name + " is off: it counts and alerts on nothing (rule enable " + name + " to undo)");
     if (verb == "enable") out(name + " is on");
     if (verb == "simulate") {

@@ -52,6 +52,9 @@ public:
                    const std::vector<std::pair<std::string, YAML::Node>>& more = {});
 
     void execute(Alert& alert);
+    // Lets these rules' playbooks run again at once for every source (after
+    // blocking was switched on; see RuleEngine::forget_block_cooldowns).
+    void forget_runs(const std::vector<std::string>& rules);
     // Which downloaded blocklist an address is on ("" if none): the enrich
     // step labels it in_public_blocklist, like blocklist.txt.
     void set_listed(std::function<std::string(const std::string&)> cb) {

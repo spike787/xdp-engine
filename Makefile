@@ -16,7 +16,11 @@ NPROC := $(shell nproc 2>/dev/null || echo 2)
 ifeq ($(filter -j% j%,$(MAKEFLAGS)),)
 MAKEFLAGS += -j$(NPROC)
 endif
+# Each job's output is printed in one piece when it ends, except for the
+# demo, which prints as it goes and then waits for Enter.
+ifeq ($(filter demo demo-stop,$(MAKECMDGOALS)),)
 MAKEFLAGS += --output-sync=target
+endif
 CCACHE := $(shell command -v ccache 2>/dev/null)
 
 # Sources, grouped by program (see README "Repository layout").

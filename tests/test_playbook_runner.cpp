@@ -118,3 +118,26 @@ TEST(PlaybookRecordTest, BlockCapComesFromTheRule) {
     EXPECT_EQ(h.blocks, 2);
     EXPECT_EQ(h.records.back().action, "skipped: ratecap");
 }
+
+// After blocking is switched on, a rule's playbook runs again at once for a
+// source it ran for in the last minute; other rules' runs are kept, even one
+// whose name starts with the same letters.
+TEST(PlaybookRecordTest, ForgetRunsLetsTheRulesRunAgain) {
+    Harness h;
+    auto a = make_alert("203.0.113.80");
+    h.runner->execute(a);
+    auto b = make_alert("203.0.113.81");
+    b.rule = "R2";
+    h.runner->execute(b);
+    ASSERT_EQ(h.blocks, 2);
+    h.runner->execute(a);
+    h.runner->execute(b);
+    EXPECT_EQ(h.blocks, 2);  // both within their minute
+    h.runner->forget_runs({"R"});
+    h.runner->execute(a);
+    h.runner->execute(b);
+    EXPECT_EQ(h.blocks, 3);  // R ran again; R2 didn't
+    h.runner->forget_runs({});
+    h.runner->execute(b);
+    EXPECT_EQ(h.blocks, 3);
+}

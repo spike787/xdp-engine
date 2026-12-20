@@ -247,6 +247,12 @@ public:
     // Drop state whose window has passed, as of event time `now_ms`.
     // process() calls this itself periodically; exposed for tests.
     void sweep(int64_t now_ms);
+    // Forgets the cooldowns of the rules whose action is block (only rule
+    // `name`, if given). An alert made while the engine only detected, or
+    // the rule was simulated, blocked nothing; its cooldown mustn't keep the
+    // same attacker unblocked once blocking is on. Returns the rules whose
+    // cooldowns were dropped.
+    std::vector<std::string> forget_block_cooldowns(const std::string& name = "");
     std::size_t tracked_sources();
     uint64_t tracking_overflow() const { return overflow_.load(std::memory_order_relaxed); }
 

@@ -292,7 +292,7 @@ and fire at `threshold`. Options:
 | `alert_each: true` | with `distinct: src_ip`: once over the threshold, one alert per address counted, and one for each new one until the window passes |
 | `unless: [patterns]` | skip events whose detail matches one of these RE2 patterns (threshold rules) |
 | `country: [..]` / `not_country: [..]` | count only sources whose network is registered in one of these countries / in none of them (ISO codes; threshold rules; needs the provider database, and an unknown country never counts) ([integrations](integrations.md#rules-for-some-countries)) |
-| `cooldown_seconds: N` | after an alert, none for the same key for N seconds |
+| `cooldown_seconds: N` | after an alert, none for the same key for N seconds; for a rule that blocks, the cooldowns end when blocking is switched on (`mode enforce`, or `rule enforce` after `rule simulate`), since the alerts before blocked nothing |
 | `max_blocks_per_minute: N` | most automatic blocks this rule may cause per minute (default 20) |
 
 ## HTTP detection
