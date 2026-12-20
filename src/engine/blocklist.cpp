@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "blocklist.h"
 
+#include <algorithm>
+#include <iterator>
+
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
 #include <unistd.h>
@@ -150,6 +153,96 @@ bool BlockList::write_kernel(const lpm_key& key, std::chrono::seconds duration) 
     return true;
 }
 
+namespace {
+std::string scoped_text(const std::vector<scope::Port>& ports, int rate) {
+    if (!rate) return "block " + scope::format_ports(ports);
+    return "throttle " + std::to_string(rate) + "/s" + (ports.empty() ? "" : " " + scope::format_ports(ports));
+}
+}  // namespace
+
+BlockList::Scoped BlockList::block_scoped(const std::string& text, std::vector<scope::Port> ports, int rate,
+                                          std::string_view reason, std::chrono::seconds duration, std::string* what) {
+    auto canon = addrpfx::canonical(text);
+    if (!canon || (rate <= 0 && ports.empty()) || rate < 0) return Scoped::Refused;
+    std::sort(ports.begin(), ports.end());
+    ports.erase(std::unique(ports.begin(), ports.end()), ports.end());
+    if (ports.size() > scope::kMaxPorts) return Scoped::Refused;
+    if (auto hit = allowlist_overlap(*canon)) {
+        log_warn("refusing to limit " + *canon + ": it overlaps allow-listed " + *hit);
+        return Scoped::Refused;
+    }
+    if (!storage_) return Scoped::Refused;
+    for (const auto& d : storage_->get_active_decisions()) {
+        if (d.ip == *canon) {
+            if (what) *what = "already blocked";
+            return Scoped::AlreadyBlocked;
+        }
+    }
+    long long expires_unix =
+        duration.count() > 0 ? static_cast<long long>(std::time(nullptr)) + duration.count() : 0;
+    for (const auto& d : storage_->get_active_scoped()) {
+        if (d.ip != *canon) continue;
+        auto have = scope::parse_ports(d.ports).value_or(std::vector<scope::Port>{});
+        if (d.action == scope::kBlockPorts && rate) {
+            if (what) *what = "kept " + scoped_text(have, 0);
+            return Scoped::KeptPortBlock;
+        }
+        const bool same_kind = (d.action == scope::kThrottle) == (rate > 0);
+        if (same_kind && !rate) {
+            // Two port blocks: every port of both, the later end.
+            for (const auto& p : have) {
+                if (std::find(ports.begin(), ports.end(), p) == ports.end() && ports.size() < scope::kMaxPorts) {
+                    ports.push_back(p);
+                }
+            }
+            std::sort(ports.begin(), ports.end());
+        }
+        if (same_kind && (d.expires_at_unix == 0 || (expires_unix != 0 && d.expires_at_unix > expires_unix))) {
+            expires_unix = d.expires_at_unix;
+            duration = std::chrono::seconds(expires_unix ? expires_unix - static_cast<long long>(std::time(nullptr)) : 0);
+        }
+    }
+    const std::string desc = scoped_text(ports, rate);
+    ScopedDecision d{*canon, rate ? scope::kThrottle : scope::kBlockPorts, scope::format_ports(ports), rate,
+                     std::string(reason), std::string(reason), expires_unix, static_cast<int>(duration.count()), host_};
+    if (!storage_->insert_scoped(d)) {
+        print_log("[ERROR]", desc + " of " + *canon + " NOT recorded (database write failed); not enforced",
+                  "\x1b[31m", {{"ip", *canon}});
+        return Scoped::Failed;
+    }
+    bool in_kernel = false;
+    if (scoped_fd_ >= 0) {
+        if (auto key = addrpfx::parse(*canon)) {
+            std::optional<std::pair<unsigned, unsigned>> limits;
+            if (direct_limits_) limits = direct_limits_();
+            if (!addrpfx::broader_than(*key, limits ? limits->first : 32, limits ? limits->second : 128)) {
+                scoped_record rec{};
+                bpf_map_lookup_elem(scoped_fd_, &*key, &rec);  // keeps hits and the throttle's timing
+                rec.rate_pps = static_cast<std::uint32_t>(rate);
+                rec.expires_at_ns = duration.count() > 0 ? ktime::mono_now_ns() +
+                                                               static_cast<std::uint64_t>(duration.count()) * 1000000000ULL
+                                                         : 0;
+                std::fill(std::begin(rec.ports), std::end(rec.ports), 0);
+                std::fill(std::begin(rec.protos), std::end(rec.protos), 0);
+                for (std::size_t i = 0; i < ports.size(); i++) {
+                    rec.ports[i] = ports[i].port;
+                    rec.protos[i] = ports[i].proto;
+                }
+                in_kernel = bpf_map_update_elem(scoped_fd_, &*key, &rec, BPF_ANY) == 0;
+                if (in_kernel && limits_fd_ >= 0) {
+                    __u32 idx = LIMIT_SCOPED, one = 1;
+                    bpf_map_update_elem(limits_fd_, &idx, &one, BPF_ANY);
+                }
+            }
+        }
+    }
+    if (what) *what = desc;
+    print_log("[BLOCKED]", *canon + " " + desc + " ttl=" + std::to_string(duration.count()) + "s" +
+                               (in_kernel ? " (in the kernel now)" : " (decision recorded, bouncer-xdp will enforce)"),
+              "\x1b[31m", {{"ip", *canon}, {"ttl", std::to_string(duration.count())}, {"scope", desc}});
+    return Scoped::Recorded;
+}
+
 bool BlockList::unblock(const std::string& text) {
     auto canon = addrpfx::canonical(text);
     if (!canon) return false;
@@ -157,6 +250,14 @@ bool BlockList::unblock(const std::string& text) {
         print_log("[ERROR]", "unblock of " + *canon + " NOT recorded (database write failed)", "\x1b[31m");
         return false;
     }
+    if (storage_) {
+        for (const auto& d : storage_->get_active_scoped()) {
+            if (d.ip != *canon) continue;
+            ScopedDecision end{*canon, scope::kUnscope, "", 0, "manual unblock", "", 0, 0, host_};
+            storage_->insert_scoped(end);
+        }
+    }
+    if (auto key = addrpfx::parse(*canon); key && scoped_fd_ >= 0) bpf_map_delete_elem(scoped_fd_, &*key);
     // Only after the decision is recorded: bouncer-xdp would otherwise put
     // the entry back from the old one.
     if (auto key = addrpfx::parse(*canon); key && blocked_fd_ >= 0) bpf_map_delete_elem(blocked_fd_, &*key);
@@ -193,8 +294,26 @@ void BlockList::print_blocked(const std::function<void(const std::string&)>& out
 
     out(blocked_fd_ >= 0 ? "Active Blocks ([pending]: not in the kernel block list yet):"
                          : "Active Blocks (decisions; bouncer-nft enforces within its poll interval):");
+    const auto scoped = storage_->get_active_scoped();
+    if (!scoped.empty()) {
+        for (const auto& d : scoped) {
+            long long left = d.expires_at_unix - now_unix;
+            if (left < 0) left = 0;
+            const auto ports = scope::parse_ports(d.ports).value_or(std::vector<scope::Port>{});
+            std::string line = "  " + d.ip + " " + scoped_text(ports, d.action == scope::kThrottle ? d.rate : 0) + " (" +
+                               (d.expires_at_unix == 0 ? std::string("permanent") : std::to_string(left) + "s left") +
+                               ", " + d.reason + ")";
+            if (auto k = addrpfx::parse(d.ip); k && scoped_fd_ >= 0) {
+                scoped_record rec{};
+                line += bpf_map_lookup_elem(scoped_fd_, &*k, &rec) == 0
+                            ? " [enforced, " + std::to_string(rec.hits) + " dropped]"
+                            : std::string(" [pending]");
+            }
+            out(line);
+        }
+    }
     if (decisions.empty()) {
-        out("  <none>");
+        if (scoped.empty()) out("  <none>");
         return;
     }
     for (const auto& d : decisions) {

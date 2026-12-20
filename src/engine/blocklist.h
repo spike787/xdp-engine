@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "common.h"
+#include "scope.h"
 #include "storage.h"
 
 class BlockList {
@@ -49,7 +50,29 @@ public:
     // entries Local API doesn't list.
     bool block(const std::string& text, std::string_view reason, std::chrono::seconds duration = std::chrono::seconds(600),
                bool detect_only = false, bool manual = false);
+    // Ends a block, a port block and a slow-down of `text`.
     bool unblock(const std::string& text);
+
+    // Port blocks and slow-downs (scope.h): the decision in storage, and
+    // with bouncer-xdp's scoped_ips map, straight into the kernel too.
+    void set_scoped_map(int scoped_fd, int limits_fd) {
+        scoped_fd_ = scoped_fd;
+        limits_fd_ = limits_fd;
+    }
+    bool scoped_available() const { return scoped_fd_ >= 0; }
+    enum class Scoped {
+        Recorded,       // recorded (and written to the kernel if it can be)
+        AlreadyBlocked, // a full block is in force: nothing to add
+        KeptPortBlock,  // a slow-down asked for, but a port block is in force
+        Refused,        // not an address, allowlisted, too many ports, no storage
+        Failed,         // the database write failed
+    };
+    // `ports` empty and `rate` set: slow every port down. A port block on an
+    // address that has one merges the ports (at most 8) and keeps the later
+    // end; a port block replaces a slow-down, not the other way round.
+    // `what` says what is now in force ("block tcp/22", "throttle 20/s").
+    Scoped block_scoped(const std::string& text, std::vector<scope::Port> ports, int rate, std::string_view reason,
+                        std::chrono::seconds duration, std::string* what = nullptr);
 
     // The widest ranges written straight into blocked_ips are those
     // bouncer-xdp accepts (its --min-prefix4/6), asked of `limits` at each
@@ -80,6 +103,8 @@ public:
 private:
     int allowed_fd_;
     int blocked_fd_;
+    int scoped_fd_ = -1;
+    int limits_fd_ = -1;
     int stats_fd_;
     int proto_stats_fd_;
     Storage* storage_;

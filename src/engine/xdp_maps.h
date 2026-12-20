@@ -15,6 +15,7 @@
 #include <optional>
 #include <utility>
 #include <string>
+#include <vector>
 
 template <typename K, typename V>
 bool map_update(int fd, const K& key, const V& value, __u64 flags = BPF_ANY) {
@@ -41,6 +42,20 @@ public:
     int events_fd() const { return events_fd_; }
     int proto_stats_fd() const { return proto_stats_fd_; }
     int surge_fd() const { return surge_fd_; }
+    // Port blocks and slow-downs (-1 from an older bouncer-xdp, or one whose
+    // record differs from this engine's), the limits map, and the port
+    // filter's per-port counts.
+    int scoped_fd() const { return scoped_fd_; }
+    int limits_fd() const { return limits_fd_; }
+    // The port filter: its mode (FILTER_*), and new connections it dropped
+    // (or would have, in test mode) per port, most first.
+    struct FilterPort {
+        std::uint8_t proto;
+        std::uint16_t port;
+        std::uint64_t count;
+    };
+    std::uint32_t filter_mode() const;
+    std::vector<FilterPort> filter_hits() const;
     const std::string& ifname() const { return ifname_; }
     int syn_limit() const { return limit_; }
 
@@ -65,6 +80,6 @@ private:
     XdpMaps(const std::string& ifname, NoMaps) : ifname_{ifname} {}
     std::string ifname_;
     int allowed_fd_{-1}, blocked_fd_{-1}, stats_fd_{-1}, events_fd_{-1}, limits_fd_{-1}, proto_stats_fd_{-1},
-        surge_fd_{-1}, event_budget_fd_{-1};
+        surge_fd_{-1}, event_budget_fd_{-1}, scoped_fd_{-1}, filter_hits_fd_{-1};
     int limit_{200};
 };

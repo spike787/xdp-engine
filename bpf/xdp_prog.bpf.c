@@ -562,6 +562,19 @@ __noinline int after_detection(__u32 a0, __u32 a1, __u32 a2, __u32 a3, __u32 pac
     return filter_drop(&lk, (packed >> 25) & 1, proto, dport, mode);
 }
 
+/* The end of every path that got this far: the checks above, then the
+ * verdict. Called at the end of each branch rather than after they join,
+ * so the verifier doesn't carry every branch's state to one place. */
+static __always_inline int finish(const struct lpm_key *lk, __u32 packed)
+{
+    if (after_detection(lk->addr[0], lk->addr[1], lk->addr[2], lk->addr[3], packed)) {
+        bump(0);
+        return XDP_DROP;
+    }
+    bump(1);
+    return XDP_PASS;
+}
+
 SEC("xdp")
 int xdp_firewall(struct xdp_md *ctx)
 {
@@ -703,44 +716,41 @@ int xdp_firewall(struct xdp_md *ctx)
     }
 
     /* ---- detection: first fragments only (later ones carry no L4 header) ---- */
-    if (!first_fragment) {
-        if (after_detection(lk.addr[0], lk.addr[1], lk.addr[2], lk.addr[3], (__u32)l4proto << 16)) {
+    if (!first_fragment)
+        return finish(&lk, (__u32)l4proto << 16);
+
+    /* Then port blocks, slow-downs and the port filter (after_detection):
+     * packed = dport | proto << 16 | new connection << 24 | UDP << 25. */
+    if (l4proto == IPPROTO_TCP) {
+        struct tcphdr *tcp = l4;
+        if ((void *)(tcp + 1) > data_end)
+            return finish(&lk, (__u32)IPPROTO_TCP << 16);
+        if (record_tcp(&key, key_flags, &src, tcp, now)) {
             bump(0);
             return XDP_DROP;
         }
-        bump(1);
-        return XDP_PASS;
+        __u32 dport = bpf_ntohs(tcp->dest);
+        __u32 new_conn = tcp->syn && !tcp->ack;
+        return finish(&lk, dport | (__u32)IPPROTO_TCP << 16 | new_conn << 24);
     }
-
-    __u16 dport = 0;
-    int new_conn = 0;   /* a new connection, for the port filter */
-    __u32 pidx = 0;
-    if (l4proto == IPPROTO_TCP) {
-        struct tcphdr *tcp = l4;
-        if ((void *)(tcp + 1) <= data_end) {
-            if (record_tcp(&key, key_flags, &src, tcp, now)) {
-                bump(0);
-                return XDP_DROP;
-            }
-            dport = bpf_ntohs(tcp->dest);
-            new_conn = tcp->syn && !tcp->ack;
-        }
-    } else if (l4proto == IPPROTO_UDP) {
+    if (l4proto == IPPROTO_UDP) {
         /* UDP to an ephemeral port (32768+, Linux's default client range) is
          * almost always a reply to something this host sent (DNS, NTP, QUIC
          * answers), so it isn't counted. limits[LIMIT_UDP_COUNT_BELOW] moves
          * that line, for services on high ports (WireGuard on 51820); 65536
          * counts every port. */
         struct udphdr *udp = l4;
-        if ((void *)(udp + 1) <= data_end) {
-            dport = bpf_ntohs(udp->dest);
-            pidx = 1;
-            if (dport < limit_or(LIMIT_UDP_COUNT_BELOW, 32768)) {
-                record_udp(&key, key_flags, &src, dport, now);
-                new_conn = 1;
-            }
+        if ((void *)(udp + 1) > data_end)
+            return finish(&lk, (__u32)IPPROTO_UDP << 16 | 1u << 25);
+        __u32 dport = bpf_ntohs(udp->dest);
+        __u32 new_conn = 0;
+        if (dport < limit_or(LIMIT_UDP_COUNT_BELOW, 32768)) {
+            record_udp(&key, key_flags, &src, dport, now);
+            new_conn = 1;
         }
-    } else if (l4proto == IPPROTO_ICMP || l4proto == IPPROTO_ICMPV6) {
+        return finish(&lk, dport | (__u32)IPPROTO_UDP << 16 | new_conn << 24 | 1u << 25);
+    }
+    if (l4proto == IPPROTO_ICMP || l4proto == IPPROTO_ICMPV6) {
         /* Only echo requests count: replies, errors and IPv6 neighbour
          * discovery are not probing. */
         struct icmphdr *icmp = l4;
@@ -749,16 +759,7 @@ int xdp_firewall(struct xdp_md *ctx)
              (l4proto == IPPROTO_ICMPV6 && icmp->type == ICMPV6_ECHO_REQUEST)))
             record_echo(&key, key_flags, dhash, now);
     }
-
-    /* ---- port blocks, slow-downs, the port filter ---- */
-    if (after_detection(lk.addr[0], lk.addr[1], lk.addr[2], lk.addr[3],
-                        (__u32)dport | (__u32)l4proto << 16 | (__u32)(new_conn ? 1 : 0) << 24 | pidx << 25)) {
-        bump(0);
-        return XDP_DROP;
-    }
-
-    bump(1);
-    return XDP_PASS;
+    return finish(&lk, (__u32)l4proto << 16);
 }
 
 char LICENSE[] SEC("license") = "GPL";

@@ -97,7 +97,8 @@ PlaybookRunner::PlaybookRunner(const std::string& yaml_path, const std::string& 
                     }
                     for (const auto& kv : step_node) {
                         std::string key = kv.first.as<std::string>();
-                        if (key != "step" && !(key == "ladder" && step_name == "block")) {
+                        if (key != "step" && !((key == "ladder" || key == "ports" || key == "throttle") &&
+                                               step_name == "block")) {
                             err("unknown key '" + key + "' on step " + step_name);
                         }
                     }
@@ -105,6 +106,41 @@ PlaybookRunner::PlaybookRunner(const std::string& yaml_path, const std::string& 
                         err("step " + step_name + " listed twice");
                     }
                     steps.push_back(step_name);
+                    if (step_name == "block" && (step_node["ports"] || step_node["throttle"])) {
+                        BlockScope sc;
+                        bool ok = true;
+                        if (const auto& pn = step_node["ports"]) {
+                            if (pn.IsScalar() && pn.as<std::string>() == "service") {
+                                sc.service = true;
+                            } else if (pn.IsSequence()) {
+                                std::string text;
+                                for (const auto& x : pn) text += (text.empty() ? "" : ",") + x.as<std::string>();
+                                std::string why;
+                                auto ports = scope::parse_ports(text, &why);
+                                if (!ports || ports->empty()) {
+                                    err("ports: " + (why.empty() ? std::string("no ports") : why));
+                                    ok = false;
+                                } else if (ports->size() > scope::kMaxPorts) {
+                                    err("ports: at most " + std::to_string(scope::kMaxPorts));
+                                    ok = false;
+                                } else {
+                                    sc.ports = *ports;
+                                }
+                            } else {
+                                err("ports: service, or a list such as [tcp/22, tcp/2222]");
+                                ok = false;
+                            }
+                        }
+                        if (const auto& tn = step_node["throttle"]) {
+                            const int r = tn.as<int>();
+                            if (r < 1 || r > 1000000) {
+                                err("throttle: packets a second, 1 to 1000000");
+                                ok = false;
+                            }
+                            sc.rate = r;
+                        }
+                        if (ok) scopes_[rule_name] = sc;
+                    }
                     if (step_name == "block" && step_node["ladder"]) {
                         auto ladder = step_node["ladder"].as<std::vector<int>>();
                         bool ok = !ladder.empty();
@@ -154,8 +190,16 @@ void PlaybookRunner::adopt_config(const PlaybookRunner& fresh) {
     std::lock_guard<std::mutex> lock(exec_mutex_);
     playbooks_ = fresh.playbooks_;
     ladders_ = fresh.ladders_;
+    scopes_ = fresh.scopes_;
     known_ips_ = fresh.known_ips_;
     known_ranges_ = fresh.known_ranges_;
+}
+
+int PlaybookRunner::do_block(const std::string& target, const Alert& alert, int seconds, std::string& what) {
+    what.clear();
+    auto sc = scopes_.find(alert.rule);
+    if (sc != scopes_.end() && scoped_block_cb_) return scoped_block_cb_(target, alert, seconds, sc->second, what);
+    return block_cb_ ? block_cb_(target, alert.rule, seconds) : -1;
 }
 
 int PlaybookRunner::ladder_seconds(const Alert& alert, int offense_count) const {
@@ -272,10 +316,14 @@ void PlaybookRunner::execute(Alert& alert) {
                            {{"ip", alert.src_ip}, {"rule", alert.rule}});
                 result = "skipped: ratecap";
                 record_action = result;
-            } else if (block_cb_) {
+            } else if (block_cb_ || scoped_block_cb_) {
                 int duration = guard.block_seconds;
-                int cb_res = block_cb_(target, alert.rule, duration);
-                if (cb_res == 1) {
+                std::string what;
+                int cb_res = do_block(target, alert, duration, what);
+                if (cb_res == 2) {
+                    result = "skipped: " + what;
+                    record_action = result;
+                } else if (cb_res == 1) {
                     result = "skipped: allowlisted/dry-run";
                     record_action = result;
                 } else if (cb_res == -1) {
@@ -287,7 +335,9 @@ void PlaybookRunner::execute(Alert& alert) {
                     if (record_cb_) record_cb_({alert.ts_iso, alert.src_ip, "block_failed", alert.rule});
                     break; // Stop on failed block
                 } else {
-                    record_action = target == alert.src_ip ? "block" : "block " + target;
+                    record_action = !what.empty() ? (target == alert.src_ip ? what : what + " " + target)
+                                    : target == alert.src_ip ? "block"
+                                                             : "block " + target;
                     guard_.record_block(target, alert.spoofable, now);
                     alert.block_seconds = duration; // Update for record step
                     if (alert.spoofable) {
@@ -355,7 +405,13 @@ void PlaybookRunner::approve(int id) {
         if (alert.label == "in_public_blocklist") count = 2;
         duration = ladder_seconds(alert, count);
     }
-    if (block_cb_ && block_cb_(alert.src_ip, alert.rule, duration) == 0) {
+    std::string what;
+    int res;
+    {
+        std::lock_guard<std::mutex> lock(exec_mutex_);  // scopes_ may be swapped by a reload
+        res = do_block(alert.src_ip, alert, duration, what);
+    }
+    if (res == 0) {
         auto now = std::chrono::steady_clock::now();
         {
             std::lock_guard<std::mutex> lock(exec_mutex_);
@@ -366,7 +422,7 @@ void PlaybookRunner::approve(int id) {
         xlog::info("ESCALATE", alert.src_ip + " offense=" + std::to_string(count + 1) + " block=" + std::to_string(duration),
                    {{"ip", alert.src_ip}, {"offense", std::to_string(count + 1)}, {"ttl", std::to_string(duration)}});
         if (record_cb_) {
-            ActionRecord act{alert.ts_iso, alert.src_ip, "block", alert.rule};
+            ActionRecord act{alert.ts_iso, alert.src_ip, what.empty() ? "block" : what, alert.rule};
             record_cb_(act);
         }
     }

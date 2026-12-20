@@ -6,6 +6,9 @@
 #include <bpf/libbpf.h>
 
 #include <stdexcept>
+#include <algorithm>
+#include <netinet/in.h>
+#include <unistd.h>
 #include <vector>
 
 #include "common.h"
@@ -33,12 +36,53 @@ XdpMaps::XdpMaps(const std::string& ifname) : ifname_{ifname} {
     proto_stats_fd_ = open_pinned("proto_stats");
     surge_fd_ = open_pinned("surge");
     event_budget_fd_ = open_pinned("event_budget");
+    filter_hits_fd_ = open_pinned("filter_hits");
+    scoped_fd_ = open_pinned("scoped_ips");
+    if (scoped_fd_ >= 0) {
+        bpf_map_info info{};
+        __u32 len = sizeof info;
+        if (bpf_obj_get_info_by_fd(scoped_fd_, &info, &len) != 0 || info.value_size != sizeof(scoped_record)) {
+            log_warn("the loaded XDP program's port blocks differ from this engine's: restart bouncer-xdp to load "
+                     "the new program. Until then they go through local-api only");
+            close(scoped_fd_);
+            scoped_fd_ = -1;
+        }
+    }
     if (surge_fd_ < 0) {
         log_warn("the loaded XDP program has no 'surge' map - it is older than this engine. "
                  "Flood totals, UDP scans and ICMP sweeps need the new one: restart bouncer-xdp to load it");
     }
 
     set_syn_limit(200);
+}
+
+std::uint32_t XdpMaps::filter_mode() const {
+    if (limits_fd_ < 0) return FILTER_OFF;
+    __u32 idx = LIMIT_FILTER, v = 0;
+    if (bpf_map_lookup_elem(limits_fd_, &idx, &v) != 0) return FILTER_OFF;
+    return v;
+}
+
+std::vector<XdpMaps::FilterPort> XdpMaps::filter_hits() const {
+    std::vector<FilterPort> out;
+    if (filter_hits_fd_ < 0) return out;
+    const int ncpu = libbpf_num_possible_cpus();
+    if (ncpu <= 0) return out;
+    std::vector<std::uint64_t> per_cpu(static_cast<std::size_t>(ncpu));
+    __u32 key = 0, next = 0;
+    bool have = false;
+    while (bpf_map_get_next_key(filter_hits_fd_, have ? &key : nullptr, &next) == 0) {
+        if (bpf_map_lookup_elem(filter_hits_fd_, &next, per_cpu.data()) == 0) {
+            std::uint64_t sum = 0;
+            for (auto v : per_cpu) sum += v;
+            out.push_back({static_cast<std::uint8_t>((next >> 16) ? IPPROTO_UDP : IPPROTO_TCP),
+                           static_cast<std::uint16_t>(next & 0xffff), sum});
+        }
+        key = next;
+        have = true;
+    }
+    std::sort(out.begin(), out.end(), [](const FilterPort& a, const FilterPort& b) { return a.count > b.count; });
+    return out;
 }
 
 XdpMaps::EventLosses XdpMaps::event_losses() const {
