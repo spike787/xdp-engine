@@ -52,6 +52,22 @@ struct Decision {
     std::string host;          // the host whose engine decided it (every bouncer enforces every decision)
 };
 
+// A port block or a slow-down (scope.h): an address or range blocked only
+// on some ports, or let through at most `rate` packets a second. Kept
+// apart from Decision: older bouncers know nothing of these and must not
+// take them for full blocks. Latest row per address wins.
+struct ScopedDecision {
+    std::string ip;
+    std::string action;        // "block_ports", "throttle" or "unscope"
+    std::string ports;         // "tcp/22,tcp/2222"; "" with throttle = every port
+    int rate = 0;              // throttle: packets per second
+    std::string reason;
+    std::string rule;
+    long long expires_at_unix = 0;  // 0 = never expires
+    int ttl_seconds = 0;
+    std::string host;
+};
+
 // Retention for the history tables. Rows are pruned by
 // their integer ts_ms column, which is indexed; decisions that are still
 // being enforced are never pruned, whatever their age.
@@ -92,7 +108,7 @@ struct ExportPage {
 
 class Storage {
 public:
-    static constexpr int kSchemaVersion = 7;
+    static constexpr int kSchemaVersion = 8;
     static constexpr std::size_t kDefaultQueueLimit = 100000;
 
     // Opens (creating if needed) and brings the schema up to date. Events
@@ -185,6 +201,11 @@ public:
 
     // Returns every IP currently under an active, unexpired block decision.
     std::vector<Decision> get_active_decisions();
+
+    // Port blocks and slow-downs: record one ("unscope" ends it), and every
+    // one still in force.
+    bool insert_scoped(const ScopedDecision& d);
+    std::vector<ScopedDecision> get_active_scoped();
 
     // Runs one read-only query and returns its rows as JSON objects
     // (column name -> value), for local-api's dashboard endpoints. Anything

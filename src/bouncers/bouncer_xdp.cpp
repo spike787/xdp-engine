@@ -51,6 +51,8 @@
 #include "common.h"
 #include "addr_prefix.h"
 #include "lapi_client.h"
+#include "port_filter.h"
+#include "scoped_sync.h"
 #include "kernel_time.h"
 #include "map_sizes.h"
 #include "sd_notify.h"
@@ -236,9 +238,10 @@ int main(int argc, char** argv) {
                      "       [--lapi-ca-cert FILE] [--lapi-client-cert FILE] "
                      "[--lapi-client-key FILE] [--lapi-insecure-skip-verify] [--user NAME]\n"
                      "       [--state-entries N] [--min-prefix4 N] [--min-prefix6 N] [--udp-count-below PORT]\n"
-                     "       [--lists-interval SEC]\n";
+                     "       [--lists-interval SEC] [--filter FILE]\n";
         std::cerr << "       sudo " << argv[0] << " cleanup <iface>\n";
         std::cerr << "       sudo " << argv[0] << " check    (can this kernel run the XDP program?)\n";
+        std::cerr << "       " << argv[0] << " check-filter [FILE]    (the port filter's settings, against what listens here)\n";
         return 1;
     }
 
@@ -265,6 +268,35 @@ int main(int argc, char** argv) {
                   << " can run the XDP program (" << from << ", " << bpfprog::embedded_size() << " bytes)\n";
         return 0;
     }
+    if (first_arg == "check-filter") {
+        // The port filter's settings, and any service listening here that
+        // they would close: 0 fine, 1 the file is wrong, 2 a service would
+        // be closed.
+        const std::string path = argc > 2 ? argv[2] : "/etc/xdp-engine/filter.yaml";
+        std::string error;
+        auto c = portfilter::load(path, error);
+        if (!c) {
+            std::cerr << error << "\n";
+            return 1;
+        }
+        unsigned line = 32768;
+        if (const char* v = std::getenv("UDP_COUNT_BELOW")) line = static_cast<unsigned>(std::strtoul(v, nullptr, 10));
+        if (line == 0) line = 32768;
+        std::cout << "mode: " << portfilter::mode_name(c->mode) << "\n";
+        const auto l = portfilter::listeners("/proc", line);
+        int closed = 0;
+        for (const auto& x : l) {
+            const auto r = portfilter::reach(*c, x.port);
+            const char* how = r == portfilter::Reach::Open ? "open" : r == portfilter::Reach::Some ? "only_from" : "CLOSED";
+            if (r == portfilter::Reach::Closed) closed++;
+            std::cout << "  " << scope::proto_name(x.port.proto) << "/" << x.port.port << " listening: " << how << "\n";
+        }
+        if (closed) {
+            std::cout << closed << " listening port(s) would be closed to everyone (add them to open: or only_from:)\n";
+            return 2;
+        }
+        return 0;
+    }
     if (first_arg == "cleanup") {
         if (argc < 3) {
             std::cerr << "Usage: sudo " << argv[0] << " cleanup <iface>\n";
@@ -284,6 +316,7 @@ int main(int argc, char** argv) {
     PrefixLimits prefix_limits;       // --min-prefix4 / --min-prefix6
     unsigned udp_count_below = 0;     // --udp-count-below; 0 = the program's default
     int lists_interval_s = 60;        // --lists-interval: how often to ask for the engine's blocklists
+    std::string filter_path = "/etc/xdp-engine/filter.yaml";  // --filter: the port filter's settings
     LapiTlsConfig tls;
     tls.ca_cert = getenv_or("LAPI_CA_CERT", "");
     tls.client_cert = getenv_or("LAPI_CLIENT_CERT", "");
@@ -316,6 +349,7 @@ int main(int argc, char** argv) {
             }
             (v4 ? prefix_limits.v4 : prefix_limits.v6) = *v;
         }
+        else if (arg == "--filter" && i + 1 < argc) filter_path = argv[++i];
         else if (arg == "--lists-interval" && i + 1 < argc) {
             const auto v = parse_lists_interval(argv[++i]);
             if (!v) {
@@ -389,6 +423,8 @@ int main(int argc, char** argv) {
     sigaction(SIGTERM, &sa, nullptr);
 
     int blocked_fd = -1;
+    int scoped_fd = -1;                 // port blocks and slow-downs
+    portfilter::Maps filter_maps;       // the port filter
     struct bpf_object* obj = nullptr;
     const sdnotify::Notifier systemd;  // opened as root; "ready" once attached
 
@@ -506,6 +542,10 @@ int main(int argc, char** argv) {
 
         struct bpf_map* blocked_map = bpf_object__find_map_by_name(obj, "blocked_ips");
         blocked_fd = bpf_map__fd(blocked_map);
+        scoped_fd = bpf_object__find_map_fd_by_name(obj, "scoped_ips");
+        filter_maps = {bpf_object__find_map_fd_by_name(obj, "port_filter"),
+                       bpf_object__find_map_fd_by_name(obj, "port_sources"),
+                       bpf_object__find_map_fd_by_name(obj, "limits")};
         if (swapped) {
             std::cout << "[bouncer-xdp] replaced the program on " << iface << " in place; kept " << reused.size()
                       << " maps" << (old_fds.empty() ? std::string()
@@ -570,12 +610,43 @@ int main(int argc, char** argv) {
     };
     std::unordered_set<std::string> from_lists;  // what the lists put in the kernel
 
+    // The port filter: (re)read when the file changes. A file that doesn't
+    // parse leaves the filter as it was.
+    std::string filter_stamp;
+    auto check_filter = [&] {
+        const std::string st = portfilter::stamp(filter_path);
+        if (st == filter_stamp) return;
+        filter_stamp = st;
+        std::string error;
+        auto c = portfilter::load(filter_path, error);
+        if (!c) {
+            std::cerr << "[bouncer-xdp] port filter not changed: " << error << "\n";
+            return;
+        }
+        if (const std::string e = portfilter::apply(filter_maps, *c); !e.empty()) {
+            std::cerr << "[bouncer-xdp] could not set the port filter: " << e << "\n";
+            return;
+        }
+        std::size_t open_ports = 0;
+        for (const auto& r : c->open) open_ports += static_cast<std::size_t>(r.last - r.first) + 1;
+        std::cout << "[bouncer-xdp] port filter " << portfilter::mode_name(c->mode)
+                  << (c->mode == FILTER_OFF ? std::string()
+                                            : " (" + std::to_string(open_ports) + " open port(s), " +
+                                                  std::to_string(c->only_from.size()) + " for some sources only)")
+                  << (st == "missing" ? " (no " + filter_path + ")" : std::string()) << "\n";
+    };
+    check_filter();
+    auto scoped_log = [](const std::string& m) { std::cout << "[bouncer-xdp] " << m << "\n"; };
+
     while (g_running) {
         if (++polls % resync_every == 0) resync();
+        check_filter();
         std::unordered_map<std::string, long long> desired;
+        std::unordered_map<std::string, ScopedWant> scoped_want;
         std::string fetch_error;
         std::vector<std::string> refused;
-        const bool fetched = fetch_decisions(lapi, desired, fetch_error, prefix_limits, &refused);
+        const bool fetched = fetch_decisions(lapi, desired, fetch_error, prefix_limits, &refused, &scoped_want);
+        scoped::sync(scoped_fd, filter_maps.limits, fetched ? &scoped_want : nullptr, scoped_log);
         for (const auto& r : refused) {
             if (refused_seen.insert(r).second) {
                 std::cerr << "[bouncer-xdp] refusing to block " << r << ": wider than /" << prefix_limits.v4

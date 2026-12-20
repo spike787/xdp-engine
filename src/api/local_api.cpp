@@ -38,6 +38,7 @@
 #include "dashboard_api.h"
 #include "healthz.h"
 #include "paths.h"
+#include "scope.h"
 #include "storage.h"
 #include "syscall_filter.h"
 #include "utils.h"
@@ -323,6 +324,27 @@ int main(int argc, char** argv) {
                 {"ttl_seconds", d.ttl_seconds},
                 {"host", d.host},
             });
+        }
+        // ?scoped=1: port blocks and slow-downs too. Only bouncers that
+        // ask get them: an older one, ignoring "action", would block the
+        // address on every port.
+        if (req.get_param_value("scoped") == "1") {
+            for (const auto& d : storage->get_active_scoped()) {
+                nlohmann::json ports = nlohmann::json::array();
+                for (const auto& p : scope::parse_ports(d.ports).value_or(std::vector<scope::Port>{})) {
+                    ports.push_back(std::string(scope::proto_name(p.proto)) + "/" + std::to_string(p.port));
+                }
+                nlohmann::json j{{"ip", d.ip},
+                                 {"action", d.action},
+                                 {"ports", ports},
+                                 {"reason", d.reason},
+                                 {"rule", d.rule},
+                                 {"expires_at_unix", d.expires_at_unix},
+                                 {"ttl_seconds", d.ttl_seconds},
+                                 {"host", d.host}};
+                if (d.action == scope::kThrottle) j["rate"] = d.rate;
+                arr.push_back(std::move(j));
+            }
         }
         res.set_content(arr.dump(), "application/json");
     });

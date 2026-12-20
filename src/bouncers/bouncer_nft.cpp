@@ -154,7 +154,19 @@ bool fetch_decision_set(LapiClient& lapi, std::unordered_set<std::string>& out_i
     std::unordered_map<std::string, long long> decisions;
     std::string error;
     std::vector<std::string> refused;
-    const bool ok = fetch_decisions(lapi, decisions, error, limits, &refused);
+    std::unordered_map<std::string, ScopedWant> scoped;
+    const bool ok = fetch_decisions(lapi, decisions, error, limits, &refused, &scoped);
+    // Port blocks and slow-downs are bouncer-xdp's (the engine blocks every
+    // port instead when it sees no XDP program); say so when their number
+    // changes.
+    static std::size_t scoped_said = 0;
+    if (ok && scoped.size() != scoped_said) {
+        scoped_said = scoped.size();
+        if (scoped_said) {
+            std::cout << "[bouncer-nft] " << scoped_said
+                      << " port block(s) or slow-down(s) listed: those need bouncer-xdp and are not enforced here\n";
+        }
+    }
     for (const auto& r : refused) {
         if (refused_seen.insert(r).second) {
             std::cerr << "[bouncer-nft] refusing to block " << r << ": wider than /" << limits.v4 << " (IPv4) or /"

@@ -537,6 +537,31 @@ static __always_inline int filter_drop(const struct lpm_key *lk, __u32 pidx, __u
     return mode == FILTER_ON;
 }
 
+/* Port blocks, slow-downs and the port filter, as a function of its own
+ * (not inlined, not static): the verifier checks it once, instead of once
+ * for every path through the header parsing above it. The source comes as
+ * its four words; `packed` is dport | proto << 16 | (new connection) << 24
+ * | (UDP) << 25. Returns 1 to drop. */
+__noinline int after_detection(__u32 a0, __u32 a1, __u32 a2, __u32 a3, __u32 packed)
+{
+    struct lpm_key lk = {.prefixlen = 128};
+    lk.addr[0] = a0;
+    lk.addr[1] = a1;
+    lk.addr[2] = a2;
+    lk.addr[3] = a3;
+    __u16 dport = packed & 0xffff;
+    __u8 proto = (packed >> 16) & 0xff;
+    __u64 now = bpf_ktime_get_ns();
+    if (limit_or(LIMIT_SCOPED, 0) && scoped_drop(&lk, proto, dport, now))
+        return 1;
+    if (!((packed >> 24) & 1))
+        return 0;
+    __u32 mode = limit_or(LIMIT_FILTER, FILTER_OFF);
+    if (mode == FILTER_OFF)
+        return 0;
+    return filter_drop(&lk, (packed >> 25) & 1, proto, dport, mode);
+}
+
 SEC("xdp")
 int xdp_firewall(struct xdp_md *ctx)
 {
@@ -677,12 +702,9 @@ int xdp_firewall(struct xdp_md *ctx)
         return XDP_DROP;
     }
 
-    /* Port blocks and slow-downs: once any has been set. */
-    __u32 scoped_on = limit_or(LIMIT_SCOPED, 0);
-
     /* ---- detection: first fragments only (later ones carry no L4 header) ---- */
     if (!first_fragment) {
-        if (scoped_on && scoped_drop(&lk, l4proto, 0, now)) {
+        if (after_detection(lk.addr[0], lk.addr[1], lk.addr[2], lk.addr[3], (__u32)l4proto << 16)) {
             bump(0);
             return XDP_DROP;
         }
@@ -728,18 +750,11 @@ int xdp_firewall(struct xdp_md *ctx)
             record_echo(&key, key_flags, dhash, now);
     }
 
-    if (scoped_on && scoped_drop(&lk, l4proto, dport, now)) {
+    /* ---- port blocks, slow-downs, the port filter ---- */
+    if (after_detection(lk.addr[0], lk.addr[1], lk.addr[2], lk.addr[3],
+                        (__u32)dport | (__u32)l4proto << 16 | (__u32)(new_conn ? 1 : 0) << 24 | pidx << 25)) {
         bump(0);
         return XDP_DROP;
-    }
-
-    /* ---- the port filter: new TCP and UDP connections only ---- */
-    if (new_conn) {
-        __u32 mode = limit_or(LIMIT_FILTER, FILTER_OFF);
-        if (mode != FILTER_OFF && filter_drop(&lk, pidx, l4proto, dport, mode)) {
-            bump(0);
-            return XDP_DROP;
-        }
     }
 
     bump(1);

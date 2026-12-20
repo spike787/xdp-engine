@@ -307,6 +307,17 @@ void Storage::migrate() {
             );
             INSERT OR IGNORE INTO list_state(id, version) VALUES (1, 0);
         )");
+        // v8: port blocks and slow-downs (ScopedDecision).
+        exec_or_throw(db, R"(
+            CREATE TABLE IF NOT EXISTS scoped_decisions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, ts_ms INTEGER NOT NULL,
+                ip TEXT NOT NULL, action TEXT NOT NULL, ports TEXT NOT NULL DEFAULT '',
+                rate INTEGER NOT NULL DEFAULT 0, reason TEXT, rule TEXT,
+                expires_at_unix INTEGER NOT NULL, ttl_seconds INTEGER NOT NULL, host TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_scoped_ip ON scoped_decisions(ip, id);
+            CREATE INDEX IF NOT EXISTS idx_scoped_ts ON scoped_decisions(ts_ms);
+        )");
         if (version < kSchemaVersion) {
             exec_or_throw(db, "PRAGMA user_version = " + std::to_string(kSchemaVersion));
         }
@@ -465,6 +476,13 @@ long long Storage::prune_locked(int64_t now_ms) {
     run("DELETE FROM actions WHERE ts_ms < ?", now_ms - retention_.actions_ms);
     // Old decisions go, except the row that is currently enforcing a block
     // for its IP (latest row per IP, a block, not yet expired or permanent).
+    run("DELETE FROM scoped_decisions WHERE ts_ms < ?1 AND id NOT IN ("
+        "  SELECT id FROM ("
+        "    SELECT id, action, expires_at_unix,"
+        "           ROW_NUMBER() OVER (PARTITION BY ip ORDER BY id DESC) AS rn"
+        "    FROM scoped_decisions)"
+        "  WHERE rn = 1 AND action != 'unscope' AND (expires_at_unix = 0 OR expires_at_unix > ?2))",
+        now_ms - retention_.decisions_ms, now_ms / 1000, true);
     run("DELETE FROM decisions WHERE ts_ms < ?1 AND id NOT IN ("
         "  SELECT id FROM ("
         "    SELECT id, action, expires_at_unix,"
@@ -855,6 +873,68 @@ bool Storage::insert_decision(const Decision& d) {
     if (!ok) xlog::error("STORAGE", std::string("decision insert failed: ") + sqlite3_errmsg(db_.get()));
     sqlite3_reset(insert_decision_stmt_.get());
     return ok;
+}
+
+bool Storage::insert_scoped(const ScopedDecision& d) {
+    std::lock_guard<std::mutex> lock(db_mutex_);
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(),
+                           "INSERT INTO scoped_decisions(ts_ms, ip, action, ports, rate, reason, rule, expires_at_unix, "
+                           "ttl_seconds, host) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                           -1, &st, nullptr) != SQLITE_OK) {
+        xlog::error("STORAGE", std::string("scoped decision insert failed: ") + sqlite3_errmsg(db_.get()));
+        return false;
+    }
+    sqlite3_bind_int64(st, 1, evtime::now_ms());
+    sqlite3_bind_text(st, 2, d.ip.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 3, d.action.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 4, d.ports.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(st, 5, d.rate);
+    sqlite3_bind_text(st, 6, d.reason.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 7, d.rule.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(st, 8, d.expires_at_unix);
+    sqlite3_bind_int(st, 9, d.ttl_seconds);
+    sqlite3_bind_text(st, 10, d.host.c_str(), -1, SQLITE_TRANSIENT);
+    const bool ok = sqlite3_step(st) == SQLITE_DONE;
+    if (!ok) xlog::error("STORAGE", std::string("scoped decision insert failed: ") + sqlite3_errmsg(db_.get()));
+    sqlite3_finalize(st);
+    return ok;
+}
+
+std::vector<ScopedDecision> Storage::get_active_scoped() {
+    std::lock_guard<std::mutex> lock(db_mutex_);
+    std::vector<ScopedDecision> out;
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(),
+                           "SELECT ip, action, ports, rate, reason, rule, expires_at_unix, ttl_seconds, host FROM ("
+                           "  SELECT *, ROW_NUMBER() OVER (PARTITION BY ip ORDER BY id DESC) AS rn"
+                           "  FROM scoped_decisions"
+                           ") WHERE rn = 1 AND action IN ('block_ports', 'throttle')"
+                           "  AND (expires_at_unix = 0 OR expires_at_unix > ?) ORDER BY ip",
+                           -1, &st, nullptr) != SQLITE_OK) {
+        return out;  // a database from before v8: none
+    }
+    sqlite3_bind_int64(st, 1, static_cast<sqlite3_int64>(std::time(nullptr)));
+    auto text = [st](int i) {
+        const unsigned char* t = sqlite3_column_text(st, i);
+        return t ? std::string(reinterpret_cast<const char*>(t)) : std::string();
+    };
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        ScopedDecision d;
+        d.ip = text(0);
+        d.action = text(1);
+        d.ports = text(2);
+        d.rate = sqlite3_column_int(st, 3);
+        d.reason = text(4);
+        d.rule = text(5);
+        d.expires_at_unix = sqlite3_column_int64(st, 6);
+        d.ttl_seconds = sqlite3_column_int(st, 7);
+        d.host = text(8);
+        if (d.host.empty()) d.host = "local";
+        out.push_back(std::move(d));
+    }
+    sqlite3_finalize(st);
+    return out;
 }
 
 std::vector<Decision> Storage::get_active_decisions() {
