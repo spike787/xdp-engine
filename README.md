@@ -68,7 +68,7 @@ core of an Intel Core i7-13650HX laptop:
 | Cost per dropped packet | 29 µs | 1.6 µs | 0.37 µs |
 | Packets per second one core could drop | 0.03 M | 0.6 M | 2.7 M |
 
-- **The XDP program itself:** 27–35 ns per dropped packet, whether 1 or
+- **The XDP program itself:** 34–41 ns per dropped packet, whether 1 or
   10,000 addresses are blocked.
 - **Block latency, from the 8th failed SSH login written to the log to
   the attacker's packets being dropped:** 0.8 ms (median of 20 runs on
