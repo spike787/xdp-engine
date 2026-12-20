@@ -53,7 +53,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kernel: [ v5.10, v5.15, v6.1, v6.6, v6.12, v6.18, v7.0 ]
+        kernel: [ v5.10, v5.15, v6.1, v6.6, v6.12, v6.18, v7.0, v7.3 ]
     steps:
     - uses: actions/checkout@v4
       with:

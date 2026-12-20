@@ -387,12 +387,29 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "%s\n", bpfsupport::explain(missing).c_str());
         return 1;
     }
+    // The verifier's statistics: how many instructions it walked for each
+    // function, against its limit of 1,000,000. Shown so a change that
+    // gets close is seen before some kernel refuses it.
+    static char vlog[64 * 1024];
+    struct bpf_program* p0 = bpf_object__find_program_by_name(obj, "xdp_firewall");
+    if (p0) {
+        bpf_program__set_log_buf(p0, vlog, sizeof vlog);
+        bpf_program__set_log_level(p0, 4);
+    }
     if (bpf_object__load(obj)) {
         std::fprintf(stderr, "bpf_object__load failed: %s (need root or CAP_BPF to load an "
                               "XDP-type BPF program at all - see ADR-0006)\n", std::strerror(errno));
         return 1;
     }
-    std::printf("verifier accepted the XDP program (%s)\n\n", from.c_str());
+    std::printf("verifier accepted the XDP program (%s)\n", from.c_str());
+    for (const char* line = vlog; *line;) {
+        const char* end = std::strchr(line, '\n');
+        const std::string l(line, end ? static_cast<std::size_t>(end - line) : std::strlen(line));
+        if (l.rfind("processed ", 0) == 0 || l.find("insns") != std::string::npos) std::printf("  %s\n", l.c_str());
+        if (!end) break;
+        line = end + 1;
+    }
+    std::printf("\n");
 
     struct bpf_program* prog = bpf_object__find_program_by_name(obj, "xdp_firewall");
     int prog_fd = bpf_program__fd(prog);

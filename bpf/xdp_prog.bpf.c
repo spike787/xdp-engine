@@ -414,17 +414,24 @@ static __always_inline void record_udp(const struct addr16 *key, __u32 flags, co
 }
 
 /* TCP: stealth probes, SYN probes, SYN rate limit. Returns 1 to drop. */
+/* TCP flags byte (offset 13 of the header) */
+#define TCPF_FIN 0x01
+#define TCPF_SYN 0x02
+#define TCPF_RST 0x04
+#define TCPF_ACK 0x10
+
+/* TCP: stealth probes, SYN probes, SYN rate limit. Returns 1 to drop. */
 static __always_inline int record_tcp(const struct addr16 *key, __u32 flags, const struct addr16 *src,
-                                      const struct tcphdr *tcp, __u64 now)
+                                      __u8 tflags, __u16 dport, __u64 now)
 {
-    __u16 dport = bpf_ntohs(tcp->dest);
+    int fin = tflags & TCPF_FIN, syn = tflags & TCPF_SYN, rst = tflags & TCPF_RST, ack = tflags & TCPF_ACK;
     /* Stealth scan probes: FIN, NULL (no flags), XMAS (FIN+PSH+URG) and the
      * like - no ACK, SYN or RST, which no packet of a real connection
      * lacks - or SYN together with FIN or RST. */
-    if ((!tcp->ack && !tcp->syn && !tcp->rst) || (tcp->syn && (tcp->fin || tcp->rst)))
+    if ((!ack && !syn && !rst) || (syn && (fin || rst)))
         record_probe(key, flags, IPPROTO_TCP, dport, SCAN_KIND_STEALTH, now);
 
-    if (!(tcp->syn && !tcp->ack && !tcp->fin && !tcp->rst)) return 0;
+    if (!(syn && !ack && !fin && !rst)) return 0;
 
     record_probe(key, flags, IPPROTO_TCP, dport, SCAN_KIND_SYN, now);
     __u32 zero = 0;
@@ -537,39 +544,92 @@ static __always_inline int filter_drop(const struct lpm_key *lk, __u32 pidx, __u
     return mode == FILTER_ON;
 }
 
-/* Port blocks, slow-downs and the port filter, as a function of its own
- * (not inlined, not static): the verifier checks it once, instead of once
- * for every path through the header parsing above it. The source comes as
- * its four words; `packed` is dport | proto << 16 | (new connection) << 24
- * | (UDP) << 25. Returns 1 to drop. */
-__noinline int after_detection(__u32 a0, __u32 a1, __u32 a2, __u32 a3, __u32 packed)
-{
-    struct lpm_key lk = {.prefixlen = 128};
-    lk.addr[0] = a0;
-    lk.addr[1] = a1;
-    lk.addr[2] = a2;
-    lk.addr[3] = a3;
-    __u16 dport = packed & 0xffff;
-    __u8 proto = (packed >> 16) & 0xff;
-    __u64 now = bpf_ktime_get_ns();
-    if (limit_or(LIMIT_SCOPED, 0) && scoped_drop(&lk, proto, dport, now))
-        return 1;
-    if (!((packed >> 24) & 1))
-        return 0;
-    __u32 mode = limit_or(LIMIT_FILTER, FILTER_OFF);
-    if (mode == FILTER_OFF)
-        return 0;
-    return filter_drop(&lk, (packed >> 25) & 1, proto, dport, mode);
-}
+/* What the parsing found, handed to after_parse() through a per-CPU
+ * scratch slot. */
+struct pkt_info {
+    struct addr16 src;     /* the source */
+    struct addr16 key;     /* detection key: the IPv4 address, or the IPv6 /64 */
+    __u32 key_flags;       /* EVENT_SRC_PREFIX64 for IPv6 */
+    __u32 dhash;           /* destination, folded, for sweep counting */
+    __u16 dport;           /* TCP / UDP destination port; 0 if none */
+    __u8 l4proto;
+    __u8 first_fragment;
+    __u8 have_l4;          /* the transport header was in the packet */
+    __u8 tcp_flags;
+    __u8 icmp_type;
+    __u8 pad;
+};
 
-/* The end of every path that got this far: the checks above, then the
- * verdict. Called at the end of each branch rather than after they join,
- * so the verifier doesn't carry every branch's state to one place. */
-static __always_inline int finish(const struct lpm_key *lk, __u32 packed)
+struct {
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, struct pkt_info);
+} scratch SEC(".maps");
+
+/* Everything after the parsing and the allow / block lists: detection,
+ * port blocks, slow-downs and the port filter, and the verdict. A function
+ * of its own (not inlined, not static), so the verifier checks it once
+ * instead of once for every path through the header parsing - the IPv6
+ * extension headers alone make thousands. Its input is in `scratch`. */
+__noinline int after_parse(__u32 unused)
 {
-    if (after_detection(lk->addr[0], lk->addr[1], lk->addr[2], lk->addr[3], packed)) {
+    __u32 zero = 0;
+    struct pkt_info *pi = bpf_map_lookup_elem(&scratch, &zero);
+    if (!pi)
+        return XDP_PASS;
+    __u64 now = bpf_ktime_get_ns();
+    struct addr16 key = pi->key;
+    struct addr16 src = pi->src;
+    __u32 kf = pi->key_flags;
+    __u8 proto = pi->l4proto;
+    __u16 dport = 0;
+    int new_conn = 0;
+    __u32 pidx = 0;
+
+    if (pi->first_fragment && pi->have_l4) {
+        if (proto == IPPROTO_TCP) {
+            dport = pi->dport;
+            if (record_tcp(&key, kf, &src, pi->tcp_flags, dport, now)) {
+                bump(0);
+                return XDP_DROP;
+            }
+            new_conn = (pi->tcp_flags & (TCPF_SYN | TCPF_ACK)) == TCPF_SYN;
+        } else if (proto == IPPROTO_UDP) {
+            /* UDP to an ephemeral port (32768+, Linux's default client
+             * range) is almost always a reply to something this host sent
+             * (DNS, NTP, QUIC answers), so it isn't counted.
+             * limits[LIMIT_UDP_COUNT_BELOW] moves that line, for services
+             * on high ports (WireGuard on 51820); 65536 counts every port. */
+            dport = pi->dport;
+            pidx = 1;
+            if (dport < limit_or(LIMIT_UDP_COUNT_BELOW, 32768)) {
+                record_udp(&key, kf, &src, dport, now);
+                new_conn = 1;
+            }
+        } else if ((proto == IPPROTO_ICMP && pi->icmp_type == ICMP_ECHO) ||
+                   (proto == IPPROTO_ICMPV6 && pi->icmp_type == ICMPV6_ECHO_REQUEST)) {
+            /* Only echo requests count: replies, errors and IPv6 neighbour
+             * discovery are not probing. */
+            record_echo(&key, kf, pi->dhash, now);
+        }
+    }
+
+    struct lpm_key lk = {.prefixlen = 128};
+    lk.addr[0] = src.w[0];
+    lk.addr[1] = src.w[1];
+    lk.addr[2] = src.w[2];
+    lk.addr[3] = src.w[3];
+    if (limit_or(LIMIT_SCOPED, 0) && scoped_drop(&lk, proto, dport, now)) {
         bump(0);
         return XDP_DROP;
+    }
+    if (new_conn) {
+        __u32 mode = limit_or(LIMIT_FILTER, FILTER_OFF);
+        if (mode != FILTER_OFF && filter_drop(&lk, pidx, proto, dport, mode)) {
+            bump(0);
+            return XDP_DROP;
+        }
     }
     bump(1);
     return XDP_PASS;
@@ -715,51 +775,46 @@ int xdp_firewall(struct xdp_md *ctx)
         return XDP_DROP;
     }
 
-    /* ---- detection: first fragments only (later ones carry no L4 header) ---- */
-    if (!first_fragment)
-        return finish(&lk, (__u32)l4proto << 16);
-
-    /* Then port blocks, slow-downs and the port filter (after_detection):
-     * packed = dport | proto << 16 | new connection << 24 | UDP << 25. */
-    if (l4proto == IPPROTO_TCP) {
-        struct tcphdr *tcp = l4;
-        if ((void *)(tcp + 1) > data_end)
-            return finish(&lk, (__u32)IPPROTO_TCP << 16);
-        if (record_tcp(&key, key_flags, &src, tcp, now)) {
-            bump(0);
-            return XDP_DROP;
+    /* ---- the rest (after_parse): what the transport header says ---- */
+    __u32 zero = 0;
+    struct pkt_info *pi = bpf_map_lookup_elem(&scratch, &zero);
+    if (!pi) {
+        bump(1);
+        return XDP_PASS;
+    }
+    pi->src = src;
+    pi->key = key;
+    pi->key_flags = key_flags;
+    pi->dhash = dhash;
+    pi->l4proto = l4proto;
+    pi->first_fragment = first_fragment;
+    pi->have_l4 = 0;
+    pi->dport = 0;
+    pi->tcp_flags = 0;
+    pi->icmp_type = 0;
+    if (first_fragment) {
+        if (l4proto == IPPROTO_TCP) {
+            struct tcphdr *tcp = l4;
+            if ((void *)(tcp + 1) <= data_end) {
+                pi->have_l4 = 1;
+                pi->dport = bpf_ntohs(tcp->dest);
+                pi->tcp_flags = ((__u8 *)tcp)[13];
+            }
+        } else if (l4proto == IPPROTO_UDP) {
+            struct udphdr *udp = l4;
+            if ((void *)(udp + 1) <= data_end) {
+                pi->have_l4 = 1;
+                pi->dport = bpf_ntohs(udp->dest);
+            }
+        } else if (l4proto == IPPROTO_ICMP || l4proto == IPPROTO_ICMPV6) {
+            struct icmphdr *icmp = l4;
+            if ((void *)(icmp + 1) <= data_end) {
+                pi->have_l4 = 1;
+                pi->icmp_type = icmp->type;
+            }
         }
-        __u32 dport = bpf_ntohs(tcp->dest);
-        __u32 new_conn = tcp->syn && !tcp->ack;
-        return finish(&lk, dport | (__u32)IPPROTO_TCP << 16 | new_conn << 24);
     }
-    if (l4proto == IPPROTO_UDP) {
-        /* UDP to an ephemeral port (32768+, Linux's default client range) is
-         * almost always a reply to something this host sent (DNS, NTP, QUIC
-         * answers), so it isn't counted. limits[LIMIT_UDP_COUNT_BELOW] moves
-         * that line, for services on high ports (WireGuard on 51820); 65536
-         * counts every port. */
-        struct udphdr *udp = l4;
-        if ((void *)(udp + 1) > data_end)
-            return finish(&lk, (__u32)IPPROTO_UDP << 16 | 1u << 25);
-        __u32 dport = bpf_ntohs(udp->dest);
-        __u32 new_conn = 0;
-        if (dport < limit_or(LIMIT_UDP_COUNT_BELOW, 32768)) {
-            record_udp(&key, key_flags, &src, dport, now);
-            new_conn = 1;
-        }
-        return finish(&lk, dport | (__u32)IPPROTO_UDP << 16 | new_conn << 24 | 1u << 25);
-    }
-    if (l4proto == IPPROTO_ICMP || l4proto == IPPROTO_ICMPV6) {
-        /* Only echo requests count: replies, errors and IPv6 neighbour
-         * discovery are not probing. */
-        struct icmphdr *icmp = l4;
-        if ((void *)(icmp + 1) <= data_end &&
-            ((l4proto == IPPROTO_ICMP && icmp->type == ICMP_ECHO) ||
-             (l4proto == IPPROTO_ICMPV6 && icmp->type == ICMPV6_ECHO_REQUEST)))
-            record_echo(&key, key_flags, dhash, now);
-    }
-    return finish(&lk, (__u32)l4proto << 16);
+    return after_parse(0);
 }
 
 char LICENSE[] SEC("license") = "GPL";
