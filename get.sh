@@ -7,7 +7,7 @@
 #
 #   curl -fsSL https://github.com/spike787/xdp-engine/releases/latest/download/get.sh | sudo bash
 #   ... | sudo bash -s -- --setup          then runs: xdp-engine setup
-#   ... | sudo bash -s -- --version 2.0.0  a given release
+#   ... | sudo bash -s -- --version 2.0.1  a given release
 #
 # It checks the download against the release's SHA256SUMS, and, when the
 # GitHub CLI is installed and signed in, against the signed record of the
@@ -27,12 +27,20 @@ die() {
 # The package for this system among a release's file URLs (one per line
 # on stdin). Arguments: ID VERSION_ID ARCH, as in /etc/os-release and
 # dpkg --print-architecture / uname -m.
+# GitHub stores "~" in a file name as ".", so a deb (1.0-1~ubuntu24.04)
+# is found by either.
 pick_package() {
     local id=$1 version_id=$2 arch=$3
     case $id in
-        ubuntu | debian) grep -E "/xdp-engine_[^/]*~${id}${version_id//./\\.}_${arch}\.deb$" | head -n 1 ;;
+        ubuntu | debian) grep -E "/xdp-engine_[^/]*[~.]${id}${version_id//./\\.}_${arch}\.deb$" | head -n 1 ;;
         fedora) grep -E "/xdp-engine-[0-9][^/]*\.fc${version_id}\.${arch}\.rpm$" | head -n 1 ;;
     esac
+}
+
+# The checksum SHA256SUMS (file $2) lists for the file named $1, also when
+# the list says "~" where GitHub's name says ".". Empty if not listed.
+expected_sum() {
+    awk -v n="$1" '{f = $2; sub(/^\*/, "", f); g = f; gsub(/~/, ".", g); if (f == n || g == n) { print $1; exit }}' "$2"
 }
 
 main() {
@@ -75,7 +83,11 @@ main() {
     say "Downloading ${pkg_url##*/}..."
     curl -fsSL -o "$file" "$pkg_url"
     curl -fsSL -o "$tmp/SHA256SUMS" "$sums_url"
-    (cd "$tmp" && sha256sum --check --ignore-missing --quiet SHA256SUMS) || die "the download doesn't match SHA256SUMS"
+    local want got
+    want=$(expected_sum "${pkg_url##*/}" "$tmp/SHA256SUMS")
+    [[ -n $want ]] || die "SHA256SUMS doesn't list ${pkg_url##*/}"
+    got=$(sha256sum "$file" | awk '{print $1}')
+    [[ $got == "$want" ]] || die "the download doesn't match SHA256SUMS"
     say "Checksum OK."
     if command -v gh >/dev/null && gh auth status >/dev/null 2>&1; then
         gh attestation verify "$file" --repo "$REPO" >/dev/null || die "the download's build record doesn't check out"
