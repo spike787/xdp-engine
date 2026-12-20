@@ -1,0 +1,7 @@
+# Grafana: load the dashboards in this folder (copy xdp-engine.json there).
+apiVersion: 1
+providers:
+  - name: xdp-engine
+    type: file
+    options:
+      path: /var/lib/grafana/dashboards/xdp-engine

@@ -162,6 +162,23 @@ jobs:
     - name: dashboard script
       run: node --check dashboard/app.js
 
+  # The Grafana dashboard (deploy/grafana) on a live stack: Prometheus
+  # scrapes local-api, Grafana loads the dashboard as the docs say, and
+  # every panel's query must run and return data.
+  grafana:
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v4
+    - name: Install dependencies
+      run: |
+        sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+        sudo apt-get update
+        sudo apt-get install -y $DEPS
+    - name: Build
+      run: make -j"$(nproc)" engine local-api bouncer-xdp
+    - name: Dashboard against Prometheus and Grafana
+      run: sudo tests/integration/grafana_check.sh
+
   # local-api, bouncer-xdp and the engine on a veth pair with a client
   # namespace: connect, block, restart, forged packets.
   end-to-end:

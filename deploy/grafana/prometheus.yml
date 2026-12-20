@@ -1,0 +1,10 @@
+# Prometheus: scrape xdp-engine's local-api. /metrics takes the main
+# token (LOCAL_API_TOKEN in /etc/xdp-engine/xdp-engine.env), not the
+# bouncer one: put it in a file only Prometheus can read.
+scrape_configs:
+  - job_name: xdp-engine
+    scrape_interval: 15s
+    authorization:
+      credentials_file: /etc/prometheus/xdp-engine.token
+    static_configs:
+      - targets: ['127.0.0.1:8088']
