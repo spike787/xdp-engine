@@ -48,7 +48,7 @@ everything that didn't change.
 Requirements to run: Linux 5.12 or newer (the XDP program uses BPF atomic
 instructions from that release); kernel BTF is not needed. `sudo
 ./build/bouncer-xdp check` says whether this kernel can run the program.
-CI runs the program on 5.15, 6.1, 6.6, 6.12, 6.18 and 7.0, and checks that
+CI runs the program on 5.15, 6.1, 6.6, 6.12, 6.18, 7.0 and 7.3, and checks that
 5.10 is refused with an explanation. Root for setup
 only: loading XDP and editing nftables need it, and every program drops
 what it doesn't need after that.
@@ -62,7 +62,7 @@ Each pull request runs all of these on GitHub.
 | `make test` | Unit tests (no root or kernel features needed; as root they also test switching users) |
 | `make test-asan`, `make test-tsan` | The unit tests built with sanitizers: memory errors and undefined behaviour, then data races |
 | `make xdp-prog-test` then `sudo ./build/xdp-prog-test` | The XDP program itself, with test packets run through it in the kernel |
-| `tools/kernel_check.sh` (CI job `kernels`) | The same program and tests on other kernels, each booted in a VM with virtme-ng: 5.15 to 7.0 must pass, 5.10 must be refused with an explanation. Locally: `vng -r v6.1 --user root -- tools/kernel_check.sh ok` |
+| `tools/kernel_check.sh` (CI job `kernels`) | The same program and tests on other kernels, each booted in a VM with virtme-ng: 5.15 to 7.3 must pass, 5.10 must be refused with an explanation. The test prints how many instructions the verifier walked (its limit is 1,000,000; 7.3 walks the most, about 350,000). Locally: `vng -r v6.1 --user root -- tools/kernel_check.sh ok` |
 | `sudo tools/bench.sh` | Drop cost against iptables and nftables, and block latency ([benchmarks](benchmarks.md)); not run on GitHub |
 | `sudo tools/compare.py` | The same SSH attacks against xdp-engine, fail2ban, fail2ban-rs, reaction, CrowdSec and Inner Warden: time to block, CPU and memory on a heavy log ([benchmarks](benchmarks.md#against-fail2ban-fail2ban-rs-reaction-crowdsec-and-inner-warden)); on GitHub by the Compare workflow. `sudo tools/install_rivals.sh` installs the three that distributions do not ship |
 | `make fuzz` | Fuzzers for the log parsers ([detection](detection.md)); CI also runs the log fuzzer from long seeds (to 300 KB) at full length |
