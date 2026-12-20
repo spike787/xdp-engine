@@ -6,7 +6,7 @@ case "$1" in
         # `xdp-engine pack` or setup), the database, the JSON log, users and groups.
         # (dpkg removes the other settings, which it installed.)
         rm -rf /var/lib/xdp-engine /var/log/xdp-engine
-        rm -f /etc/xdp-engine/xdp-engine.env /etc/xdp-engine/xdp-engine.env.before-setup /etc/xdp-engine/packs.yaml /etc/xdp-engine/lists.yaml
+        rm -f /etc/xdp-engine/xdp-engine.env /etc/xdp-engine/xdp-engine.env.before-setup /etc/xdp-engine/packs.yaml /etc/xdp-engine/lists.yaml /etc/xdp-engine/filter.yaml
         rmdir /etc/xdp-engine 2>/dev/null || true
         for u in xdp-engine xdp-engine-api xdp-engine-bouncer; do
             userdel "$u" 2>/dev/null || true

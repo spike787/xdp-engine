@@ -710,6 +710,26 @@ int run_engine(const Options& o) {
         };
         commands.set_reload(reload);
         commands.set_inputs([&inputs] { return inputs.describe(); });
+        if (maps.present()) {
+            commands.set_filter_status([&maps] {
+                const std::uint32_t mode = maps.filter_mode();
+                std::string out = std::string("Port filter: ") +
+                                  (mode == FILTER_ON     ? "on (new connections to closed ports are dropped)"
+                                   : mode == FILTER_TEST ? "test (nothing dropped; counting what would be)"
+                                                         : "off") +
+                                  "  [settings: /etc/xdp-engine/filter.yaml, check: xdp-engine filter]";
+                const auto hits = maps.filter_hits();
+                if (hits.empty()) return out + "\n  nothing " + (mode == FILTER_ON ? "dropped" : "counted") + " yet";
+                out += std::string("\n  ") + (mode == FILTER_TEST ? "would have dropped" : "dropped") +
+                       ", by port:";
+                for (std::size_t i = 0; i < hits.size() && i < 20; i++) {
+                    out += "\n    " + std::string(hits[i].proto == IPPROTO_UDP ? "udp/" : "tcp/") +
+                           std::to_string(hits[i].port) + "  " + std::to_string(hits[i].count);
+                }
+                if (hits.size() > 20) out += "\n    (" + std::to_string(hits.size() - 20) + " more ports)";
+                return out;
+            });
+        }
         // Never-block discovery again every minute: an admin who logs in
         // over SSH later, or a resolver from a new DHCP lease or VPN, is
         // covered too. Entries are only added.

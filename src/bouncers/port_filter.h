@@ -248,6 +248,25 @@ inline std::vector<scope::Port> closed_listeners(const Config& c, const std::vec
     return out;
 }
 
+// A starting filter.yaml in test mode: everything that listens here open.
+inline std::string suggest(const std::vector<Listener>& l) {
+    std::string out =
+        "# The port filter (bouncer-xdp): which ports new connections may reach.\n"
+        "# mode: off, test (count what would be dropped, drop nothing) or on.\n"
+        "# Replies to this host's own connections, ICMP, allowlisted addresses and\n"
+        "# the DHCP client ports always pass. Check with: xdp-engine filter\n"
+        "mode: test\n"
+        "# Ports anyone may connect to (tcp/22, udp/51820, tcp/8000-8100).\n"
+        "# Written from what listens on this host now:\n"
+        "open:\n";
+    if (l.empty()) out += "  []\n";
+    for (const auto& x : l) out += "  - " + std::string(scope::proto_name(x.port.proto)) + "/" + std::to_string(x.port.port) + "\n";
+    out += "# Ports only some addresses may connect to (move a port here from open:):\n"
+           "# only_from:\n"
+           "#   tcp/22: [192.168.1.0/24, 2001:db8::/32]\n";
+    return out;
+}
+
 // --- the kernel ------------------------------------------------------------
 
 struct Maps {

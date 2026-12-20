@@ -31,6 +31,12 @@
 #   sudo xdp-engine providers on|off
 #       The provider database (IPtoASN): who owns each address, for
 #       engine-cli why and providers, and guessing spread over one provider.
+#   xdp-engine filter
+#   sudo xdp-engine filter suggest | test | on [--force] | off
+#       The port filter (bouncer-xdp): new connections only to the ports
+#       you list in /etc/xdp-engine/filter.yaml. `suggest` writes one from
+#       what listens now, in test mode (counts, drops nothing); `on` refuses
+#       while a listening service would be closed, unless --force.
 #
 # The functions are plain bash so tests/setup_test.sh can load them
 # (XE_SETUP_LIB=1) and run them on sample files.
@@ -574,6 +580,81 @@ providers_cmd() {
     lists_apply "$backup" "providers: $verb"
 }
 
+# --------------------------------------------------------------- port filter
+
+FILTER_FILE=$XE_CONF/filter.yaml
+
+# The UDP line bouncer-xdp uses (--udp-count-below in BOUNCER_ARGS).
+filter_udp_line() {
+    local args
+    args=$(env_get "$ENV_FILE" BOUNCER_ARGS 2>/dev/null || true)
+    if [[ $args =~ --udp-count-below[[:space:]]+([0-9]+) ]]; then echo "${BASH_REMATCH[1]}"; else echo 32768; fi
+}
+
+filter_check() { UDP_COUNT_BELOW=$(filter_udp_line) "$XE_PREFIX/bouncer-xdp" check-filter "$FILTER_FILE"; }
+
+# Sets mode: in filter.yaml (the line, or a new one at the top).
+filter_set_mode() {
+    local mode=$1 tmp
+    tmp=$(mktemp)
+    if grep -q '^mode:' "$FILTER_FILE"; then
+        sed "s/^mode:.*/mode: $mode/" "$FILTER_FILE" >"$tmp"
+    else
+        { echo "mode: $mode"; cat "$FILTER_FILE"; } >"$tmp"
+    fi
+    install -m 0644 -o root -g root "$tmp" "$FILTER_FILE"
+    rm -f "$tmp"
+}
+
+filter_cmd() {
+    local verb=${1:-show} force=${2:-}
+    case $verb in
+        show | status)
+            if [[ ! -f $FILTER_FILE ]]; then
+                say "no $FILTER_FILE: the port filter is off (sudo xdp-engine filter suggest writes one)"
+                return 0
+            fi
+            say "$FILTER_FILE:"
+            filter_check || true
+            say ""
+            if [[ -x $XE_PREFIX/engine-cli ]]; then "$XE_PREFIX/engine-cli" filter 2>/dev/null || true; fi
+            return 0
+            ;;
+        suggest | test | on | off) ;;
+        *) die "usage: xdp-engine filter | sudo xdp-engine filter suggest|test|on [--force]|off" ;;
+    esac
+    [[ $EUID -eq 0 ]] || die "run with sudo"
+    if [[ $verb == suggest ]]; then
+        [[ ! -f $FILTER_FILE ]] || die "$FILTER_FILE is there already; edit it, or remove it first"
+        local tmp
+        tmp=$(mktemp)
+        UDP_COUNT_BELOW=$(filter_udp_line) "$XE_PREFIX/bouncer-xdp" suggest-filter >"$tmp"
+        install -m 0644 -o root -g root "$tmp" "$FILTER_FILE"
+        rm -f "$tmp"
+        say "wrote $FILTER_FILE (test mode: nothing is dropped). Look at it, then:"
+        say "  xdp-engine filter          what it would do, and what it counted"
+        say "  sudo xdp-engine filter on  when the counts look right"
+        return 0
+    fi
+    [[ -f $FILTER_FILE ]] || die "no $FILTER_FILE yet: sudo xdp-engine filter suggest"
+    if [[ $verb == on ]]; then
+        local rc=0
+        filter_check >/dev/null 2>&1 || rc=$?
+        if ((rc == 1)); then
+            filter_check || true
+            die "$FILTER_FILE has a mistake; nothing changed"
+        fi
+        if ((rc == 2)) && [[ $force != --force ]]; then
+            filter_check || true
+            die "not turned on: a listening service would be closed to everyone (fix $FILTER_FILE, or add --force)"
+        fi
+    fi
+    filter_set_mode "$verb"
+    say "port filter: $verb (bouncer-xdp applies it within a few seconds; xdp-engine filter shows it)"
+    systemctl is-active --quiet xdp-engine-bouncer 2>/dev/null ||
+        warn "xdp-engine-bouncer isn't running: the filter needs bouncer-xdp"
+}
+
 # --------------------------------------------------------------- setup
 
 ask() {
@@ -767,6 +848,7 @@ main() {
         pack) pack_cmd "$@" ;;
         list | lists) list_cmd "$@" ;;
         providers) providers_cmd "$@" ;;
+        filter) filter_cmd "$@" ;;
         nginx)
             [[ $EUID -eq 0 ]] || die "run with sudo"
             case ${1:-} in
@@ -776,7 +858,7 @@ main() {
             esac
             ;;
         help | -h | --help)
-            sed -n '4,33p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '4,39p' "$0" | sed 's/^# \{0,1\}//'
             ;;
         *) die "unknown command $cmd (xdp-engine help)" ;;
     esac

@@ -242,6 +242,7 @@ int main(int argc, char** argv) {
         std::cerr << "       sudo " << argv[0] << " cleanup <iface>\n";
         std::cerr << "       sudo " << argv[0] << " check    (can this kernel run the XDP program?)\n";
         std::cerr << "       " << argv[0] << " check-filter [FILE]    (the port filter's settings, against what listens here)\n";
+        std::cerr << "       " << argv[0] << " suggest-filter         (a starting filter.yaml from what listens here)\n";
         return 1;
     }
 
@@ -266,6 +267,14 @@ int main(int argc, char** argv) {
         }
         std::cout << "[bouncer-xdp] Linux " << bpfsupport::kernel_release()
                   << " can run the XDP program (" << from << ", " << bpfprog::embedded_size() << " bytes)\n";
+        return 0;
+    }
+    if (first_arg == "suggest-filter") {
+        // A starting filter.yaml (test mode) from what listens here.
+        unsigned line = 32768;
+        if (const char* v = std::getenv("UDP_COUNT_BELOW")) line = static_cast<unsigned>(std::strtoul(v, nullptr, 10));
+        if (line == 0) line = 32768;
+        std::cout << portfilter::suggest(portfilter::listeners("/proc", line));
         return 0;
     }
     if (first_arg == "check-filter") {
