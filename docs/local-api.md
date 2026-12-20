@@ -37,7 +37,7 @@ and says so.
 | Endpoint | Purpose |
 |---|---|
 | `GET /healthz` | Liveness check, no auth required. Always 200 while local-api runs. When the engine is running, the body also lists its log inputs: `{"status": "ok", "engine": "running", "inputs": {"ssh": "ok", "web": "ok"}}`. `"status": "degraded"` when an input isn't being read (`missing`, `unreadable`, `stalled`, `not understood`; see `engine-cli inputs`); `"engine": "not running"` when it hasn't written its counters for 30 s |
-| `GET /decisions` | Active block decisions, as served to bouncers |
+| `GET /decisions` | Active block decisions, as served to bouncers. With `?scoped=1` also port blocks (`"action": "block_ports"`, `"ports": ["tcp/22"]`) and slow-downs (`"action": "throttle"`, `"rate": N`), for bouncer-xdp ([details](port-blocks-and-filter.md)) |
 | `GET /lists` | The blocklists the engine keeps ([lists](lists.md)), `{"version": N, "lists": {"NAME": [ranges]}}`, empty in detect mode. `ETag` is the version: with `If-None-Match` an unchanged answer is a 304. The bouncer token can read it |
 | `GET /export?type=alerts\|events&format=csv\|json&since=&until=&after_id=&limit=` | Evidence export, oldest first, filterable by ISO-8601 timestamp range; paged (see below) |
 | `GET /metrics` | Prometheus exposition format — see below |

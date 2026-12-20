@@ -42,6 +42,10 @@ PLAIN_POSTER=10.202.0.8
 SSH_PROBER=10.202.0.9
 SSH_CHECKER=10.202.0.10
 SHELL_USER=10.202.0.11   # requests a webshell the break-in watch found
+PORT_TESTER=10.202.0.12  # blocked on the SSH port only
+THROTTLED=10.202.0.13    # slowed down
+FILTER_TESTER=10.202.0.14
+FILTER_FRIEND=10.202.0.15  # on the port filter's only_from list
 LISTED=203.0.113.77      # on a blocklist (lists.yaml): a public-looking address, not a private one
 LIST_HOST=203.0.113.1
 WEB_PORT=8080
@@ -139,7 +143,7 @@ ip link set "$HOST_IF" up
 ip netns exec "$NS" ip link set lo up
 ip addr add "$LIST_HOST/24" dev "$HOST_IF"
 ip netns exec "$NS" ip addr add "$LISTED/24" dev "$PEER_IF"
-for a in "$SSH_GUESSER" "$SSH_USER" "$SSH_LUCKY" "$LONG_LINE" "$HEADER_ATTACKER" "$BODY_ATTACKER" "$PLAIN_POSTER" "$SSH_PROBER" "$SSH_CHECKER" "$SHELL_USER"; do ip netns exec "$NS" ip addr add "$a/16" dev "$PEER_IF"; done
+for a in "$SSH_GUESSER" "$SSH_USER" "$SSH_LUCKY" "$LONG_LINE" "$HEADER_ATTACKER" "$BODY_ATTACKER" "$PLAIN_POSTER" "$SSH_PROBER" "$SSH_CHECKER" "$SHELL_USER" "$PORT_TESTER" "$THROTTLED" "$FILTER_TESTER" "$FILTER_FRIEND"; do ip netns exec "$NS" ip addr add "$a/16" dev "$PEER_IF"; done
 for i in $(seq 1 120); do
     ip netns exec "$NS" ip addr add "10.202.1.$i/16" dev "$PEER_IF"
     ip netns exec "$NS" ip addr add "10.202.2.$i/16" dev "$PEER_IF"
@@ -204,7 +208,7 @@ LOCAL_API_TOKEN=$TOKEN ./build/local-api "$WORK/db/engine.db" "$API_PORT" >"$WOR
 BG_PIDS+=($!)
 wait_for 10 curl -sf "http://127.0.0.1:$API_PORT/healthz" -o /dev/null || die "local-api did not start"
 LOCAL_API_TOKEN=$TOKEN ./build/bouncer-xdp "$HOST_IF" --lapi-url "http://127.0.0.1:$API_PORT" --poll-interval 1 --lists-interval 5 \
-    --state-entries 4096 >"$WORK/bouncer-xdp.log" 2>&1 &
+    --state-entries 4096 --filter "$WORK/filter.yaml" >"$WORK/bouncer-xdp.log" 2>&1 &
 BG_PIDS+=($!)
 wait_for 10 test -e /sys/fs/bpf/xdp_engine/link_xdp_firewall || die "bouncer-xdp did not attach"
 
@@ -469,6 +473,106 @@ else
 fi
 if metrics_has 'xdp_engine_alerts_by_severity_total{severity="high"} [1-9]'; then pass "and alerts by severity"; else fail "no alerts by severity in /metrics"; fi
 if metrics_has 'xdp_engine_list_ranges{list="e2e"} 1'; then pass "and the blocklist's size"; else fail "no list_ranges in /metrics"; fi
+
+echo "== 4e. port blocks, slow-downs and the port filter"
+tcp_refused() { ! tcp_ok "$1" "$2"; }
+out=$(./build/engine-cli block-ports "$PORT_TESTER" "tcp/$SSH_PORT" 600 2>&1 || true)
+if [[ $out == "ok: block tcp/$SSH_PORT" ]]; then pass "engine-cli block-ports"; else fail "block-ports: $out"; fi
+if wait_for 10 tcp_refused "$PORT_TESTER" "$SSH_PORT"; then
+    pass "a port block drops the SSH port"
+else
+    fail "$PORT_TESTER still reaches tcp/$SSH_PORT"
+fi
+if web_ok "$PORT_TESTER"; then pass "and leaves the web port alone"; else fail "$PORT_TESTER can't reach the web port"; fi
+scoped=$(curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$API_PORT/decisions?scoped=1")
+plain=$(curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$API_PORT/decisions")
+if [[ $scoped == *"\"block_ports\""* && $plain != *"$PORT_TESTER"* ]]; then
+    pass "only bouncers that ask see port blocks (/decisions?scoped=1)"
+else
+    fail "scoped: $(head -c 300 <<<"$scoped") plain has it: $([[ $plain == *"$PORT_TESTER"* ]] && echo yes)"
+fi
+out=$(./build/engine-cli list 2>&1 || true)
+if [[ $out == *"$PORT_TESTER block tcp/$SSH_PORT"*"[enforced"* ]]; then pass "engine-cli list shows it enforced"; else fail "list: $out"; fi
+./build/engine-cli unblock "$PORT_TESTER" >/dev/null 2>&1 || true
+if wait_for 10 tcp_ok "$PORT_TESTER" "$SSH_PORT"; then pass "unblock ends it"; else fail "$PORT_TESTER still cut off after unblock"; fi
+
+# A slow-down: 500 UDP datagrams in a burst, about one second's worth gets through.
+python3 - "$HOST_IP" 9999 "$WORK/udp.count" <<'EOF' &
+import socket, sys, time
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind((sys.argv[1], int(sys.argv[2])))
+s.settimeout(1.0)
+n = 0
+end = time.time() + 20
+while time.time() < end:
+    try:
+        s.recv(2048)
+        n += 1
+        open(sys.argv[3], "w").write(str(n))
+    except socket.timeout:
+        pass
+EOF
+BG_PIDS+=($!)
+out=$(./build/engine-cli throttle "$THROTTLED" 5 600 2>&1 || true)
+if [[ $out == "ok: throttle 5/s" ]]; then pass "engine-cli throttle"; else fail "throttle: $out"; fi
+sleep 2
+ip netns exec "$NS" python3 -c 'import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind((sys.argv[2], 0))
+for i in range(500): s.sendto(b"x", (sys.argv[1], 9999))' "$HOST_IP" "$THROTTLED"
+sleep 2
+got=$(cat "$WORK/udp.count" 2>/dev/null || echo 0)
+if ((got >= 3 && got <= 20)); then
+    pass "a slow-down to 5/s lets about a second's worth of a 500-packet burst through ($got)"
+else
+    fail "slowed to 5/s, $got of 500 got through"
+fi
+./build/engine-cli unblock "$THROTTLED" >/dev/null 2>&1 || true
+
+# The port filter: on, the SSH port only from FILTER_FRIEND.
+printf 'mode: on\nopen: [tcp/%s]\nonly_from:\n  tcp/%s: [%s/32]\n' "$WEB_PORT" "$SSH_PORT" "$FILTER_FRIEND" >"$WORK/filter.yaml"
+filter_on() { grep -q "port filter on" "$WORK/bouncer-xdp.log"; }
+if wait_for 10 filter_on; then pass "bouncer-xdp picks up filter.yaml"; else fail "bouncer-xdp: $(tail -n 3 "$WORK/bouncer-xdp.log")"; fi
+if tcp_refused "$FILTER_TESTER" "$SSH_PORT"; then pass "filter on: the SSH port is closed to others"; else fail "$FILTER_TESTER reached tcp/$SSH_PORT"; fi
+if tcp_ok "$FILTER_FRIEND" "$SSH_PORT"; then pass "and open to its only_from address"; else fail "$FILTER_FRIEND can't reach tcp/$SSH_PORT"; fi
+if web_ok "$FILTER_TESTER"; then pass "the open web port still works"; else fail "$FILTER_TESTER can't reach the web port"; fi
+out=$(./build/engine-cli filter 2>&1 || true)
+if [[ $out == *"Port filter: on"*"tcp/$SSH_PORT"* ]]; then pass "engine-cli filter counts what it dropped"; else fail "filter: $out"; fi
+sed -i 's/^mode: on/mode: test/' "$WORK/filter.yaml"
+filter_test() { grep -q "port filter test" "$WORK/bouncer-xdp.log"; }
+if wait_for 10 filter_test && wait_for 5 tcp_ok "$FILTER_TESTER" "$SSH_PORT"; then
+    pass "test mode: nothing dropped"
+else
+    fail "test mode: $(tail -n 2 "$WORK/bouncer-xdp.log")"
+fi
+rm -f "$WORK/filter.yaml"
+filter_off() { grep -q "port filter off" "$WORK/bouncer-xdp.log"; }
+wait_for 10 filter_off || fail "the filter didn't go off when filter.yaml went away"
+
+echo "== 4f. root and programs run from memory, by the web account"
+if id www-data >/dev/null 2>&1; then
+    runuser -u www-data -- sh -c 'python3 -c "
+import os
+fd = os.memfd_create(\"x\", 0)
+os.write(fd, open(\"/bin/sleep\", \"rb\").read())
+os.execv(\"/proc/self/fd/%d\" % fd, [\"kworker\", \"30\"])
+"; echo "memfd ended: $?"' >"$WORK/memfd.out" 2>&1 &
+    if wait_for 15 grep -q "memfd ended: 137" "$WORK/memfd.out" && [[ $(rule_alerts HOST_MEMFD_EXEC) -ge 1 ]]; then
+        pass "a program run from memory by the web account is caught and killed (HOST_MEMFD_EXEC)"
+    else
+        fail "memfd: $(cat "$WORK/memfd.out") alerts=$(rule_alerts HOST_MEMFD_EXEC)"
+    fi
+    if command -v sudo >/dev/null; then
+        (sleep 3; echo wrong) | runuser -u www-data -- sudo -S -p '' true >/dev/null 2>&1 || true
+        if wait_for 10 test "$(rule_alerts HOST_WEB_ROOT)" -ge 1; then
+            pass "the web account running sudo is reported (HOST_WEB_ROOT)"
+        else
+            fail "no HOST_WEB_ROOT"
+        fi
+    fi
+else
+    echo "  (no www-data account: skipped)"
+fi
 
 echo "== 5. the engine's privileges"
 status=/proc/$ENGINE_PID/status
