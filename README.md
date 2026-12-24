@@ -2,7 +2,7 @@
 
 **Intrusion prevention for one Linux server: it reads your logs and
 watches the host, decides in microseconds, and drops the attacker in the
-network driver with XDP.**
+kernel with XDP.**
 
 An SSH password guesser is dropped within a millisecond of the 8th
 failed login.
@@ -11,7 +11,7 @@ started under nginx is killed. And an address you just logged in from is
 never the one that gets blocked.
 
 [![Build](https://github.com/spike787/xdp-engine/actions/workflows/build.yml/badge.svg)](https://github.com/spike787/xdp-engine/actions/workflows/build.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: MIT and GPL-2.0 (XDP program)](https://img.shields.io/badge/license-MIT%20%2B%20GPL--2.0%20%28XDP%20program%29-blue.svg)](#license)
 
 ![The dashboard after the demo: five alerts, three addresses blocked in the kernel, two port scans alerted only](docs/img/dashboard.png)
 
@@ -61,9 +61,9 @@ Ubuntu and Debian: [development](docs/development.md).
 | [Blocklists](docs/lists.md), off until turned on | Spamhaus DROP, FireHOL level 1 or your own; guessing spread over one provider | drops listed networks in XDP |
 | All of the above | one risk score per address; an address two services caught | blocks for a day |
 
-**How it blocks:** in the network driver (XDP) or with nftables,
-addresses and ranges, IPv4 and IPv6 (an IPv6 attacker counts by its
-/64). Repeat offenders get 10 minutes, then an hour, then a day. Open
+**How it blocks:** in the kernel with XDP (in the network driver itself
+on cards with native XDP) or with nftables, addresses and ranges, IPv4
+and IPv6 (an IPv6 attacker counts by its /64). Repeat offenders get 10 minutes, then an hour, then a day. Open
 connections of a blocked address are reset at once. A playbook can also
 block only the service attacked, or slow an address down instead, and a
 [port filter](docs/port-blocks-and-filter.md) can close every port you
