@@ -32,7 +32,7 @@ curl -fsSL https://github.com/spike787/xdp-engine/releases/latest/download/get.s
 4. It installs the package with `dnf` or `apt`.
 
 Options: `... | sudo bash -s -- --setup` also runs `xdp-engine setup`;
-`--version 2.0.1` picks a given release.
+`--version 2.0.2` picks a given release.
 
 ## Checking a download yourself
 
@@ -44,8 +44,8 @@ repository, built it from the tagged commit.
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS
-gh attestation verify xdp-engine_2.0.1-1.ubuntu24.04_amd64.deb --repo spike787/xdp-engine
-sudo apt install ./xdp-engine_2.0.1-1.ubuntu24.04_amd64.deb      # or: sudo dnf install ./xdp-engine-2.0.1-1.fc45.x86_64.rpm
+gh attestation verify xdp-engine_2.0.2-1.ubuntu24.04_amd64.deb --repo spike787/xdp-engine
+sudo apt install ./xdp-engine_2.0.2-1.ubuntu24.04_amd64.deb      # or: sudo dnf install ./xdp-engine-2.0.2-1.fc45.x86_64.rpm
 ```
 
 The package doesn't start anything. Installing it only:
@@ -140,10 +140,10 @@ packaging/build-deb.sh --deps && packaging/build-deb.sh     # Debian, Ubuntu: bu
 ```
 
 Each distribution gets its own build, linked against its own libraries.
-The deb version carries the distribution's name (`2.0.1-1~ubuntu24.04`;
-the file is named with a `.` there, `xdp-engine_2.0.1-1.ubuntu24.04_amd64.deb`,
+The deb version carries the distribution's name (`2.0.2-1~ubuntu24.04`;
+the file is named with a `.` there, `xdp-engine_2.0.2-1.ubuntu24.04_amd64.deb`,
 since GitHub doesn't keep `~` in file names);
-the RPM's carries the Fedora release (`2.0.1-1.fc45`). On Ubuntu 22.04 the
+the RPM's carries the Fedora release (`2.0.2-1.fc45`). On Ubuntu 22.04 the
 system libbpf is older than 1.0, so the build links in the pinned copy
 ([ADR-0018](adr/0018-portable-build.md)).
 

@@ -26,8 +26,8 @@ reaches the app, and is hard to turn against its own owner.
 
 Four programs, sharing only a database of decisions:
 
-- **bouncer-xdp** loads an XDP program into the network driver and pins
-  its maps. The program drops packets from blocked addresses (a
+- **bouncer-xdp** loads an XDP program on the interface (in the driver,
+  with native XDP) and pins its maps. The program drops packets from blocked addresses (a
   longest-prefix-match trie, so ranges cost the same as single
   addresses), counts packets, and watches for scans, sweeps and floods.
   It does the parsing only; everything else is in a second function.

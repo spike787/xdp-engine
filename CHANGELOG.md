@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.0.2 (2026-12-24)
 
 - **Switching blocking on blocks an attacker who carries on.** An alert
   made in detect mode starts the rule's cooldown (5 minutes for the web
