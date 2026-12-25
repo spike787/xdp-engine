@@ -132,6 +132,9 @@ $(O)/%.o: %.c
 
 # The tests' own files know where the repository is.
 $(O)/tests/%.o $(OA)/tests/%.o $(OT)/tests/%.o: EXTRA_DEFS := $(TEST_DEFS)
+# --version is compiled into the engine from VERSION, so a new VERSION
+# rebuilds it.
+$(O)/src/engine/main.o $(OA)/src/engine/main.o $(OT)/src/engine/main.o: VERSION
 
 $(LIBINJ): $(patsubst %.c,$(O)/%.o,$(LIBINJ_SRC)) | $(B)
 	ar rcs $@ $^

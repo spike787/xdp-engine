@@ -5,16 +5,18 @@
 Packages (Fedora / RHEL):
 
 ```bash
-sudo dnf install -y clang llvm libbpf-devel elfutils-libelf-devel \
-    sqlite-devel yaml-cpp-devel libcurl-devel openssl-devel gtest-devel re2-devel make gcc-c++
+sudo dnf install -y clang llvm libbpf-devel elfutils-libelf-devel zlib-devel \
+    sqlite-devel yaml-cpp-devel libcurl-devel openssl-devel json-devel cpp-httplib-devel \
+    gtest-devel re2-devel make gcc-c++
 ```
 
 Ubuntu / Debian:
 
 ```bash
 sudo apt update
-sudo apt install -y clang llvm libbpf-dev libelf-dev libsqlite3-dev \
-    libyaml-cpp-dev libcurl4-openssl-dev libssl-dev libgtest-dev libre2-dev make g++
+sudo apt install -y clang llvm libbpf-dev libelf-dev zlib1g-dev libsqlite3-dev \
+    libyaml-cpp-dev libcurl4-openssl-dev libssl-dev nlohmann-json3-dev libcpp-httplib-dev \
+    libgtest-dev libre2-dev make g++
 ```
 
 Then:
