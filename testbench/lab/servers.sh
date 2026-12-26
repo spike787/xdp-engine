@@ -171,11 +171,11 @@ CFG
     : >"$WORK/logins"
     chmod 600 "$WORK/logins"
     for u in xelab-asha xelab-ben xelab-chen; do
-        useradd -m -s /bin/bash "$u"
-        echo "$u" >>"$STATE/users"
         local pw
         pw=$(openssl rand -base64 15)
-        echo "$u:$pw" | chpasswd
+        # Not chpasswd: Fedora's couldn't open /etc/passwd from in here.
+        useradd -m -s /bin/bash -p "$(openssl passwd -6 "$pw")" "$u"
+        echo "$u" >>"$STATE/users"
         echo "$u:$pw" >>"$WORK/logins"
     done
     "$(PATH=$PATH:/usr/sbin command -v sshd)" -D -f "$WORK/sshd_config" >"$WORK/logs/sshd.log" 2>&1 &

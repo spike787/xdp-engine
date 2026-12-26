@@ -153,6 +153,10 @@ run_lab() {  # run_lab check|run ARGS...
     done
     if [[ ! -e $WORK/ready ]]; then
         tail -n 25 "$WORK/servers.log" "$WORK"/logs/*.log >&2 || true
+        if command -v ausearch >/dev/null; then
+            echo "==> SELinux denials in the last 10 minutes <=="
+            ausearch -m avc -ts recent 2>/dev/null | grep '^type=AVC' | tail -n 15 || true
+        fi >&2
         die "the servers did not start (logs above)"
     fi
     bash "$HERE/servers.sh" content || die "the apps could not be filled with content"
