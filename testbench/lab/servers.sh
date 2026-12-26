@@ -226,6 +226,11 @@ CFG
     } >"$WORK/nginx.conf"
     "$(PATH=$PATH:/usr/sbin command -v nginx)" -c "$WORK/nginx.conf" >"$WORK/logs/nginx.log" 2>&1 &
 
+    if [[ $LAB_PCAP == 1 ]]; then
+        tcpdump -i srv0 -s 128 -U -Z root -w "$WORK/logs/capture.pcap" 2>"$WORK/logs/tcpdump.log" &
+        wait_for 10 test -s "$WORK/logs/capture.pcap" || die "tcpdump did not start: $(cat "$WORK/logs/tcpdump.log")"
+    fi
+
     export XDP_ENGINE_SOCKET=$WORK/run/control.sock
     LOCAL_API_TOKEN=$(openssl rand -hex 16)
     export LOCAL_API_TOKEN

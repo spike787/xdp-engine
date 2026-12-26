@@ -6,6 +6,7 @@
   WordPress, Gitea and Juice Shop used by real browsers and clients on a
   private network, and a report of how many ordinary visitors were
   alerted on. What you try by hand from a lab shell is scored too.
+  `--pcap` adds one row per connection, in the generator's 41 columns.
 
 ## 2.0.3 (2026-12-26)
 

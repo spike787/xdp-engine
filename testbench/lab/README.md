@@ -32,12 +32,31 @@ writes a folder in your home:
 | `access.log`, `auth.log`, `engine.db`, `engine.log` | what the engine read and decided |
 
 Options: `--visits 2000`, `--parallel` (visits at once), `--enforce`,
-`--seed`, `--out DIR`. Ctrl-C ends a run early and scores it; `lab.sh
+`--pcap`, `--seed`, `--out DIR`. Ctrl-C ends a run early and scores it; `lab.sh
 stop` removes one whose terminal was closed.
 
 While it runs, http://192.0.2.10 (WordPress), http://192.0.2.20 (Gitea)
 and http://192.0.2.30 (Juice Shop) open in your own browser; your
 requests are labeled `you`.
+
+## One row per connection
+
+`run --pcap` also captures the packets' headers and writes
+`connections.csv`: the same 41 columns as the generator's dataset
+([Columns](../dataset/README.md#columns)). For a run started without it,
+capture from another terminal and convert when the run has ended:
+
+```bash
+sudo ip netns exec xl-srv tcpdump -i srv0 -s 128 -U -Z root -w ~/lab.pcap
+sudo ./testbench/lab/lab.sh connections ~/xdp-engine-lab-DATE-TIME ~/lab.pcap
+```
+
+A browser sends several requests on one connection; the web columns are
+the first one's (`dataset.csv` has them all). `label` is `benign` or
+`by_hand`, with the shell's label in `incident_id`. The DNS columns are
+empty: the lab has no DNS server. Large replies are captured before they
+are split into packets, so `packets_in` is lower and `avg_packet_size`
+higher than on a wire; bytes are close.
 
 ## Trying something by hand
 

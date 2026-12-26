@@ -180,6 +180,7 @@ def main():
     ap.add_argument("--parallel", type=int, default=max(4, (os.cpu_count() or 4)))
     ap.add_argument("--seed", type=int)
     ap.add_argument("--enforce", action="store_true")
+    ap.add_argument("--pcap", action="store_true")
     ap.add_argument("--out")
     a = ap.parse_args()
     seed = a.seed if a.seed is not None else secrets.randbits(64)
@@ -234,6 +235,8 @@ def main():
         json.dump(info, open(os.path.join(out, "run.json"), "w"), indent=1)
         for f in ("auth.log", "access.log", "requests.jsonl", "engine.log"):
             shutil.copy(os.path.join(a.work, "logs", f), out)
+        if a.pcap:
+            shutil.copy(os.path.join(a.work, "logs", "capture.pcap"), out)
         src = sqlite3.connect(f"file:{a.work}/db/engine.db?mode=ro", uri=True)
         dst = sqlite3.connect(os.path.join(out, "engine.db"))
         src.backup(dst)
@@ -242,6 +245,9 @@ def main():
         lab.truth.close()
         subprocess.run(["chown", "-R", f"{lab.uid}:{lab.gid}", out])
     subprocess.run([sys.executable, os.path.join(HERE, "score.py"), out])
+    if a.pcap:
+        subprocess.run([sys.executable, os.path.join(HERE, "connections.py"), out])
+        subprocess.run(["chown", "-R", f"{lab.uid}:{lab.gid}", out])
     if a.what == "check":
         print("lab: everything works" if not bad else f"lab: {bad} kind(s) of visit failed", flush=True)
     sys.exit(1 if bad else 0)

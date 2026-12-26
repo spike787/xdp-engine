@@ -8,9 +8,10 @@
 #
 #   sudo ./testbench/lab/lab.sh setup             install what it needs (Fedora), once
 #   sudo ./testbench/lab/lab.sh check             start it, try every kind of visit, stop
-#   sudo ./testbench/lab/lab.sh run [--hours 4] [--visits 2000] [--seed N] [--enforce] [--out DIR]
+#   sudo ./testbench/lab/lab.sh run [--hours 4] [--visits 2000] [--seed N] [--enforce] [--pcap] [--out DIR]
 #   sudo ./testbench/lab/lab.sh shell LABEL       during a run: a shell with an address of its
 #                                                 own; LABEL, address and times go in the notes
+#   sudo ./testbench/lab/lab.sh connections DIR [CAPTURE]   one row per connection, 41 columns
 #   sudo ./testbench/lab/lab.sh score DIR         score a run again
 #   sudo ./testbench/lab/lab.sh stop              remove a run whose terminal was closed
 #
@@ -47,7 +48,7 @@ fetch() {  # fetch NAME SHA256 URL
 setup() {
     if command -v dnf >/dev/null; then
         # A third-party repository that is down shouldn't stop the setup.
-        dnf install -y --setopt=skip_if_unavailable=True nginx openssh-server openssh-clients sshpass \
+        dnf install -y --setopt=skip_if_unavailable=True nginx openssh-server openssh-clients sshpass tcpdump \
             wget2-wget git openssl iproute iproute-tc podman chromium \
             python3 python3-pip ||
             die "dnf failed (above)"
@@ -138,6 +139,9 @@ run_lab() {  # run_lab check|run ARGS...
     export LAB_ENFORCE=0
     local a
     for a in "$@"; do [[ $a == --enforce ]] && LAB_ENFORCE=1; done
+    export LAB_PCAP=0
+    for a in "$@"; do [[ $a == --pcap ]] && LAB_PCAP=1; done
+    if [[ $LAB_PCAP == 1 ]]; then command -v tcpdump >/dev/null || die "--pcap needs tcpdump"; fi
 
     say "starting the servers and the engine"
     bash "$HERE/servers.sh" network
@@ -188,6 +192,11 @@ case "${1:-}" in
     run) shift; run_lab run "$@" ;;
     score) python3 "$HERE/score.py" "${2:?score needs the run folder}" ;;
     shell) hand_shell "${2:?shell needs a label, e.g. try-1}" ;;
+    connections)
+        shift
+        python3 "$HERE/connections.py" "${@:?connections needs the run folder}"
+        [[ $OWNER == root ]] || chown "$OWNER:" "$1/connections.csv"
+        ;;
     stop)
         # A run that is still going removes itself when told to end.
         if [[ -r $STATE/main ]] && main=$(cat "$STATE/main") && grep -qs lab.sh "/proc/$main/cmdline"; then
@@ -198,5 +207,5 @@ case "${1:-}" in
         stop
         say "removed"
         ;;
-    *) die "usage: sudo $0 setup | check | run [options] | shell LABEL | score DIR | stop" ;;
+    *) die "usage: sudo $0 setup | check | run [options] | shell LABEL | score DIR | connections DIR [CAPTURE] | stop" ;;
 esac

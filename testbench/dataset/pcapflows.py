@@ -111,7 +111,7 @@ def iter_packets(path):
                     yield ts, data[16:]
 
 
-def build_flows(pcap_paths, on_flow):
+def build_flows(pcap_paths, on_flow, packets=iter_packets):
     """Stream flows to on_flow(flow) as they finish. Returns stats."""
     table = {}
     stats = {"packets": 0, "ipv4": 0, "flows": 0, "icmp_errors_attached": 0}
@@ -125,7 +125,7 @@ def build_flows(pcap_paths, on_flow):
 
     last_sweep = 0.0
     for path in pcap_paths:
-        for ts, ip in iter_packets(path):
+        for ts, ip in packets(path):
             stats["packets"] += 1
             if len(ip) < 20 or (ip[0] >> 4) != 4:
                 continue
