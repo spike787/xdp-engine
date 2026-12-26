@@ -157,6 +157,8 @@ jobs:
         shellcheck -S warning deploy/xdp-engine packaging/debian/postinst packaging/debian/prerm packaging/debian/postrm
     - name: get.sh picks the right package
       run: tests/get_test.sh
+    - name: The lab's scoring
+      run: python3 testbench/lab/test_score.py
     - name: ruff
       run: ruff check --isolated --select E9,F testbench tests
     - name: dashboard script
