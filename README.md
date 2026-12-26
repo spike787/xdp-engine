@@ -36,8 +36,9 @@ Nothing touches your real network: the demo builds a private virtual
 network, starts everything on it, and runs five attacks.
 
 ```bash
-sudo dnf install -y clang llvm libbpf-devel elfutils-libelf-devel sqlite-devel \
-    yaml-cpp-devel libcurl-devel openssl-devel gtest-devel re2-devel make gcc-c++
+sudo dnf install -y clang llvm libbpf-devel elfutils-libelf-devel zlib-devel sqlite-devel \
+    yaml-cpp-devel libcurl-devel openssl-devel json-devel cpp-httplib-devel gtest-devel \
+    re2-devel make gcc-c++
 git clone https://github.com/spike787/xdp-engine && cd xdp-engine
 make
 sudo make demo

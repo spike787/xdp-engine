@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **A source upgrade reports the new version.** `engine --version` is
+  compiled in from VERSION, and `make` didn't rebuild it when only
+  VERSION changed, so a laptop upgraded from 2.0.1 to 2.0.2 by `git pull`
+  still said 2.0.1. The packages were right, since they build from scratch.
+- **The build dependencies in the README and docs/development.md** now
+  include the JSON and HTTP libraries (and zlib), as CI and the packages
+  already did; a fresh machine following them stopped at
+  `nlohmann/json.hpp: No such file or directory`.
+
 ## 2.0.2 (2026-12-24)
 
 - **Switching blocking on blocks an attacker who carries on.** An alert
