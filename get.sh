@@ -7,7 +7,8 @@
 #
 #   curl -fsSL https://github.com/spike787/xdp-engine/releases/latest/download/get.sh | sudo bash
 #   ... | sudo bash -s -- --setup          then runs: xdp-engine setup
-#   ... | sudo bash -s -- --version 2.0.2  a given release
+#   ... | sudo bash -s -- --setup --yes    the same, without its questions
+#   ... | sudo bash -s -- --version 2.0.3  a given release
 #
 # It checks the download against the release's SHA256SUMS, and, when the
 # GitHub CLI is installed and signed in, against the signed record of the
@@ -43,13 +44,31 @@ expected_sum() {
     awk -v n="$1" '{f = $2; sub(/^\*/, "", f); g = f; gsub(/~/, ".", g); if (f == n || g == n) { print $1; exit }}' "$2"
 }
 
+# Runs setup so that its questions are answered by a person. Under
+# "curl | bash" stdin is this script, so they are asked on the terminal;
+# with no terminal either, setup is left for later unless --yes ($1 = 1).
+start_setup() {
+    if [[ $1 == 1 ]]; then
+        xdp-engine setup --yes
+    elif [[ -t 0 ]]; then
+        xdp-engine setup
+    elif (: </dev/tty) 2>/dev/null; then
+        xdp-engine setup </dev/tty
+    else
+        say ""
+        say "Installed, but not set up: there is no terminal to ask on."
+        say "Next: sudo xdp-engine setup   (or use --setup --yes to accept its plan unasked)"
+    fi
+}
+
 main() {
-    local version="" run_setup=0
+    local version="" run_setup=0 yes=0
     while (($#)); do
         case $1 in
             --version) version=${2:?--version needs a version}; shift ;;
             --setup) run_setup=1 ;;
-            *) die "unknown option $1 (--version X.Y.Z, --setup)" ;;
+            --yes) yes=1 ;;
+            *) die "unknown option $1 (--version X.Y.Z, --setup [--yes])" ;;
         esac
         shift
     done
@@ -99,7 +118,7 @@ main() {
         fedora) dnf install -y "$file" ;;
     esac
     if [[ $run_setup == 1 ]]; then
-        xdp-engine setup
+        start_setup "$yes"
     else
         say ""
         say "Installed. Next: sudo xdp-engine setup"

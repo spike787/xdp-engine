@@ -1,7 +1,12 @@
 # Changelog
 
-## Unreleased
+## 2.0.3 (2026-12-26)
 
+- **`get.sh --setup` asks before changing anything.** Piped into bash,
+  setup had no terminal on its input and took yes for every question,
+  the change to nginx included. It now asks on the terminal. Without one
+  it only installs; scripts that relied on the old behaviour need
+  `--setup --yes`.
 - **A source upgrade reports the new version.** `engine --version` is
   compiled in from VERSION, and `make` didn't rebuild it when only
   VERSION changed, so a laptop upgraded from 2.0.1 to 2.0.2 by `git pull`

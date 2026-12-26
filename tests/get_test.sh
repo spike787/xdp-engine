@@ -59,4 +59,47 @@ sum_is xdp-engine_2.0.1-1.ubuntu24.04_amd64.deb bbbb
 sum_is xdp-engine-2.0.0-1.fc45.x86_64.rpm cccc
 sum_is xdp-engine_2.0.0-1.debian12_amd64.deb ""
 
+# --setup asks on the terminal, though stdin is the script (curl | bash).
+work=$(mktemp -d)
+trap 'rm -rf "$sums" "$work"' EXIT
+mkdir "$work/bin"
+cat >"$work/bin/xdp-engine" <<'EOF'
+#!/bin/bash
+echo "ran: $*"
+if [[ -t 0 ]]; then read -r reply; echo "answer: $reply"; else echo "not asked"; fi
+EOF
+chmod +x "$work/bin/xdp-engine"
+{ cat get.sh; echo 'start_setup "${1:-0}"'; } >"$work/piped.sh"
+setup_is() {
+    if [[ $2 == *"$3"* && $2 != *"$4"* ]]; then echo "PASS: $1"; else
+        echo "FAIL: $1: got '$2'"
+        failures=$((failures + 1))
+    fi
+}
+export PATH="$work/bin:$PATH" WORK=$work
+got=$(python3 - <<'EOF'
+import os, pty, sys
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp("bash", ["bash", "-c", 'cat "$WORK/piped.sh" | bash'])
+os.write(fd, b"n\n")
+out = b""
+while True:
+    try:
+        d = os.read(fd, 1024)
+    except OSError:
+        break
+    if not d:
+        break
+    out += d
+os.waitpid(pid, 0)
+sys.stdout.write(out.decode())
+EOF
+)
+setup_is "setup asks on the terminal when piped" "$got" "answer: n" "not asked"
+got=$(setsid -w bash <"$work/piped.sh" 2>&1)
+setup_is "setup doesn't run with no terminal" "$got" "not set up" "ran:"
+got=$(setsid -w bash -s -- 1 <"$work/piped.sh" 2>&1)
+setup_is "--yes runs setup unasked" "$got" "ran: setup --yes" "not set up"
+
 ((failures == 0)) && echo "all get.sh checks passed" || exit 1
