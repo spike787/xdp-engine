@@ -19,6 +19,8 @@ last results: [docs/testbench.md](../docs/testbench.md).
   `sudo ./testbench/run_demo.sh stop`.
 - **A labeled dataset** of real connections made on this machine:
   [dataset/README.md](dataset/README.md).
+- **False alarms on real software** (nginx, OpenSSH, WordPress, Gitea and
+  Juice Shop, used by real browsers): [lab/README.md](lab/README.md).
 
 To see the whole stack block attacks on a private virtual network, with
 the dashboard: `sudo make demo`.

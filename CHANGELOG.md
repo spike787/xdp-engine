@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **A lab for false alarms** (`testbench/lab/`): real nginx, OpenSSH,
+  WordPress, Gitea and Juice Shop used by real browsers and clients on a
+  private network, and a report of how many ordinary visitors were
+  alerted on. What you try by hand from a lab shell is scored too.
+
 ## 2.0.3 (2026-12-26)
 
 - **`get.sh --setup` asks before changing anything.** Piped into bash,
