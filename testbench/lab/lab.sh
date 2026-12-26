@@ -144,6 +144,7 @@ run_lab() {  # run_lab check|run ARGS...
     bash "$HERE/servers.sh" apps
     ip netns exec xl-srv bash "$HERE/servers.sh" inside >"$WORK/servers.log" 2>&1 &
     echo $! >>"$STATE/pids"
+    disown  # no "Killed" line when it is removed
     local i
     for i in $(seq 240); do
         [[ -e $WORK/ready ]] && break

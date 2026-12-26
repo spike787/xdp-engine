@@ -397,7 +397,8 @@ fi
 # A webshell written into the web root, then requested: the file is
 # reported and the address that asked for it blocked.
 printf '<?php @eval($_POST["p"]); ?>\n' >"$WORK/www/upd.php"
-if wait_for 10 test "$(rule_alerts HOST_WEBSHELL_FILE)" -ge 1; then
+webshell_reported() { [[ $(rule_alerts HOST_WEBSHELL_FILE) -ge 1 ]]; }  # counted again at each try
+if wait_for 10 webshell_reported; then
     pass "a webshell dropped in the web root is reported (HOST_WEBSHELL_FILE)"
 else
     fail "no HOST_WEBSHELL_FILE"
