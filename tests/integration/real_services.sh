@@ -397,7 +397,8 @@ fi
 # A webshell written into the web root, then requested: the file is
 # reported and the address that asked for it blocked.
 printf '<?php @eval($_POST["p"]); ?>\n' >"$WORK/www/upd.php"
-if wait_for 10 test "$(rule_alerts HOST_WEBSHELL_FILE)" -ge 1; then
+webshell_reported() { [[ $(rule_alerts HOST_WEBSHELL_FILE) -ge 1 ]]; }  # counted again at each try
+if wait_for 10 webshell_reported; then
     pass "a webshell dropped in the web root is reported (HOST_WEBSHELL_FILE)"
 else
     fail "no HOST_WEBSHELL_FILE"
@@ -564,7 +565,8 @@ os.execv(\"/proc/self/fd/%d\" % fd, [\"kworker\", \"30\"])
     fi
     if command -v sudo >/dev/null; then
         (sleep 3; echo wrong) | runuser -u www-data -- sudo -S -p '' true >/dev/null 2>&1 || true
-        if wait_for 10 test "$(rule_alerts HOST_WEB_ROOT)" -ge 1; then
+        web_root_reported() { [[ $(rule_alerts HOST_WEB_ROOT) -ge 1 ]]; }
+        if wait_for 10 web_root_reported; then
             pass "the web account running sudo is reported (HOST_WEB_ROOT)"
         else
             fail "no HOST_WEB_ROOT"
