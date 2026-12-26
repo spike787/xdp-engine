@@ -565,7 +565,8 @@ os.execv(\"/proc/self/fd/%d\" % fd, [\"kworker\", \"30\"])
     fi
     if command -v sudo >/dev/null; then
         (sleep 3; echo wrong) | runuser -u www-data -- sudo -S -p '' true >/dev/null 2>&1 || true
-        if wait_for 10 test "$(rule_alerts HOST_WEB_ROOT)" -ge 1; then
+        web_root_reported() { [[ $(rule_alerts HOST_WEB_ROOT) -ge 1 ]]; }
+        if wait_for 10 web_root_reported; then
             pass "the web account running sudo is reported (HOST_WEB_ROOT)"
         else
             fail "no HOST_WEB_ROOT"
