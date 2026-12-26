@@ -103,6 +103,18 @@
       ip: 203.0.113.76
       repeat: 5
       line: '203.0.113.76 - - [{nginx}] "GET /author/alice/page/{i}/ HTTP/1.1" 200 9000 "-" "Mozilla/5.0"'
+    - name: the same author, again and again
+      ip: 203.0.113.175
+      repeat: 8
+      line: '203.0.113.175 - - [{nginx}] "GET /?author=1&paged={i} HTTP/1.1" 301 0 "-" "Mozilla/5.0"'
+    - name: a crawler on a site whose author pages are ?author=N
+      ip: 203.0.113.176
+      repeat: 8
+      line: '203.0.113.176 - - [{nginx}] "GET /?author={i} HTTP/1.1" 200 9000 "-" "Mozilla/5.0 (compatible; Googlebot/2.1)"'
+    - name: an editor filtering posts by author
+      ip: 203.0.113.177
+      repeat: 8
+      line: '203.0.113.177 - - [{nginx}] "GET /wp-admin/edit.php?post_type=post&author={i} HTTP/1.1" 200 9000 "-" "Mozilla/5.0"'
     - name: a query that merely contains author
       ip: 203.0.113.77
       repeat: 5

@@ -91,6 +91,27 @@ TEST(WebData, RestrictedFilesAtSegmentBoundaries) {
     EXPECT_EQ(data().restricted_file("/.well-known/acme-challenge/x", dot), "");
     EXPECT_EQ(data().restricted_file("/my.envelope", dot), "");
     EXPECT_EQ(data().restricted_file("/", dot), "");
+    // Nothing secret in these: only counted when answered 4xx.
+    EXPECT_EQ(data().restricted_file("/.gitignore", dot), ".gitignore");
+    EXPECT_FALSE(dot);
+    EXPECT_EQ(data().restricted_file("/x/.gitmodules", dot), ".gitmodules");
+    EXPECT_FALSE(dot);
+}
+
+// A code site shows every file of a repository under its own address.
+TEST(WebData, FilesShownByCodeSitesAreNotTheServers) {
+    bool dot = false;
+    for (const char* p : {"/asha/app/src/branch/main/.env.example", "/asha/app/raw/commit/5630772e/.npmrc",
+                          "/asha/app/blame/tag/v1/deploy/.htaccess", "/asha/app/_edit/main/.env",
+                          "/group/sub/app/-/blob/main/.docker/config.json", "/group/app/-/raw/main/.env"}) {
+        EXPECT_EQ(data().restricted_file(p, dot), "") << p;
+    }
+    for (const char* p : {"/src/branch/main/.env", "/.env", "/asha/app/.git/config", "/asha/app/src/.env",
+                          "/app/-/.env", "/-/blob/main/.env", "/asha/app.git/.env", "/src/branch/.git/config"}) {
+        dot = false;
+        EXPECT_NE(data().restricted_file(p, dot), "") << p;
+        EXPECT_TRUE(dot) << p;
+    }
 }
 
 TEST(WebData, ExploitPaths) {

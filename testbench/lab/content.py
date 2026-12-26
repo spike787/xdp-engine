@@ -78,6 +78,11 @@ def wp_login(user, password):
 cookie = wp_login("editor", admin)
 nonce = call(wp, 80, "/wp-admin/admin-ajax.php?action=rest-nonce", WP_HOST, headers={"Cookie": cookie}).strip()
 auth = {"Cookie": cookie, "X-WP-Nonce": nonce}
+authors = [1]
+for p in people:
+    made = call(wp, 80, "/index.php?rest_route=/wp/v2/users", WP_HOST, headers=auth,
+                body={"username": p["name"], "password": p["password"], "email": f"{p['name']}@example.org", "roles": ["author"]})
+    authors.append(json.loads(made)["id"])
 docs = sorted(glob.glob(os.path.join(repo, "docs", "*.md")))
 posts = 0
 for path in docs:
@@ -85,11 +90,9 @@ for path in docs:
     for part in re.split(r"^## ", text, flags=re.M)[1:4]:
         title, _, body = part.partition("\n")
         call(wp, 80, "/index.php?rest_route=/wp/v2/posts", WP_HOST, headers=auth,
-             body={"title": title.strip(), "content": f"<pre>{body[:6000].replace('<', '&lt;')}</pre>", "status": "publish"})
+             body={"title": title.strip(), "content": f"<pre>{body[:6000].replace('<', '&lt;')}</pre>", "status": "publish",
+                   "author": authors[posts % len(authors)]})
         posts += 1
-for p in people:
-    call(wp, 80, "/index.php?rest_route=/wp/v2/users", WP_HOST, headers=auth,
-         body={"username": p["name"], "password": p["password"], "email": f"{p['name']}@example.org", "roles": ["author"]})
 
 # --- Gitea: the first account to register is the admin
 git = opener()

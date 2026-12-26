@@ -137,8 +137,8 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
                 }
                 if (node["distinct"]) {
                     r.distinct = node["distinct"].as<std::string>();
-                    if (r.distinct != "src_ip" && r.distinct != "user" && r.distinct != "target") {
-                        err("distinct must be src_ip, user or target");
+                    if (r.distinct != "src_ip" && r.distinct != "user" && r.distinct != "target" && r.distinct != "query") {
+                        err("distinct must be src_ip, user, target or query");
                     }
                     if (r.distinct == r.group_by) err("distinct and group_by can't be the same field");
                 }
@@ -173,6 +173,9 @@ RuleEngine::RuleEngine(const std::string& yaml_path, std::size_t max_tracked_per
                         r.query_regex = text;
                         r.query_re = re;
                     }
+                }
+                if (r.distinct == "query" && (!r.query_re || r.query_re->NumberOfCapturingGroups() < 1)) {
+                    err("distinct: query needs a query pattern with a ( ) group around the part to count");
                 }
                 if (node["unless"]) {
                     const auto list = node["unless"].IsSequence() ? node["unless"].as<std::vector<std::string>>()
@@ -654,7 +657,13 @@ std::vector<Alert> RuleEngine::process(const Event& in) {
                     it = key_map.emplace(key, std::unordered_map<std::string, int64_t>{}).first;
                 }
                 auto& seen = it->second;
-                int64_t& last = seen[field_of(e, rule.distinct)];
+                std::string value;
+                if (rule.distinct == "query") {
+                    RE2::PartialMatch(e.query, *rule.query_re, &value);
+                } else {
+                    value = field_of(e, rule.distinct);
+                }
+                int64_t& last = seen[value];
                 last = std::max(last, t);
                 for (auto v = seen.begin(); v != seen.end();) {
                     v = (t - v->second > win) ? seen.erase(v) : std::next(v);

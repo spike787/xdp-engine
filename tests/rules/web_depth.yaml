@@ -151,6 +151,12 @@
     - name: a blog post about .env files
       ip: 203.0.113.9
       line: '203.0.113.9 - - [{nginx}] "GET /blog/.env-tips HTTP/1.1" 200 512 "-" "Mozilla/5.0"'
+    - name: reading a repository on Gitea
+      ip: 203.0.113.9
+      lines:
+        - '203.0.113.9 - - [{nginx}] "GET /asha/app/src/branch/main/.gitignore HTTP/1.1" 200 9000 "-" "Mozilla/5.0"'
+        - '203.0.113.9 - - [{nginx}] "GET /asha/app/src/branch/main/.gitmodules HTTP/1.1" 200 9000 "-" "Mozilla/5.0"'
+        - '203.0.113.9 - - [{nginx}] "GET /asha/app/src/branch/main/.env.example HTTP/1.1" 200 9000 "-" "Mozilla/5.0"'
     - name: one config file a single-page app loads
       ip: 203.0.113.9
       line: '203.0.113.9 - - [{nginx}] "GET /config.json HTTP/1.1" 200 512 "-" "Mozilla/5.0"'

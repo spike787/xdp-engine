@@ -136,6 +136,24 @@ struct WebData {
         return d;
     }
 
+    // Files that say what to leave out or where parts come from.
+    static bool no_secret(const std::string& name) {
+        static const std::unordered_set<std::string> names = {
+            ".gitignore", ".gitattributes", ".gitmodules", ".gitkeep", ".hgignore",
+            ".dockerignore", ".eslintignore", ".aiignore", ".cursorignore"};
+        return names.count(name) > 0;
+    }
+
+    // Whether what follows this start of a path is a file name shown by a
+    // code site, not a file of the web server: Gitea and Forgejo's
+    // /owner/repo/src/branch/main/, GitLab's /group/repo/-/blob/main/.
+    static bool in_code_page(std::string_view start) {
+        static const RE2 page(
+            "^/[^/]+/[^/]+/(?:(?:src|raw|media|blame|commits|render|rss)/(?:branch|commit|tag)|_(?:edit|new|delete|upload))/[^/]+/"
+            "|^/[^/]+/.*/-/(?:blob|raw|tree|blame|commits|edit)/[^/]+/");
+        return RE2::PartialMatch(re2::StringPiece(start.data(), start.size()), page);
+    }
+
     // The restricted file a decoded, resolved, lowercase path asks for, or
     // "". `dot`: it is a dotfile or dot-folder (.git/, .env).
     std::string restricted_file(const std::string& path, bool& dot) const {
@@ -157,6 +175,10 @@ struct WebData {
                         continue;
                     }
                     dot = table == &restricted_dot;
+                    if (in_code_page(std::string_view(path).substr(0, i + 1))) continue;
+                    // No secret in these, and real pages and downloads have
+                    // them in their address: like the files without a dot.
+                    if (dot && no_secret(e)) dot = false;
                     return e;
                 }
             }
