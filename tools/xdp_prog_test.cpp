@@ -991,10 +991,17 @@ int main(int argc, char** argv) {
               "scanners past the per-second budget: events capped per reason, the rest counted (" +
                   std::to_string(suppressed) + ")");
         // another reason still gets through in the same second
-        Pkt6Opts u; u.src = "2001:db8:b::1"; u.proto = 17; u.dport = 53;
-        for (int i = 0; i < 400; i++) run(prog_fd, make_pkt6(u));
-        drain();
-        check(sink.by_reason[REASON_UDPFLOOD] == 1, "a UDP flood event still gets through while scans are capped");
+        // (tried again from a new source: a virtual machine that stalls
+        // for a second splits the 400 packets over two windows)
+        std::uint64_t floods = 0;
+        for (int attempt = 0; attempt < 3 && floods == 0; attempt++) {
+            const std::string src = "2001:db8:b" + std::to_string(attempt) + "::1";
+            Pkt6Opts u; u.src = src.c_str(); u.proto = 17; u.dport = 53;
+            for (int i = 0; i < 400; i++) run(prog_fd, make_pkt6(u));
+            drain();
+            floods = sink.by_reason[REASON_UDPFLOOD];
+        }
+        check(floods == 1, "a UDP flood event still gets through while scans are capped (" + std::to_string(floods) + ")");
     }
 
     // --- port blocks and slow-downs (scoped_ips) ---

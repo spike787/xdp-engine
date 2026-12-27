@@ -278,7 +278,7 @@ and fire at `threshold`. Options:
 |---|---|
 | `group_by: src_ip\|user\|target\|src_ip+user\|src_ip+domain\|global` | what the count is kept per (default: source address; `domain` is a DNS name's registered domain) |
 | `ignore_domains: [list]` | skip events whose target is one of these names or under one |
-| `distinct: src_ip\|user\|target` | count different values instead of events |
+| `distinct: src_ip\|user\|target\|query` | count different values instead of events; `query` is what the first `( )` group of the rule's `query:` pattern matched (`'author=([0-9]+)'`: different numbers) |
 | `sum: score` | add up the events' scores instead (anomaly scoring) |
 | `skip_static: true` | ignore requests for images, scripts, styles, fonts and media |
 | `ratio_of: http_request` + `min_ratio: 0.5` | fire only if the matching events are at least this share of all `ratio_of` events from the same key in the window |
@@ -407,9 +407,10 @@ request body, which no access log has. Detection runs on all of that
   from the Core Rule Set's list (`.env`, `.git/config`, `wp-config.php~`,
   `.aws/credentials`, `id_rsa`, ...), matched at a path segment so
   `/blog/env-tips` isn't. Dot-files are clear; other names (`config.xml`,
-  `web.config`) count only when the answer was 4xx/5xx, so a crawler
+  `web.config`) and dot-files without secrets (`.gitignore`) count only when the answer was 4xx/5xx, so a crawler
   fetching a page that exists isn't blocked. `/.well-known/` is never
-  flagged. Rule `HTTP_SENSITIVE_FILE`.
+  flagged, nor are a repository's files shown by Gitea, Forgejo or GitLab
+  (`/owner/repo/src/branch/main/.env.example`). Rule `HTTP_SENSITIVE_FILE`.
 - `http_exploit`: a path from a known exploit for a CVE (581 paths, from
   CISA's Known Exploited Vulnerabilities list matched to nuclei's
   templates), with the exploit's query where the path alone is too common.

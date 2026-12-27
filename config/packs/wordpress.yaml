@@ -37,11 +37,16 @@ rules:
     mitre: T1110
     action: block
     block_seconds: 3600
-  # ?author=1, ?author=2, ... redirects to each user's page, naming them.
+  # ?author=1, ?author=2, ... redirects to each user's page, naming them
+  # (404: no such user). Different numbers count, not the same one again.
+  # A site without pretty permalinks answers 200 and links to these pages
+  # itself, so its readers and search engines follow them: not counted.
   - name: WP_AUTHOR_SCAN
     type: threshold
     match_type: http_request
-    query: '(^|&)author=[0-9]'
+    query: '(?:^|&)author=([0-9]+)'
+    distinct: query
+    status: [301, 302, 404]
     threshold: 3
     window_seconds: 600
     cooldown_seconds: 600

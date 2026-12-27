@@ -7,6 +7,16 @@
   private network, and a report of how many ordinary visitors were
   alerted on. What you try by hand from a lab shell is scored too.
   `--pcap` adds one row per connection, in the generator's 41 columns.
+- **Fewer false alarms**, found by a 4-hour run of the lab in which 78 of
+  1,367 ordinary addresses would have been blocked:
+  - Reading `.gitignore` or `.gitmodules` on Gitea counted as looking for
+    secrets, and blocked crawlers. Files shown by Gitea, Forgejo and
+    GitLab don't count any more, and dot-files without secrets count only
+    when they aren't there.
+  - `WP_AUTHOR_SCAN` (wordpress pack) counted the same `?author=1` three
+    times over, and the links of sites without pretty permalinks. It now
+    counts different numbers, answered with a redirect or 404.
+  - New rule option `distinct: query`.
 
 ## 2.0.3 (2026-12-26)
 

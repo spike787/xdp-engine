@@ -99,7 +99,8 @@ struct RuleDef {
     //              (the provider, with the provider database on;
     //              list_manager.h) or global (one window for all)
     //   distinct   count different values of src_ip / user / target in the
-    //              window instead of events
+    //              window instead of events; "query" is what the first
+    //              ( ) group of the rule's own query pattern matched
     //   detail_contains / status   only events whose detail contains the
     //              text / whose HTTP status is in the list
     //   cooldown   after an alert, none for the same key for this long

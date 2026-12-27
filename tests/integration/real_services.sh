@@ -466,7 +466,8 @@ else
 fi
 if grep -qs '"/bot42:e2e-token/sendMessage"' "$WORK/telegram.jsonl"; then pass "to the bot's sendMessage"; else fail "Telegram path: $(head -c 200 "$WORK/telegram.jsonl")"; fi
 if grep -a "e2e-token" "$WORK/engine.log" >/dev/null; then fail "the bot token is in the engine log"; else pass "the bot token stays out of the engine log"; fi
-metrics_has() { curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$API_PORT/metrics" | grep -q "^$1"; }
+# Not curl | grep -q: grep stops at the match, and curl then fails to write.
+metrics_has() { grep -q "^$1" <<<"$(curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$API_PORT/metrics")"; }
 if wait_for 15 metrics_has 'xdp_engine_telegram_sent_total [1-9]'; then
     pass "/metrics counts the Telegram messages"
 else
