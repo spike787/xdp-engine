@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 390" width="860" height="390" role="img" font-family="system-ui, -apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
+<title>Packets one core can drop</title>
+<desc>1 address blocked: xdp-engine 2.76 million a second, iptables 2.81 million a second, nftables 0.69 million a second; 10,000 addresses blocked: xdp-engine 2.7 million a second, iptables 0.03 million a second, nftables 0.61 million a second</desc>
+<text x="24" y="32" font-size="19" fill="#efefef" text-anchor="start" font-weight="600">Packets one core can drop</text>
+<text x="24" y="55" font-size="14" fill="#9da7b3" text-anchor="start" font-weight="400">Millions a second, higher is better. iptables checks its rules one by one.</text>
+<line x1="64" y1="306" x2="836" y2="306" stroke="#30363d" stroke-width="1"/>
+<text x="52" y="310" font-size="13" fill="#9da7b3" text-anchor="end" font-weight="400">0</text>
+<line x1="64" y1="236" x2="836" y2="236" stroke="#30363d" stroke-width="1"/>
+<text x="52" y="240" font-size="13" fill="#9da7b3" text-anchor="end" font-weight="400">1 M</text>
+<line x1="64" y1="166" x2="836" y2="166" stroke="#30363d" stroke-width="1"/>
+<text x="52" y="170" font-size="13" fill="#9da7b3" text-anchor="end" font-weight="400">2 M</text>
+<line x1="64" y1="96" x2="836" y2="96" stroke="#30363d" stroke-width="1"/>
+<text x="52" y="100" font-size="13" fill="#9da7b3" text-anchor="end" font-weight="400">3 M</text>
+<path d="M141 306V116.8q0 -4 4 -4h16q4 0 4 4V306z" fill="#338ced"/>
+<text x="153" y="103.8" font-size="15" fill="#efefef" text-anchor="middle" font-weight="650" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">2.8 M</text>
+<text x="153" y="327" font-size="13" fill="#efefef" text-anchor="middle" font-weight="650">xdp-engine</text>
+<path d="M245 306V113.3q0 -4 4 -4h16q4 0 4 4V306z" fill="#6b7480"/>
+<text x="257" y="100.3" font-size="15" fill="#efefef" text-anchor="middle" font-weight="500" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">2.8 M</text>
+<text x="257" y="327" font-size="13" fill="#efefef" text-anchor="middle" font-weight="400">iptables</text>
+<path d="M349 306V261.7q0 -4 4 -4h16q4 0 4 4V306z" fill="#6b7480"/>
+<text x="361" y="248.7" font-size="15" fill="#efefef" text-anchor="middle" font-weight="500" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">0.7 M</text>
+<text x="361" y="327" font-size="13" fill="#efefef" text-anchor="middle" font-weight="400">nftables</text>
+<text x="257" y="352" font-size="14" fill="#9da7b3" text-anchor="middle" font-weight="400">1 address blocked</text>
+<path d="M527 306V121q0 -4 4 -4h16q4 0 4 4V306z" fill="#338ced"/>
+<text x="539" y="108" font-size="15" fill="#efefef" text-anchor="middle" font-weight="650" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">2.7 M</text>
+<text x="539" y="327" font-size="13" fill="#efefef" text-anchor="middle" font-weight="650">xdp-engine</text>
+<path d="M631 306V306q0 -2.1 2.1 -2.1h19.8q2.1 0 2.1 2.1V306z" fill="#6b7480"/>
+<text x="643" y="294.9" font-size="15" fill="#efefef" text-anchor="middle" font-weight="500" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">0.03 M</text>
+<text x="643" y="327" font-size="13" fill="#efefef" text-anchor="middle" font-weight="400">iptables</text>
+<path d="M735 306V267.3q0 -4 4 -4h16q4 0 4 4V306z" fill="#6b7480"/>
+<text x="747" y="254.3" font-size="15" fill="#efefef" text-anchor="middle" font-weight="500" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">0.6 M</text>
+<text x="747" y="327" font-size="13" fill="#efefef" text-anchor="middle" font-weight="400">nftables</text>
+<text x="643" y="352" font-size="14" fill="#9da7b3" text-anchor="middle" font-weight="400">10,000 addresses blocked</text>
+<text x="24" y="376" font-size="12" fill="#9da7b3" text-anchor="start" font-weight="400">Laptop (i7-13650HX), virtual link, not yet a physical card with native XDP.</text>
+</svg>

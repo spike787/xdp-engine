@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 430" width="860" height="430" role="img" font-family="system-ui, -apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
+<title>Time to block an SSH password guesser</title>
+<desc>Medians: xdp-engine 0.7 ms; reaction 3.9 ms; fail2ban-rs 153 ms; fail2ban 455 ms; CrowdSec (polling every 1 s) 536 ms; CrowdSec (default settings) 8.7 s</desc>
+<text x="24" y="32" font-size="19" fill="#efefef" text-anchor="start" font-weight="600">Time to block an SSH password guesser</text>
+<text x="24" y="55" font-size="14" fill="#9da7b3" text-anchor="start" font-weight="400">Median of 20 attacks on the same machine. Each step up is 10 times slower.</text>
+<line x1="84" y1="350" x2="836" y2="350" stroke="#30363d" stroke-width="1"/>
+<text x="72" y="355" font-size="13" fill="#9da7b3" text-anchor="end" font-weight="400">0.1 ms</text>
+<line x1="84" y1="300.8" x2="836" y2="300.8" stroke="#30363d" stroke-width="1"/>
+<text x="72" y="305.8" font-size="13" fill="#9da7b3" text-anchor="end" font-weight="400">1 ms</text>
+<line x1="84" y1="251.6" x2="836" y2="251.6" stroke="#30363d" stroke-width="1"/>
+<text x="72" y="256.6" font-size="13" fill="#9da7b3" text-anchor="end" font-weight="400">10 ms</text>
+<line x1="84" y1="202.4" x2="836" y2="202.4" stroke="#30363d" stroke-width="1"/>
+<text x="72" y="207.4" font-size="13" fill="#9da7b3" text-anchor="end" font-weight="400">100 ms</text>
+<line x1="84" y1="153.2" x2="836" y2="153.2" stroke="#30363d" stroke-width="1"/>
+<text x="72" y="158.2" font-size="13" fill="#9da7b3" text-anchor="end" font-weight="400">1 s</text>
+<line x1="84" y1="104" x2="836" y2="104" stroke="#30363d" stroke-width="1"/>
+<text x="72" y="109" font-size="13" fill="#9da7b3" text-anchor="end" font-weight="400">10 s</text>
+<line x1="146.667" y1="350" x2="146.667" y2="308.421" stroke="#338ced" stroke-width="3"/>
+<circle cx="146.667" cy="308.421" r="8" fill="#338ced"/>
+<text x="146.667" y="291.421" font-size="17" fill="#efefef" text-anchor="middle" font-weight="650" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">0.7 ms</text>
+<text x="146.667" y="375" font-size="14" fill="#efefef" text-anchor="middle" font-weight="650">xdp-engine</text>
+<line x1="272" y1="350" x2="272" y2="271.72" stroke="#6b7480" stroke-width="3"/>
+<circle cx="272" cy="271.72" r="8" fill="#6b7480"/>
+<text x="272" y="254.72" font-size="15" fill="#efefef" text-anchor="middle" font-weight="500" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">3.9 ms</text>
+<text x="272" y="375" font-size="14" fill="#efefef" text-anchor="middle" font-weight="400">reaction</text>
+<line x1="397.333" y1="350" x2="397.333" y2="193.313" stroke="#6b7480" stroke-width="3"/>
+<circle cx="397.333" cy="193.313" r="8" fill="#6b7480"/>
+<text x="397.333" y="176.313" font-size="15" fill="#efefef" text-anchor="middle" font-weight="500" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">153 ms</text>
+<text x="397.333" y="375" font-size="14" fill="#efefef" text-anchor="middle" font-weight="400">fail2ban-rs</text>
+<line x1="522.667" y1="350" x2="522.667" y2="170.026" stroke="#6b7480" stroke-width="3"/>
+<circle cx="522.667" cy="170.026" r="8" fill="#6b7480"/>
+<text x="522.667" y="153.026" font-size="15" fill="#efefef" text-anchor="middle" font-weight="500" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">455 ms</text>
+<text x="522.667" y="375" font-size="14" fill="#efefef" text-anchor="middle" font-weight="400">fail2ban</text>
+<line x1="648" y1="350" x2="648" y2="166.525" stroke="#6b7480" stroke-width="3"/>
+<circle cx="648" cy="166.525" r="8" fill="#6b7480"/>
+<text x="648" y="149.525" font-size="15" fill="#efefef" text-anchor="middle" font-weight="500" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">536 ms</text>
+<text x="648" y="375" font-size="14" fill="#efefef" text-anchor="middle" font-weight="400">CrowdSec</text>
+<text x="648" y="394" font-size="12" fill="#9da7b3" text-anchor="middle" font-weight="400">polling every 1 s</text>
+<line x1="773.333" y1="350" x2="773.333" y2="107.025" stroke="#6b7480" stroke-width="3"/>
+<circle cx="773.333" cy="107.025" r="8" fill="#6b7480"/>
+<text x="773.333" y="90.0248" font-size="15" fill="#efefef" text-anchor="middle" font-weight="500" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">8.7 s</text>
+<text x="773.333" y="375" font-size="14" fill="#efefef" text-anchor="middle" font-weight="400">CrowdSec</text>
+<text x="773.333" y="394" font-size="12" fill="#9da7b3" text-anchor="middle" font-weight="400">default settings</text>
+<text x="24" y="416" font-size="12" fill="#9da7b3" text-anchor="start" font-weight="400">Log scale. SSH attacks read from a log file; GitHub runner, December 2026.</text>
+</svg>

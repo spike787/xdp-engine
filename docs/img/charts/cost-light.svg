@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 390" width="860" height="390" role="img" font-family="system-ui, -apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
+<title>Cost of reading a 100,000-line SSH log</title>
+<desc>CPU time: xdp-engine 0.31 s, fail2ban-rs 0.34 s, reaction 0.82 s, fail2ban 14 s, CrowdSec 43 s. Peak memory: xdp-engine 49 MB, fail2ban-rs 16 MB, reaction 48 MB, fail2ban 111 MB, CrowdSec 3.9 GB</desc>
+<text x="24" y="32" font-size="19" fill="#191919" text-anchor="start" font-weight="600">Cost of reading a 100,000-line SSH log</text>
+<text x="24" y="55" font-size="14" fill="#5c6370" text-anchor="start" font-weight="400">Lower is better. All of each tool's processes together.</text>
+<text x="24" y="90" font-size="15" fill="#191919" text-anchor="start" font-weight="600">CPU time</text>
+<line x1="70" y1="326" x2="416" y2="326" stroke="#d9dde3" stroke-width="1"/>
+<text x="62" y="330" font-size="12" fill="#5c6370" text-anchor="end" font-weight="400">0 s</text>
+<line x1="70" y1="285.2" x2="416" y2="285.2" stroke="#d9dde3" stroke-width="1"/>
+<text x="62" y="289.2" font-size="12" fill="#5c6370" text-anchor="end" font-weight="400">10 s</text>
+<line x1="70" y1="244.4" x2="416" y2="244.4" stroke="#d9dde3" stroke-width="1"/>
+<text x="62" y="248.4" font-size="12" fill="#5c6370" text-anchor="end" font-weight="400">20 s</text>
+<line x1="70" y1="203.6" x2="416" y2="203.6" stroke="#d9dde3" stroke-width="1"/>
+<text x="62" y="207.6" font-size="12" fill="#5c6370" text-anchor="end" font-weight="400">30 s</text>
+<line x1="70" y1="162.8" x2="416" y2="162.8" stroke="#d9dde3" stroke-width="1"/>
+<text x="62" y="166.8" font-size="12" fill="#5c6370" text-anchor="end" font-weight="400">40 s</text>
+<line x1="70" y1="122" x2="416" y2="122" stroke="#d9dde3" stroke-width="1"/>
+<text x="62" y="126" font-size="12" fill="#5c6370" text-anchor="end" font-weight="400">50 s</text>
+<path d="M92.6 326V326q0 -1.5 1.5 -1.5h21q1.5 0 1.5 1.5V326z" fill="#257de0"/>
+<text x="104.6" y="315.5" font-size="14" fill="#191919" text-anchor="middle" font-weight="650" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">0.31 s</text>
+<text x="104.6" y="348" font-size="11" fill="#191919" text-anchor="middle" font-weight="650">xdp-engine</text>
+<path d="M161.8 326V326q0 -1.5 1.5 -1.5h21q1.5 0 1.5 1.5V326z" fill="#a4abb6"/>
+<text x="173.8" y="315.5" font-size="14" fill="#191919" text-anchor="middle" font-weight="500" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">0.34 s</text>
+<text x="173.8" y="348" font-size="11" fill="#191919" text-anchor="middle" font-weight="400">fail2ban-rs</text>
+<path d="M231 326V326q0 -3.3456 3.3456 -3.3456h17.3088q3.3456 0 3.3456 3.3456V326z" fill="#a4abb6"/>
+<text x="243" y="313.654" font-size="14" fill="#191919" text-anchor="middle" font-weight="500" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">0.82 s</text>
+<text x="243" y="348" font-size="11" fill="#191919" text-anchor="middle" font-weight="400">reaction</text>
+<path d="M300.2 326V271.37q0 -4 4 -4h16q4 0 4 4V326z" fill="#a4abb6"/>
+<text x="312.2" y="258.37" font-size="14" fill="#191919" text-anchor="middle" font-weight="500" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">14 s</text>
+<text x="312.2" y="348" font-size="11" fill="#191919" text-anchor="middle" font-weight="400">fail2ban</text>
+<path d="M369.4 326V155.335q0 -4 4 -4h16q4 0 4 4V326z" fill="#a4abb6"/>
+<text x="381.4" y="142.335" font-size="14" fill="#191919" text-anchor="middle" font-weight="500" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">43 s</text>
+<text x="381.4" y="348" font-size="11" fill="#191919" text-anchor="middle" font-weight="400">CrowdSec</text>
+<text x="444" y="90" font-size="15" fill="#191919" text-anchor="start" font-weight="600">Peak memory</text>
+<line x1="490" y1="326" x2="836" y2="326" stroke="#d9dde3" stroke-width="1"/>
+<text x="482" y="330" font-size="12" fill="#5c6370" text-anchor="end" font-weight="400">0</text>
+<line x1="490" y1="275" x2="836" y2="275" stroke="#d9dde3" stroke-width="1"/>
+<text x="482" y="279" font-size="12" fill="#5c6370" text-anchor="end" font-weight="400">1 GB</text>
+<line x1="490" y1="224" x2="836" y2="224" stroke="#d9dde3" stroke-width="1"/>
+<text x="482" y="228" font-size="12" fill="#5c6370" text-anchor="end" font-weight="400">2 GB</text>
+<line x1="490" y1="173" x2="836" y2="173" stroke="#d9dde3" stroke-width="1"/>
+<text x="482" y="177" font-size="12" fill="#5c6370" text-anchor="end" font-weight="400">3 GB</text>
+<line x1="490" y1="122" x2="836" y2="122" stroke="#d9dde3" stroke-width="1"/>
+<text x="482" y="126" font-size="12" fill="#5c6370" text-anchor="end" font-weight="400">4 GB</text>
+<path d="M512.6 326V326q0 -2.499 2.499 -2.499h19.002q2.499 0 2.499 2.499V326z" fill="#257de0"/>
+<text x="524.6" y="314.501" font-size="14" fill="#191919" text-anchor="middle" font-weight="650" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">49 MB</text>
+<text x="524.6" y="348" font-size="11" fill="#191919" text-anchor="middle" font-weight="650">xdp-engine</text>
+<path d="M581.8 326V326q0 -1.5 1.5 -1.5h21q1.5 0 1.5 1.5V326z" fill="#a4abb6"/>
+<text x="593.8" y="315.5" font-size="14" fill="#191919" text-anchor="middle" font-weight="500" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">16 MB</text>
+<text x="593.8" y="348" font-size="11" fill="#191919" text-anchor="middle" font-weight="400">fail2ban-rs</text>
+<path d="M651 326V326q0 -2.448 2.448 -2.448h19.104q2.448 0 2.448 2.448V326z" fill="#a4abb6"/>
+<text x="663" y="314.552" font-size="14" fill="#191919" text-anchor="middle" font-weight="500" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">48 MB</text>
+<text x="663" y="348" font-size="11" fill="#191919" text-anchor="middle" font-weight="400">reaction</text>
+<path d="M720.2 326V324.339q0 -4 4 -4h16q4 0 4 4V326z" fill="#a4abb6"/>
+<text x="732.2" y="311.339" font-size="14" fill="#191919" text-anchor="middle" font-weight="500" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">111 MB</text>
+<text x="732.2" y="348" font-size="11" fill="#191919" text-anchor="middle" font-weight="400">fail2ban</text>
+<path d="M789.4 326V132.375q0 -4 4 -4h16q4 0 4 4V326z" fill="#a4abb6"/>
+<text x="801.4" y="119.375" font-size="14" fill="#191919" text-anchor="middle" font-weight="500" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">3.9 GB</text>
+<text x="801.4" y="348" font-size="11" fill="#191919" text-anchor="middle" font-weight="400">CrowdSec</text>
+<text x="24" y="376" font-size="12" fill="#5c6370" text-anchor="start" font-weight="400">Default settings; GitHub runner, December 2026.</text>
+</svg>

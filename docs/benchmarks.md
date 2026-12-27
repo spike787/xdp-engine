@@ -21,6 +21,9 @@ block-latency runs. It needs 2 or more cores, `nft` and
 `iptables-legacy`, and refuses to run while the installed services have
 an XDP program attached.
 
+The README's charts are drawn from these tables: after changing a number
+here, change it in `tools/charts.py` and run that.
+
 ## The XDP program alone
 
 The kernel runs the program a million times on one packet
