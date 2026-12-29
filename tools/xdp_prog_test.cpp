@@ -532,6 +532,17 @@ int main(int argc, char** argv) {
     EventSink sink;
     struct ring_buffer* rb = ring_buffer__new(events_fd, on_event, &sink, nullptr);
     auto drain = [&]() { sink = EventSink{}; ring_buffer__consume(rb); };
+    // The program counts rates in whole seconds of the monotonic clock and
+    // reports a flood once in each. A flood that runs over the end of a
+    // second is rightly reported twice, so checks for "one event" start
+    // early in one.
+    auto early_in_a_second = []() {
+        timespec ts{};
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        if (ts.tv_nsec < 100000000) return;
+        timespec next{ts.tv_sec + 1, 1000000};
+        clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, nullptr);
+    };
 
     // --- limits map unset (all-zero ARRAY) must NOT drop every SYN ---
     {
@@ -768,6 +779,7 @@ int main(int argc, char** argv) {
         drain();
         PktOpts u; u.src = "198.51.100.50"; u.proto = 17; u.dport = 53;
         bool all_pass = true;
+        early_in_a_second();
         for (int i = 0; i < 600; i++) all_pass = all_pass && run(prog_fd, make_pkt(u)) == kXdpPass;
         drain();
         check(all_pass, "600 UDP packets from one source: all XDP_PASS (alert only)");
@@ -780,6 +792,7 @@ int main(int argc, char** argv) {
         bpf_map_update_elem(limits_fd, &zero, &lim3, BPF_ANY);
         drain();
         PktOpts o; o.src = "198.51.100.60";
+        early_in_a_second();
         for (int i = 0; i < 10; i++) run(prog_fd, make_pkt(o));
         drain();
         check(sink.by_reason[REASON_RATELIMIT] == 1, "10 SYNs with limit 3: one rate-limit event (first excess)");
@@ -955,6 +968,7 @@ int main(int argc, char** argv) {
         check(sink.by_reason[REASON_ICMPSWEEP] == 1, "ICMPv6 echo to 10 addresses: one sweep event; neighbour discovery: none");
 
         Pkt6Opts u; u.src = "2001:db8:a::1"; u.proto = 17; u.dport = 53;
+        early_in_a_second();
         for (int i = 0; i < 400; i++) run(prog_fd, make_pkt6(u));
         drain();
         check(sink.by_reason[REASON_UDPFLOOD] == 1, "IPv6 UDP flood from one /64: one event");
@@ -990,18 +1004,12 @@ int main(int argc, char** argv) {
         check(sink.by_reason[REASON_PORTSCAN] - before <= EVENT_BUDGET_PER_SEC * ncpus && suppressed > 0,
               "scanners past the per-second budget: events capped per reason, the rest counted (" +
                   std::to_string(suppressed) + ")");
-        // another reason still gets through in the same second
-        // (tried again from a new source: a virtual machine that stalls
-        // for a second splits the 400 packets over two windows)
-        std::uint64_t floods = 0;
-        for (int attempt = 0; attempt < 3 && floods == 0; attempt++) {
-            const std::string src = "2001:db8:b" + std::to_string(attempt) + "::1";
-            Pkt6Opts u; u.src = src.c_str(); u.proto = 17; u.dport = 53;
-            for (int i = 0; i < 400; i++) run(prog_fd, make_pkt6(u));
-            drain();
-            floods = sink.by_reason[REASON_UDPFLOOD];
-        }
-        check(floods == 1, "a UDP flood event still gets through while scans are capped (" + std::to_string(floods) + ")");
+        // another reason still gets through while this one is capped
+        Pkt6Opts u; u.src = "2001:db8:b::1"; u.proto = 17; u.dport = 53;
+        early_in_a_second();
+        for (int i = 0; i < 400; i++) run(prog_fd, make_pkt6(u));
+        drain();
+        check(sink.by_reason[REASON_UDPFLOOD] == 1, "a UDP flood event still gets through while scans are capped");
     }
 
     // --- port blocks and slow-downs (scoped_ips) ---
