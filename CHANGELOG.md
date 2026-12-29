@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.0.4 (2026-12-29)
 
 - **A lab for false alarms** (`testbench/lab/`): real nginx, OpenSSH,
   WordPress, Gitea and Juice Shop used by real browsers and clients on a
