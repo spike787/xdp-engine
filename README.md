@@ -17,19 +17,22 @@ logged in from is never the one that gets blocked.
 
 ## In numbers
 
-| | |
-|---|---|
-| From the 8th failed SSH login to dropped packets | **0.7 ms** (fail2ban 455 ms, CrowdSec 8.7 s; same attack, same machine) |
-| An SQL injection, inline in nginx | refused in about **25 µs**, before the app sees it |
-| A dropped packet, in the XDP program | **34–41 ns**, with 1 or 10,000 addresses blocked |
-| Packets one core can drop, 10,000 addresses blocked | **2.7 M/s** (nftables 0.6 M, iptables 0.03 M) |
-| CPU for a 100,000-line SSH log | **0.31 s** (fail2ban 14 s, CrowdSec 43 s) |
-| SQL injection strings blocked | **92%** of 1,366 (command injection 69%, XSS 68%) |
-| Addresses blocked by mistake in a real nginx log | **0** of 2,660 |
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/charts/numbers-dark.svg">
+  <img src="docs/img/charts/numbers-light.svg" alt="0.7 ms to block an SSH attacker, 25 µs to judge a web request, 34 to 41 ns to drop a packet, 2.7 million packets a second dropped by one core" width="100%">
+</picture>
 
-Laptop (Intel i7-13650HX) and GitHub's runners, on virtual links; not yet
-on a physical card with native XDP. Method, every table and the weak
-spots: [benchmarks](docs/benchmarks.md), [accuracy](docs/accuracy.md).
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/charts/block-dark.svg">
+  <img src="docs/img/charts/block-light.svg" alt="Median time to block an SSH password guesser: xdp-engine 0.7 ms, reaction 3.9 ms, fail2ban-rs 153 ms, fail2ban 455 ms, CrowdSec 536 ms polling every second and 8.7 s by default" width="100%">
+</picture>
+
+It blocks 92% of 1,366 SQL injection strings (command injection 69%, XSS
+68%) and nobody by mistake among the 2,660 addresses in a real nginx log.
+Four hours of real browsers and crawlers on WordPress and Gitea did find
+two rules that flagged 5.7% of ordinary visitors; both are fixed, and the
+figure hasn't been measured again yet ([accuracy](docs/accuracy.md),
+[the lab](testbench/lab/README.md)).
 
 **Status: early.** Tested on a laptop and in CI on kernels 5.15 to 7.3,
 not yet on busy public servers. If you run it on one, please
@@ -130,17 +133,26 @@ don't list.
 
 ## How it compares
 
-| | xdp-engine | reaction | fail2ban-rs | fail2ban | CrowdSec |
-|---|---|---|---|---|---|
-| Time to block an SSH guesser | **0.7 ms** | 3.9 ms | 153 ms | 455 ms | 8.7 s (0.5 s polling every second) |
-| CPU for a 100,000-line log | **0.31 s** | 0.82 s | 0.34 s | 14 s | 43 s |
-| Peak memory | 49 MB | 48 MB | **16 MB** | 111 MB | 3.7 GB |
-| Sees inside web requests, before the app | yes (nginx) | no | no | no | with its AppSec component |
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/charts/cost-dark.svg">
+  <img src="docs/img/charts/cost-light.svg" alt="CPU time and peak memory to read a 100,000-line SSH log: xdp-engine 0.31 s and 49 MB, fail2ban-rs 0.34 s and 16 MB, reaction 0.82 s and 48 MB, fail2ban 14 s and 111 MB, CrowdSec 43 s and 3.9 GB" width="100%">
+</picture>
 
-Each with its default settings, on GitHub's machine; Inner Warden 0.17
-on the laptop took 1.24 s to block. CrowdSec shares blocklists between
-its users, which this doesn't. Details:
-[benchmarks](docs/benchmarks.md#against-fail2ban-fail2ban-rs-reaction-crowdsec-and-inner-warden).
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/charts/drops-dark.svg">
+  <img src="docs/img/charts/drops-light.svg" alt="Millions of packets one core can drop a second. With 1 address blocked: xdp-engine 2.8, iptables 2.8, nftables 0.7. With 10,000: xdp-engine 2.7, iptables 0.03, nftables 0.6" width="100%">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/charts/web-dark.svg">
+  <img src="docs/img/charts/web-light.svg" alt="Time for a small request through nginx: p50 82 µs alone and 136 µs with xdp-engine; p99 116 µs and 246 µs" width="100%">
+</picture>
+
+Of these tools, only xdp-engine and CrowdSec's AppSec component look
+inside web requests before the app gets them. fail2ban-rs needs a third
+of the memory. CrowdSec shares blocklists between its users, which this
+doesn't. Every table, the method and the weak spots:
+[benchmarks](docs/benchmarks.md).
 
 ## How it works
 

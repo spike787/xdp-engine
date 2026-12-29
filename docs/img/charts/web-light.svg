@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 240" width="860" height="240" role="img" font-family="system-ui, -apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
+<title>What the web check adds to a request</title>
+<desc>p50, half of the requests: 82 µs without, 136 µs with xdp-engine; p99, all but 1 in 100: 116 µs without, 246 µs with xdp-engine</desc>
+<text x="24" y="32" font-size="19" fill="#191919" text-anchor="start" font-weight="600">What the web check adds to a request</text>
+<text x="24" y="55" font-size="14" fill="#5c6370" text-anchor="start" font-weight="400">Time for one small request through nginx, in microseconds (1,000 µs = 1 ms).</text>
+<line x1="210" y1="84" x2="210" y2="196" stroke="#d9dde3" stroke-width="1"/>
+<text x="210" y="215" font-size="12" fill="#5c6370" text-anchor="middle" font-weight="400">0</text>
+<line x1="413.333" y1="84" x2="413.333" y2="196" stroke="#d9dde3" stroke-width="1"/>
+<text x="413.333" y="215" font-size="12" fill="#5c6370" text-anchor="middle" font-weight="400">100 µs</text>
+<line x1="616.667" y1="84" x2="616.667" y2="196" stroke="#d9dde3" stroke-width="1"/>
+<text x="616.667" y="215" font-size="12" fill="#5c6370" text-anchor="middle" font-weight="400">200 µs</text>
+<line x1="820" y1="84" x2="820" y2="196" stroke="#d9dde3" stroke-width="1"/>
+<text x="820" y="215" font-size="12" fill="#5c6370" text-anchor="middle" font-weight="400">300 µs</text>
+<text x="24" y="116" font-size="15" fill="#191919" text-anchor="start" font-weight="600">p50</text>
+<text x="24" y="134" font-size="12" fill="#5c6370" text-anchor="start" font-weight="400">half of the requests</text>
+<line x1="376.733" y1="116" x2="486.533" y2="116" stroke="#d9dde3" stroke-width="3"/>
+<circle cx="376.733" cy="116" r="7" fill="#a4abb6"/>
+<circle cx="486.533" cy="116" r="7" fill="#257de0"/>
+<text x="362.733" y="121" font-size="14" fill="#191919" text-anchor="end" font-weight="400" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">82</text>
+<text x="500.533" y="121" font-size="14" fill="#191919" text-anchor="start" font-weight="650" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">136</text>
+<text x="24" y="168" font-size="15" fill="#191919" text-anchor="start" font-weight="600">p99</text>
+<text x="24" y="186" font-size="12" fill="#5c6370" text-anchor="start" font-weight="400">all but 1 in 100</text>
+<line x1="445.867" y1="168" x2="710.2" y2="168" stroke="#d9dde3" stroke-width="3"/>
+<circle cx="445.867" cy="168" r="7" fill="#a4abb6"/>
+<circle cx="710.2" cy="168" r="7" fill="#257de0"/>
+<text x="431.867" y="173" font-size="14" fill="#191919" text-anchor="end" font-weight="400" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">116</text>
+<text x="724.2" y="173" font-size="14" fill="#191919" text-anchor="start" font-weight="650" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">246</text>
+<circle cx="530" cy="28" r="6" fill="#a4abb6"/>
+<text x="542" y="33" font-size="13" fill="#191919" text-anchor="start" font-weight="400">nginx alone</text>
+<circle cx="650" cy="28" r="6" fill="#257de0"/>
+<text x="662" y="33" font-size="13" fill="#191919" text-anchor="start" font-weight="400">with xdp-engine</text>
+<text x="24" y="234" font-size="12" fill="#5c6370" text-anchor="start" font-weight="400">Virtual machine.</text>
+</svg>

@@ -17,6 +17,7 @@
     times over, and the links of sites without pretty permalinks. It now
     counts different numbers, answered with a redirect or 404.
   - New rule option `distinct: query`.
+- The README shows its numbers as charts (`tools/charts.py`).
 
 ## 2.0.3 (2026-12-26)
 
